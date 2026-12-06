@@ -10,13 +10,7 @@
 
 ## 🎬 Launch Video
 
-<p align="center">
-  <a href="docs/demo/prisim-launch.mp4">
-    <img src="docs/demo/prisim-launch.jpg" width="760" alt="Watch Prisim Launch Video (20s)" />
-  </a>
-  <br />
-  <a href="docs/demo/prisim-launch.mp4">▶ Watch the 20s Launch Video (MP4)</a>
-</p>
+https://github.com/user-attachments/assets/c92c133d-5849-48cd-b511-d16e9f88c831
 
 ---
 
