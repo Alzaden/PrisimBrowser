@@ -10,7 +10,7 @@ set -uo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 UDID="AA2D6322-BFEF-44B3-B52A-C0278E998271"
-BUNDLE_ID="com.fares.prisim"
+BUNDLE_ID="com.alzaden.prisim"
 OUT="$PROJECT_DIR/build/verify"
 IPA="$HOME/Desktop/Prisim.ipa"
 

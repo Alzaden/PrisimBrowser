@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// Minimal generic-password Keychain wrapper. Items are only readable while the device is unlocked
 /// and never leave this device (excluded from iCloud Keychain and encrypted backups).
 enum KeychainHelper {
-    private static let service = "com.fares.prisim.secrets"
+    private static let service = "com.alzaden.prisim.secrets"
 
     private static func baseQuery(_ key: String) -> [String: Any] {
         [

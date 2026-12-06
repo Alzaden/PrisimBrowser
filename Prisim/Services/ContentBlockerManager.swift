@@ -142,8 +142,8 @@ final class ContentBlockerManager: ObservableObject {
     /// Kept under its pre-split name so existing users keep their timezone choice.
     private static let maskTimezoneKey = "ag_maskTimezoneAndScreen"
     private static let maskScreenKey = "ag_maskScreenSize"
-    private static let ubolIdentifier = "com.fares.prisim.ubol.v3"
-    private static let logger = Logger(subsystem: "com.fares.prisim", category: "ContentBlocker")
+    private static let ubolIdentifier = "com.alzaden.prisim.ubol.v3"
+    private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "ContentBlocker")
 
     private var compiledUBOLList: WKContentRuleList?
     private var configuredControllers = Set<ObjectIdentifier>()

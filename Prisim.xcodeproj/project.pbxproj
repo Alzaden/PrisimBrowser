@@ -365,7 +365,7 @@
 					"-weak_framework",
 					FoundationModels,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fares.prisim;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alzaden.prisim;
 				PRODUCT_NAME = Prisim;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -395,7 +395,7 @@
 					"-weak_framework",
 					FoundationModels,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fares.prisim;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alzaden.prisim;
 				PRODUCT_NAME = Prisim;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;

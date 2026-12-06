@@ -34,7 +34,7 @@ final class TabSessionStore {
         directory?.appendingPathComponent("tab_snapshots", isDirectory: true)
     }
 
-    private nonisolated static let ioQueue = DispatchQueue(label: "com.fares.prisim.tab-persistence", qos: .utility)
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.tab-persistence", qos: .utility)
 
     private var saveTask: Task<Void, Never>?
     private var observers: [UUID: AnyCancellable] = [:]

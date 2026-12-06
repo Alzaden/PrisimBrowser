@@ -491,7 +491,7 @@ enum MayoChatStore {
     }
 
     /// Serial so a delete can never be overtaken by an earlier, still-running write.
-    private static let ioQueue = DispatchQueue(label: "com.fares.prisim.mayo-chats", qos: .utility)
+    private static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.mayo-chats", qos: .utility)
 
     /// Deletes the chat archive (and the legacy Mayo archive) from disk.
     static func removeAll() {

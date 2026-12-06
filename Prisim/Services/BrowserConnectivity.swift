@@ -102,7 +102,7 @@ final class NetworkMonitor: ObservableObject {
 
     private nonisolated static let state = LockedFlag(true)
     private let monitor = NWPathMonitor()
-    private let queue = DispatchQueue(label: "com.fares.prisim.network-monitor", qos: .utility)
+    private let queue = DispatchQueue(label: "com.alzaden.prisim.network-monitor", qos: .utility)
 
     private init() {
         monitor.pathUpdateHandler = { path in
