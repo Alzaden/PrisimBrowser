@@ -4,17 +4,8 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 
 ---
 
-## Screenshots & Working Example
+## Working Example: Using Sparkle AI
 
-| Sparkle AI (Browser Use) | Safari-Style Browsing |
-| :---: | :---: |
-| <img src="docs/screenshots/sparkle-browser-use.png" width="250" alt="Sparkle AI Browser Use" /> | <img src="docs/screenshots/browser-safari-layout.png" width="250" alt="Prisim Browser" /> |
-
-| Tab Switcher | Settings |
-| :---: | :---: |
-| <img src="docs/screenshots/tab-switcher.png" width="250" alt="Tab Switcher" /> | <img src="docs/screenshots/settings-customization.png" width="250" alt="Settings Customization" /> |
-
-### Example: Using Sparkle AI
 1. Tap the **Sparkles (✨)** button in the bottom toolbar to open **Sparkle**.
 2. Keep **Browser Use on** (via the `+` menu) and ask:
    > *"Search for the weather in Paris"*
