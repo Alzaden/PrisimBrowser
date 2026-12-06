@@ -1,6 +1,59 @@
 # Prisim
 
-A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKWebView`, featuring **Sparkle AI**, built-in ad & cookie-banner blocking, anti-fingerprinting, and full userscript support.
+A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with deep privacy protections, **Sparkle AI** with real **Browser Use** (or turn AI off completely), and powerful browsing tools.
+
+---
+
+## 🛡️ Privacy & Security
+
+- **Ad & Tracker Blocker** — **107,000+ rules** from community ad & privacy filter lists (EasyList, EasyPrivacy, Peter Lowe) with **Basic**, **Optimal**, and **Complete** (strict 3rd-party beacon & telemetry blocking) modes, plus per-site **Block Ads & Trackers on this site** toggles and a live blocked-tracker count.
+- **Anti-Fingerprinting** — Adds per-site noise to Canvas & Audio readbacks and uses a standard Safari User-Agent.
+- **Mask Screen Size** — Reports a common iPhone screen size instead of your device's real dimensions.
+- **Mask Timezone (UTC)** — Hides your local timezone so sites see times in UTC.
+- **Auto-Reject Cookie Banners** — Automatically detects cookie-consent pop-ups and declines all non-essential cookies for you.
+- **Easy Cookie Control** — Built-in **Cookie Manager** and **Site Settings** to inspect, manage, or wipe cookies and site data anytime.
+- **Block Popups & App Redirects** — Blocks pop-ups you didn't tap for and asks before a page opens another app.
+- **HTTPS-Only Mode** — Upgrades `http://` pages to `https://` (with an option to continue if a site has no secure version), plus automatic tracking-parameter stripping (`utm_*`, `fbclid`, `gclid`, etc.).
+- **Block WebRTC** — Prevents WebRTC IP leaks (toggle off anytime for in-browser video calls).
+- **Restrict Media Players** — Disables Picture-in-Picture and AirPlay to prevent external `AVPlayer` connections.
+- **Lock Prisim with Face ID** — Require Face ID or passcode to open Prisim and when returning to it (covers all tabs).
+- **Lock Private Tabs with Face ID** — Require Face ID or passcode to view Private tabs.
+- **Disable AI in Private Tabs** — Sparkle and AI translation never read or send Private Browsing pages.
+- **Per-Site Privacy & Cleanup (`Site & Privacy` menu)** — **Forget this site**, **Forget this site in History**, **Clear Browsing Data** (Last Hour / Today / All Time), and **Auto-Delete History** (1 / 7 / 30 days).
+- **Turn Off AI Completely** — Not into AI? Toggle **Enable Sparkle AI** off in **Settings → AI** to hide Sparkle and all AI UI completely—zero AI slop if you just want a fast, private browser.
+
+---
+
+## ✨ Sparkle AI (with Real Browser Use)
+
+Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real Browser Use**—it can actually see the page and operate the browser for you (reading the DOM, clicking buttons and links, filling forms, typing, and scrolling through multi-step tasks), or you can switch to **Chat only** whenever you just want quick Q&A.
+
+### Free & Local Models (No API Key Needed)
+- **Apple On-Device** — Runs privately on your iPhone via Apple FoundationModels (iOS 26+).
+- **Ollama (Local / LAN)** — Connect to your own local models (e.g. `llama3.2`) with zero API keys.
+- **OpenRouter `:free`** — Curated free cloud models built right into the model picker.
+
+### Everything Else in Sparkle AI
+- **Cloud Providers (keys stored in iOS Keychain):** DeepSeek, OpenAI (GPT), Anthropic (Claude), Google (Gemini), and OpenRouter.
+- **Local & Cloud Bridge (`ag_bridge.py`):** Connect Sparkle to your Mac's `antigravity` CLI over HTTPS with Tailscale.
+- **Customizable Sparkle AI Drawer:** **Midnight** (default), **Iridescent**, **Winter Snowflakes**, **Forest**, **Sunset**, and **Advanced** (custom colors, opacity, and background image).
+- **Prompt Macros, Voice Input & Chat History:** Save reusable prompts, dictate with the mic, search/pin past chats (Private tabs are never saved), and run all AI requests over an ephemeral `URLSession` (no cache, cookies, or credentials).
+
+---
+
+## 🧭 Browsing Tools & Customization
+
+- **Address Bar Layout** — **Bottom (Recommended)** Safari-style Tab Bar or **Top** Single Tab layout.
+- **Search Engine Picker** — Choose Google, DuckDuckGo, Bing, Yahoo, Ecosia, or Startpage.
+- **Theme** — System, Light, or Dark (Private tabs always use a dark interface).
+- **Background Audio Playback** — Turn on **Background Audio Playback** so videos and music keep playing when you switch tabs, leave Prisim, or lock your screen (pause/control from Lock Screen or Control Center).
+- **Website Dark Mode** — Global toggle + per-site **Dark Mode for This Site** (plus native Google Dark Theme).
+- **Hide Toolbar on Scroll** — Bars shrink while you scroll down and come back when you scroll up or tap the address.
+- **Pull to Refresh** — Optional pull-down-to-reload toggle.
+- **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, and **Request Desktop Website**.
+- **Userscripts (Mods)** — Full `@match`, `@include`, and `@exclude` userscript support per site.
+- **Essentials & Sleeping Tabs** — Pin favorite tabs to the top of the tab switcher, drag to reorder, and automatically sleep inactive tabs to save memory.
+- **On-Device Translation (iOS 18+)**, **Reader Mode**, **Find on Page**, **Bookmarks**, **History**, and **Downloads Manager**.
 
 ---
 
@@ -10,32 +63,6 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 2. Keep **Browser Use on** (via the `+` menu) and ask:
    > *"Search for the weather in Paris"*
 3. Sparkle inspects the active page DOM, executes the search steps (`Used the browser · 2 steps`), and replies inline—then you can follow up in the same thread (e.g., *"Should I bring an umbrella?"*) or switch to **Chat only** for fast Q&A.
-4. Works out of the box with **Apple On-Device** (iOS 26+), **Ollama**, **OpenRouter `:free`**, your own API keys (DeepSeek, OpenAI, Claude, Gemini, OpenRouter stored in iOS Keychain), or the **Local Bridge** (`ag_bridge.py`).
-
----
-
-## Features
-
-### ✨ Sparkle AI Assistant
-- **Browser Use & Chat Mode** — Let Sparkle read the current page, click, type, and scroll, or switch to **Chat only** for fast Q&A.
-- **Free & Local AI Options** — **Apple On-Device** (iOS 26+ FoundationModels), **Ollama** (local/LAN OpenAI-compatible endpoint), and **OpenRouter `:free`** models.
-- **Cloud Providers** — DeepSeek, OpenAI (GPT), Anthropic (Claude), Google (Gemini), OpenRouter, plus **Local / Cloud Bridge** (`ag_bridge.py`).
-- **Customizable Drawer** — Presets including **Midnight** (default), **Iridescent**, **Winter Snowflakes**, **Forest**, **Sunset**, and **Advanced** custom colors/background image.
-- **Keychain & Private Tab Protection** — API keys are stored in the iOS Keychain, AI networking uses an ephemeral `URLSession`, and AI can be disabled automatically in Private tabs.
-
-### 🛡️ Privacy & Content Blocking
-- **Ad & Tracker Blocker** — Bundled uBlock Origin Lite filter rules with per-site allowlisting and a live blocked-tracker badge.
-- **Autoconsent** — Automatic cookie-banner opt-out.
-- **Popup & Redirect Blocker** — Blocks unrequested script popups and cross-site redirects.
-- **Anti-Fingerprinting & Leak Protection** — WebRTC blocking, optional media player restrictions, screen-size/timezone masking, tracking-parameter stripping (`utm_*`, `fbclid`, `gclid`, etc.), and **HTTPS-Only Mode**.
-- **App & Private Tab Lock** — **Lock Prisim** and **Lock Private Tabs** with Face ID / passcode, plus auto-delete history and **Forget This Site**.
-
-### 🧭 Safari-Style Browsing
-- **Top or Bottom Address Bar** with auto-hide on scroll and **Fullscreen** mode.
-- **Essentials & Sleeping Tabs** — Pin favorite tabs to the top of the tab switcher, drag to reorder, and automatically sleep inactive tabs to save memory.
-- **Website Dark Mode** — Built-in Dark Reader toggle (global & per-site) plus native Google Dark Theme support.
-- **On-Device Translation (iOS 18+)** — Private on-device page translation (plus AI translation).
-- **Background Audio Playback**, **Page Zoom (50–200%)**, **Reader Mode**, **Find on Page**, **Pull to Refresh** (opt-in), and **Userscripts** (`@match`, `@include`, `@exclude`).
 
 ---
 
