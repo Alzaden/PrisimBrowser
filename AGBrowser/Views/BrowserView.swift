@@ -1,0 +1,1146 @@
+import Combine
+import SwiftUI
+import Translation
+
+/// Main browser shell: Safari-style chrome (top or bottom address bar), regular/private WKWebView tabs, and the AI assistant UI.
+struct BrowserView: View {
+    @StateObject private var tabManager = BrowserTabManager()
+    @StateObject private var agentController = AgentTakeoverController()
+    @StateObject private var speechManager = SpeechRecognizerManager()
+    @StateObject private var contentBlocker = ContentBlockerManager()
+    @StateObject private var userscriptManager = UserscriptManager()
+    @StateObject private var bookmarksManager = BookmarksManager()
+    @StateObject private var historyManager = HistoryManager()
+    @StateObject private var macroManager = PromptMacroManager()
+    @StateObject private var downloadManager = DownloadManager()
+    @StateObject private var biometricAuth = BiometricAuthManager()
+    @StateObject private var siteSettingsManager = SiteSettingsManager()
+    @Environment(\.scenePhase) private var scenePhase
+
+    @AppStorage("bridgeMode") private var bridgeMode: String = AgentDefaults.provider.rawValue
+    @AppStorage("bridgeServerURL") private var macBridgeURL: String = AgentDefaults.macBridgeURL
+    @AppStorage("cloudBridgeURL") private var cloudBridgeURL: String = AgentDefaults.cloudBridgeURL
+    /// API keys and the bridge token live in the Keychain (see `SecretStore`), not in UserDefaults.
+    @ObservedObject private var secrets = SecretStore.shared
+    /// Fullscreen and Hide Toolbar on Scroll.
+    @ObservedObject private var chrome = BrowserChromeState.shared
+    @AppStorage("selectedAgentModel") private var selectedAgentModel: String = AgentDefaults.model
+    @AppStorage("ag_systemPrompt") private var agentSystemPrompt: String = AgentDefaults.systemPrompt
+    @AppStorage("ag_maxSteps") private var agentMaxSteps: Int = AgentDefaults.maxSteps
+    @AppStorage("ag_browserUseEnabled") private var browserUseEnabled: Bool = true
+    @AppStorage("ag_aiEnabled") private var aiEnabled: Bool = true
+    @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled: Bool = AppDefaults.bottomBarEnabled
+    @AppStorage("ag_lockApp") private var lockApp: Bool = false
+    @AppStorage("ag_lockPrivateTabs") private var lockPrivateTabs: Bool = false
+    @AppStorage("ag_disableAIInPrivateTabs") private var disableAIInPrivateTabs: Bool = true
+
+    private var activeBridgeURL: String {
+        bridgeMode == "server" ? cloudBridgeURL : macBridgeURL
+    }
+
+    private var activeBridgeToken: String {
+        bridgeMode == "server" ? secrets.value(.cloudBridgeToken) : ""
+    }
+
+    private var aiProvider: AIProvider {
+        AIProvider(rawValue: bridgeMode) ?? AgentDefaults.provider
+    }
+
+    /// True when "Disable AI in Private Tabs" is on and the visible tab is private: Sparkle and AI
+    /// translation must not read or send anything from this page.
+    private var isAIBlockedForActiveTab: Bool {
+        disableAIInPrivateTabs && tabManager.activeTab.isPrivate
+    }
+
+    private var agentConfig: AgentRunConfig {
+        AgentRunConfig(
+            provider: aiProvider,
+            model: selectedAgentModel,
+            apiKey: secrets.apiKey(for: aiProvider),
+            bridgeBaseURL: activeBridgeURL,
+            bridgeToken: activeBridgeToken,
+            systemPrompt: agentSystemPrompt,
+            maxSteps: agentMaxSteps,
+            browserUseEnabled: browserUseEnabled
+        )
+    }
+
+    @State private var showAgentDrawer: Bool = false
+    @State private var showTabSwitcher: Bool = false
+    @State private var showBrowserSettings: Bool = false
+    @State private var settingsInitialTab: BrowserSettingsView.SettingsTab = .customization
+    @State private var showUserscripts: Bool = false
+    @State private var showBookmarks: Bool = false
+    @State private var showHistory: Bool = false
+    @State private var showDownloads: Bool = false
+    @State private var showFindInPage: Bool = false
+    @State private var findQuery: String = ""
+    @State private var findMatchCount: Int = 0
+    @State private var findActiveIndex: Int = 0
+    @State private var readerArticle: ReaderArticle? = nil
+    @State private var showShareSheet: Bool = false
+    @State private var showSiteSettings: Bool = false
+    @State private var agentPrompt: String = ""
+    @State private var findTask: Task<Void, Never>?
+    @State private var findGeneration: Int = 0
+    /// HTTPS-Only Mode: plain-HTTP URL the user may choose to continue to after the upgrade failed.
+    @State private var httpsFallbackURL: URL?
+    /// Page `alert()` / `confirm()` / `prompt()` currently shown for the active tab.
+    @State private var jsDialog: JSDialogRequest?
+    @State private var jsDialogText: String = ""
+    /// External-app URL (tel:, mailto:, app links) awaiting the user's confirmation.
+    @State private var externalAppURL: URL?
+
+    private var isPrivateLocked: Bool {
+        lockPrivateTabs && tabManager.activeTab.isPrivate && !biometricAuth.isPrivateUnlocked
+    }
+
+    /// "Lock Prisim": every tab, the tab overview and the chrome stay hidden until Face ID / passcode succeeds.
+    private var isAppLocked: Bool {
+        lockApp && !biometricAuth.isAppUnlocked
+    }
+
+    /// Set when the app should ask for Face ID the next time it becomes active (launch and every return from the
+    /// background). Consumed once, so a cancelled prompt (which itself flips the scene to inactive and back)
+    /// doesn't re-prompt in a loop; the lock screen's Unlock button is there for retries.
+    @State private var appLockPromptPending: Bool = true
+
+    /// Hide page content from the app switcher snapshot / screen while the app isn't active and the app lock is on,
+    /// a Private tab is showing, or Private Browsing is locked.
+    private var showsPrivacyCover: Bool {
+        scenePhase != .active && (lockApp || tabManager.activeTab.isPrivate || isPrivateLocked)
+    }
+
+    private func promptAppUnlockIfNeeded() {
+        guard appLockPromptPending, scenePhase == .active else { return }
+        appLockPromptPending = false
+        guard isAppLocked else { return }
+        Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
+    }
+
+    /// Full-screen lock for "Lock Prisim", above the page, the chrome and Sparkle.
+    @ViewBuilder
+    private var appLockOverlay: some View {
+        if isAppLocked {
+            ZStack {
+                Color(.systemBackground)
+                VStack(spacing: 16) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 52))
+                        .foregroundColor(.secondary)
+                    Text("Prisim Is Locked")
+                        .font(.title3.weight(.bold))
+                    Text("Unlock with Face ID or your passcode to continue browsing.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                    if let error = biometricAuth.lastError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                    Button {
+                        Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
+                    } label: {
+                        Text("Unlock")
+                            .font(.headline)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(biometricAuth.isAuthenticating)
+                }
+            }
+            .ignoresSafeArea()
+            .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private func privacyCover(_ isVisible: Bool) -> some View {
+        if isVisible {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Color.black.opacity(0.85)
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 48))
+                    .foregroundColor(.white.opacity(0.8))
+            }
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+        }
+    }
+
+    @State private var bottomChromeHeight: CGFloat = 100
+    /// True while the address field is being edited (bound into `TopBarView`).
+    @State private var isAddressBarFocused: Bool = false
+    /// Home-indicator inset, measured with the keyboard excluded (the GeometryReader's own inset includes it).
+    @State private var bottomHomeInset: CGFloat = 0
+
+    /// In bottom-bar mode the Safari bar only rises above the keyboard when the user is typing into our own
+    /// chrome; a focused webpage input leaves it pinned at the bottom, behind the keyboard, like Safari.
+    private var bottomBarRidesKeyboard: Bool {
+        isAddressBarFocused || showAgentDrawer || showFindInPage
+    }
+
+    private func safariBar(_ part: SafariBarPart) -> some View {
+        TopBarView(
+            tab: tabManager.activeTab,
+            bookmarksManager: bookmarksManager,
+            historyManager: historyManager,
+            tabCount: tabManager.tabs.count,
+            isAgentActive: agentController.isRunning || showAgentDrawer,
+            isBottomBar: bottomBarEnabled,
+            part: part,
+            onToggleAgentDrawer: {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    showAgentDrawer.toggle()
+                    if !showAgentDrawer {
+                        speechManager.stopRecording()
+                    }
+                }
+            },
+            onOpenTabSwitcher: {
+                // Grab a fresh preview of the current page before the overview covers it.
+                tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
+            },
+            onOpenBookmarks: { showBookmarks = true },
+            onOpenHistory: { showHistory = true },
+            onOpenDownloads: { showDownloads = true },
+            onOpenFindInPage: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showFindInPage = true
+                }
+            },
+            onOpenReaderMode: { openReaderMode() },
+            onSharePage: { showShareSheet = true },
+            onOpenSiteSettings: { showSiteSettings = true },
+            onOpenUserscripts: { showUserscripts = true },
+            onOpenSettings: { openSettings(.customization) },
+            onTranslate: { languageName in
+                // Translation sends the page's text to the AI provider, so it obeys the private-tab AI switch.
+                guard !isAIBlockedForActiveTab else {
+                    tabManager.activeTab.translateError = "AI translation is disabled in Private tabs."
+                    return
+                }
+                tabManager.activeTab.translateInPlace(
+                    to: languageName,
+                    // Page translation is implemented for the bridge and DeepSeek; every other
+                    // direct-API provider translates through DeepSeek.
+                    bridgeMode: aiProvider.isBridge ? bridgeMode : AIProvider.deepseek.rawValue,
+                    bridgeBaseURL: activeBridgeURL,
+                    bridgeToken: activeBridgeToken,
+                    deepseekAPIKey: secrets.value(.deepseekAPIKey)
+                )
+            },
+            onNewTab: { tabManager.addTab(isPrivate: false) },
+            onNewPrivateTab: { tabManager.addTab(isPrivate: true) },
+            onCloseTab: { tabManager.closeTab(tabManager.activeTab) },
+            // Apple's on-device translation never sends page text anywhere, so it's allowed in Private tabs.
+            onTranslateOnDevice: { code, name in
+                tabManager.activeTab.startOnDeviceTranslation(targetCode: code, targetName: name)
+            },
+            // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
+            isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
+        )
+    }
+
+    private var findBar: some View {
+        FindInPageBarView(
+            query: $findQuery,
+            matchCount: findMatchCount,
+            activeIndex: findActiveIndex,
+            onSearch: { scheduleFindInPage() },
+            onStep: { delta in stepFindInPage(delta) },
+            onClose: { closeFindInPage() }
+        )
+    }
+
+    private func webViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        ZStack {
+            ForEach(tabManager.tabs) { tab in
+                WebViewContainer(
+                    webView: tab.webView,
+                    topInset: topInset,
+                    bottomInset: bottomInset,
+                    onPullToRefresh: { [weak tab] in
+                        guard let tab else { return }
+                        if tab.pageError != nil {
+                            tab.retryFailedLoad()
+                        } else if tab.webView.url != nil {
+                            tab.webView.reload()
+                        }
+                    }
+                )
+                    .opacity(tab.id == tabManager.activeTabID ? 1 : 0)
+                    .allowsHitTesting(tab.id == tabManager.activeTabID)
+            }
+            // Offline / failed-load panel for the visible tab, inside the area the chrome doesn't cover.
+            BrowserErrorPanelView(tab: tabManager.activeTab)
+                .padding(.top, topInset)
+                .padding(.bottom, bottomInset)
+        }
+    }
+
+    /// Bars shrink while scrolling down (Hide Toolbar on Scroll), never while the user works in the chrome.
+    private var chromeCollapsed: Bool {
+        chrome.barsCollapsed && !showFindInPage && !isAddressBarFocused && !showAgentDrawer
+    }
+
+    private var compactAddressBar: some View {
+        CompactAddressBar(tab: tabManager.activeTab) { chrome.expandBars() }
+    }
+
+    /// Fullscreen: the page alone, with a small exit pill and edge-swipe strips.
+    private func fullscreenLayout(_ proxy: GeometryProxy) -> some View {
+        ZStack {
+            webViews(topInset: proxy.safeAreaInsets.top, bottomInset: 0)
+                .ignoresSafeArea()
+            privateLockOverlay.ignoresSafeArea()
+            FullscreenExitControls { chrome.exitFullscreen() }
+                .zIndex(50)
+        }
+    }
+
+    @ViewBuilder
+    private var privateLockOverlay: some View {
+        if isPrivateLocked {
+            ZStack {
+                Color(.systemBackground).opacity(0.98)
+                VStack(spacing: 16) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 52))
+                        .foregroundColor(.secondary)
+                    Text("Private Browsing Locked")
+                        .font(.title3.weight(.bold))
+                    Text("Unlock with Face ID or your passcode to view Private tabs.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                    if let error = biometricAuth.lastError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                    Button {
+                        Task {
+                            _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs")
+                        }
+                    } label: {
+                        Text("Unlock")
+                            .font(.headline)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                }
+            }
+        }
+    }
+
+    private var agentLayer: some View {
+        VStack(spacing: 8) {
+            if !aiEnabled {
+                EmptyView()
+            } else if showAgentDrawer && isAIBlockedForActiveTab {
+                privateAIDisabledNotice
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            } else if showAgentDrawer {
+                AgentDrawerView(
+                    promptText: $agentPrompt,
+                    bridgeMode: $bridgeMode,
+                    selectedModelID: $selectedAgentModel,
+                    browserUseEnabled: $browserUseEnabled,
+                    config: agentConfig,
+                    pageTitle: tabManager.activeTab.title,
+                    pageURL: tabManager.activeTab.urlString,
+                    isPrivate: tabManager.activeTab.isPrivate,
+                    speechManager: speechManager,
+                    controller: agentController,
+                    macroManager: macroManager,
+                    onSubmit: {
+                        guard !isAIBlockedForActiveTab else { return }
+                        let goal = agentPrompt
+                        agentPrompt = ""
+                        // Chat-only replies stay in the drawer's thread; Browser Use hides it so the page is visible.
+                        if browserUseEnabled {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                showAgentDrawer = false
+                            }
+                        }
+                        agentController.startTakeover(
+                            goal: goal,
+                            webView: tabManager.activeTab.webView,
+                            config: agentConfig,
+                            pageTitle: tabManager.activeTab.title,
+                            isPrivate: tabManager.activeTab.isPrivate
+                        )
+                    },
+                    onOpenSettings: {
+                        speechManager.stopRecording()
+                        openSettings(.ai)
+                    },
+                    onDismiss: {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            showAgentDrawer = false
+                        }
+                    }
+                )
+                .padding(.top, 8)
+                // Offered all the room above the keyboard / bar first, so its chat thread shrinks to fit
+                // instead of the composer being pushed underneath the keyboard.
+                .layoutPriority(1)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else {
+                AgentStatusPillView(
+                    controller: agentController,
+                    onOpenDetails: {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            showAgentDrawer = true
+                        }
+                    }
+                )
+                .padding(.top, 8)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// `agentLayer` for the top-address-bar layout. That layout ignores the keyboard (so a focused webpage input
+    /// doesn't lift the toolbar), so the layer would otherwise run underneath the keyboard. `visibleBottom` is the
+    /// global y where the keyboard (or the bottom safe area) begins; whatever part of the page area lies below it
+    /// is kept clear, so Sparkle always sits above the keyboard.
+    private func keyboardAvoidingAgentLayer(visibleBottom: CGFloat) -> some View {
+        GeometryReader { area in
+            agentLayer
+                .padding(.bottom, max(0, area.frame(in: .global).maxY - visibleBottom))
+        }
+    }
+
+    /// Shown instead of the Sparkle drawer on a Private tab while "Disable AI in Private Tabs" is on.
+    private var privateAIDisabledNotice: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.purple)
+                Text("Sparkle is off in Private tabs")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        showAgentDrawer = false
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(.secondary)
+                }
+                .accessibilityLabel("Close")
+            }
+            Text("Page content from Private Browsing is never sent to an AI provider. You can change this in Settings → Privacy.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Button {
+                showAgentDrawer = false
+                openSettings(.privacy)
+            } label: {
+                Label("Privacy Settings", systemImage: "gearshape")
+                    .font(.subheadline.weight(.semibold))
+            }
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            if chrome.isFullscreen {
+                fullscreenLayout(proxy)
+            } else if bottomBarEnabled {
+                // Safari "Tab Bar" layout: page runs edge-to-edge, address + toolbar float at the bottom.
+                // `proxy.safeAreaInsets.bottom` includes the keyboard while it's up; `bottomHomeInset` never does.
+                let keyboardUp = proxy.safeAreaInsets.bottom > bottomHomeInset + 40
+                let barRaised = bottomBarRidesKeyboard && keyboardUp
+                ZStack {
+                    webViews(topInset: proxy.safeAreaInsets.top,
+                             bottomInset: bottomChromeHeight)
+                        .ignoresSafeArea()
+                    privateLockOverlay.ignoresSafeArea()
+                    VStack(spacing: 0) {
+                        // Sparkle fills the space above the bar. While the drawer is open the bar rides the
+                        // keyboard, so the drawer always ends above both the bar and the keyboard.
+                        agentLayer
+                        VStack(spacing: 0) {
+                            BlockedRedirectBarView(tab: tabManager.activeTab)
+                            TranslateBarView(tab: tabManager.activeTab)
+                            if showFindInPage { findBar }
+                            if chromeCollapsed {
+                                compactAddressBar
+                            } else {
+                                safariBar(.full)
+                            }
+                        }
+                        .padding(.bottom, barRaised ? 6 : max(6, bottomHomeInset - 14))
+                        .background(.bar)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.preference(key: ChromeHeightKey.self, value: g.size.height)
+                            }
+                        )
+                    }
+                    // Pinned (default): ignore the keyboard so a focused webpage input doesn't lift the bar.
+                    .ignoresSafeArea(bottomBarRidesKeyboard ? .container : .all, edges: .bottom)
+                }
+                .background(
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { bottomHomeInset = g.safeAreaInsets.bottom }
+                            .onChange(of: g.safeAreaInsets.bottom) { bottomHomeInset = $0 }
+                    }
+                    .ignoresSafeArea(.keyboard)
+                )
+                .onPreferenceChange(ChromeHeightKey.self) { h in
+                    // While the address bar is being edited (suggestions, hidden toolbar) or rides the keyboard,
+                    // keep the page's viewport stable underneath instead of re-laying it out on every keystroke.
+                    guard !barRaised, !isAddressBarFocused else { return }
+                    if h > 0, abs(h - bottomChromeHeight) > 0.5 { bottomChromeHeight = h }
+                }
+            } else {
+                // Safari "Single Tab" layout: address bar on top, toolbar on the bottom.
+                VStack(spacing: 0) {
+                    if chromeCollapsed {
+                        compactAddressBar
+                    } else {
+                        safariBar(.addressOnly)
+                    }
+                    if showFindInPage { findBar }
+                    TranslateBarView(tab: tabManager.activeTab)
+                    BlockedRedirectBarView(tab: tabManager.activeTab)
+                    ZStack {
+                        webViews(topInset: 0, bottomInset: 0)
+                        privateLockOverlay
+                        // `proxy` respects the keyboard, so its bottom edge is the top of the keyboard while it's up.
+                        keyboardAvoidingAgentLayer(visibleBottom: proxy.frame(in: .global).maxY)
+                    }
+                    if !chromeCollapsed {
+                        safariBar(.toolbarOnly)
+                    }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+        }
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .overlay { appLockOverlay }
+        .overlay { privacyCover(showsPrivacyCover) }
+        // Each alert sits on its own host view so it can't collide with the HTTPS-Only alert below.
+        .background { jsDialogPresenter }
+        .background { externalAppPresenter }
+        .background { onDeviceTranslationHost }
+        // Website Dark Mode updates, scroll-to-hide tracking, offline auto-retry and the geolocation pre-prompt.
+        .background { BrowserFeatureHost(tabManager: tabManager, contentBlocker: contentBlocker) }
+        .onReceive(tabManager.activeTab.$pendingDialog) { dialog in
+            if dialog?.id != jsDialog?.id { jsDialogText = dialog?.defaultText ?? "" }
+            jsDialog = dialog
+        }
+        .onReceive(tabManager.activeTab.$pendingExternalURL) { url in
+            externalAppURL = url
+        }
+        .fullScreenCover(isPresented: $showTabSwitcher) {
+            TabSwitcherView(
+                tabManager: tabManager,
+                hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked
+            )
+            // The overview is a separate presentation, so it needs its own app lock and cover for private previews.
+            .overlay { appLockOverlay }
+            .overlay { privacyCover(scenePhase != .active && (lockApp || tabManager.tabs.contains(where: \.isPrivate))) }
+        }
+        // Sheets are separate presentations too: each gets the app lock so returning to Prisim never shows them unlocked.
+        .sheet(isPresented: $showBookmarks) {
+            BookmarksView(bookmarksManager: bookmarksManager) { url in
+                tabManager.activeTab.navigate(to: url)
+            }
+            .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showHistory) {
+            HistoryView(historyManager: historyManager) { url in
+                tabManager.activeTab.navigate(to: url)
+            }
+            .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showDownloads) {
+            DownloadsView(downloadManager: downloadManager)
+                .overlay { appLockOverlay }
+        }
+        .sheet(item: $readerArticle) { article in
+            ReaderModeView(article: article)
+                .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let url = URL(string: tabManager.activeTab.urlString) {
+                ShareSheet(items: [url])
+            } else {
+                ShareSheet(items: [tabManager.activeTab.urlString])
+            }
+        }
+        .sheet(isPresented: $showBrowserSettings) {
+            BrowserSettingsView(
+                contentBlocker: contentBlocker,
+                agentController: agentController,
+                userscriptManager: userscriptManager,
+                siteSettingsManager: siteSettingsManager,
+                historyManager: historyManager,
+                downloadManager: downloadManager,
+                initialTab: settingsInitialTab,
+                agentConfig: agentConfig
+            )
+            .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showSiteSettings) {
+            let currentURL = tabManager.activeTab.urlString
+            SiteSettingsView(
+                host: SiteSettingsManager.normalizedHost(from: currentURL),
+                isHTTPS: currentURL.lowercased().hasPrefix("https://"),
+                siteSettingsManager: siteSettingsManager,
+                isPrivate: tabManager.activeTab.isPrivate
+            )
+            .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showUserscripts) {
+            UserscriptsView(userscriptManager: userscriptManager)
+                .overlay { appLockOverlay }
+        }
+        .onChange(of: aiEnabled) { enabled in
+            // Turning Sparkle off closes the drawer and halts any in-flight run (its status pill is hidden too).
+            guard !enabled else { return }
+            speechManager.stopRecording()
+            agentController.stopTakeover()
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                showAgentDrawer = false
+            }
+        }
+        .onChange(of: lockApp) { enabled in
+            // Turning the lock on from Settings keeps this session open; it takes effect on the next return.
+            if enabled { biometricAuth.markAppUnlocked() }
+        }
+        .onChange(of: disableAIInPrivateTabs) { disabled in
+            // Turning the switch on while a Private tab is showing halts Sparkle right away.
+            guard disabled, tabManager.activeTab.isPrivate else { return }
+            speechManager.stopRecording()
+            agentController.stopTakeover()
+        }
+        .onChange(of: scenePhase) { phase in
+            // Flush any debounced Sparkle chat write before the app can be suspended.
+            if phase != .active {
+                agentController.flushPendingSave()
+                // Save the open regular tabs before the app can be suspended or quit.
+                tabManager.persistOpenTabsNow()
+            }
+            // Re-arm the Private Browsing lock (and the whole-app lock) whenever the app goes to the background.
+            if phase == .background {
+                biometricAuth.lock()
+                if lockApp {
+                    biometricAuth.lockApp()
+                    appLockPromptPending = true
+                }
+            }
+            switch phase {
+            case .background:
+                // Keep media (and the open page) alive for a while under the audio background mode.
+                if contentBlocker.backgroundPlayback { BackgroundKeepAlive.shared.start() }
+                // "Forget in History" sites that no tab shows any more leave the history now.
+                historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
+            case .active:
+                BackgroundKeepAlive.shared.stop()
+                historyManager.pruneExpired()
+                promptAppUnlockIfNeeded()
+            default:
+                break
+            }
+        }
+        .onReceive(tabManager.activeTab.$httpsUpgradeFailedURL) { url in
+            httpsFallbackURL = url
+        }
+        .alert(
+            "Secure Connection Unavailable",
+            isPresented: Binding(
+                get: { httpsFallbackURL != nil },
+                set: { if !$0 { httpsFallbackURL = nil } }
+            ),
+            presenting: httpsFallbackURL
+        ) { url in
+            Button("Continue with HTTP", role: .destructive) {
+                httpsFallbackURL = nil
+                tabManager.activeTab.continueOverHTTP(url)
+            }
+            Button("Cancel", role: .cancel) {
+                httpsFallbackURL = nil
+                tabManager.activeTab.httpsUpgradeFailedURL = nil
+            }
+        } message: { url in
+            Text("HTTPS-Only Mode couldn't load \(url.host ?? "this site") securely. Continuing sends your traffic unencrypted.")
+        }
+        .task {
+            // "Lock Prisim": ask right away on launch (the lock screen is already covering everything).
+            promptAppUnlockIfNeeded()
+            if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cloudBridgeURL = AgentDefaults.cloudBridgeURL
+            }
+            // Wipe everything tied to Private Browsing once its last tab is gone.
+            tabManager.onPrivateBrowsingEnded = {
+                agentController.discardPrivateChat()
+                siteSettingsManager.clearPrivateConfigs()
+                downloadManager.purgePrivateDownloads()
+                biometricAuth.lock()
+            }
+            // Every tab created from now on is configured (callbacks + rules + userscripts) before its first request.
+            tabManager.tabConfigurator = { tab in
+                wire(tab)
+                contentBlocker.configure(tab, userscripts: userscriptManager.buildWKUserScripts())
+            }
+            wireTabCallbacks()
+            let applyAll: () -> Void = {
+                Task { @MainActor in
+                    await contentBlocker.prepareAndApply(
+                        to: tabManager.tabs,
+                        userscripts: userscriptManager.buildWKUserScripts()
+                    )
+                }
+            }
+            contentBlocker.onSettingsChanged = applyAll
+            userscriptManager.onScriptsChanged = {
+                contentBlocker.invalidateAll()
+                applyAll()
+            }
+            // Attach userscripts/privacy scripts to the launch tab right away, then wait (briefly) for the
+            // uBOL rule list so the first page is filtered too. A first-launch compile can take a while,
+            // so never hold the initial page for more than ~1.5s; late rules are re-applied automatically.
+            let launchScripts = userscriptManager.buildWKUserScripts()
+            tabManager.tabs.forEach { contentBlocker.configure($0, userscripts: launchScripts) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                tabManager.startPendingLoads()
+            }
+            await contentBlocker.prepareAndApply(to: tabManager.tabs, userscripts: launchScripts)
+            tabManager.startPendingLoads()
+            updateStatusBarStyle()
+            // Launch argument `-AGOpenURL <url>` (layout checks in scripts/build_and_verify.sh).
+            if let url = UserDefaults.standard.string(forKey: "AGOpenURL"), !url.isEmpty {
+                tabManager.activeTab.navigate(to: url)
+            }
+            // Launch argument `-AGOpenTabSwitcher YES` (used by scripts/build_and_verify.sh for screenshots).
+            if UserDefaults.standard.bool(forKey: "AGOpenTabSwitcher") {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
+            }
+            // Launch arguments `-AGOpenAgentDrawer YES` / `-AGOpenSettingsTab <customization|ai|privacy>`
+            // (used by scripts/build_and_verify.sh for screenshots).
+            if aiEnabled, UserDefaults.standard.bool(forKey: "AGOpenAgentDrawer") {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                // `-AGSparkleDemoChat YES` (the older `-AGMayoDemoChat` still works).
+                if UserDefaults.standard.bool(forKey: "AGSparkleDemoChat")
+                    || UserDefaults.standard.bool(forKey: "AGMayoDemoChat") {
+                    agentController.loadDemoConversation()
+                }
+                withAnimation { showAgentDrawer = true }
+            } else if let tab = UserDefaults.standard.string(forKey: "AGOpenSettingsTab")
+                        .flatMap(BrowserSettingsView.SettingsTab.init(rawValue:)) {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                openSettings(tab)
+            }
+        }
+        .onChange(of: tabManager.tabs.map(\.id)) { _ in
+            wireTabCallbacks()
+            // A "Forget in History" site whose last tab just closed leaves the history.
+            historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
+            Task { @MainActor in
+                await contentBlocker.prepareAndApply(
+                    to: tabManager.tabs,
+                    userscripts: userscriptManager.buildWKUserScripts()
+                )
+            }
+        }
+        .onChange(of: tabManager.activeTabID) { _ in
+            if !tabManager.activeTab.isPrivate {
+                biometricAuth.lock()
+            }
+            if showFindInPage { closeFindInPage() }
+            updateStatusBarStyle()
+        }
+        // `activeTab` is a nested ObservableObject, so observe its publisher directly
+        // (an `.onChange(of: tabManager.activeTab.isLightPageBackground)` would never re-evaluate).
+        .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { _ in
+            updateStatusBarStyle()
+        }
+        .onChange(of: bottomBarEnabled) { _ in
+            isAddressBarFocused = false
+            updateStatusBarStyle()
+        }
+        .onChange(of: bridgeMode) { _ in
+            // Each provider has its own model namespace; start from its default when switching.
+            selectedAgentModel = aiProvider.defaultModel
+        }
+        .onChange(of: showTabSwitcher) { _ in
+            updateStatusBarStyle()
+        }
+    }
+
+    /// Hosts Apple's `.translationTask` for the visible tab (iOS 18+); nothing on older systems.
+    @ViewBuilder
+    private var onDeviceTranslationHost: some View {
+        if #available(iOS 18.0, *) {
+            OnDeviceTranslationHost(tab: tabManager.activeTab)
+        }
+    }
+
+    /// Native presentation of page dialogs (`alert`, `confirm`, `prompt`).
+    private var jsDialogPresenter: some View {
+        Color.clear
+            .alert(
+                jsDialog?.title ?? "",
+                isPresented: Binding(
+                    get: { jsDialog != nil },
+                    set: { if !$0 { finishJSDialog(confirmed: false) } }
+                ),
+                presenting: jsDialog
+            ) { dialog in
+                switch dialog.kind {
+                case .alert:
+                    Button("OK") { finishJSDialog(confirmed: true) }
+                case .confirm:
+                    Button("Cancel", role: .cancel) { finishJSDialog(confirmed: false) }
+                    Button("OK") { finishJSDialog(confirmed: true) }
+                case .prompt:
+                    TextField("", text: $jsDialogText)
+                    Button("Cancel", role: .cancel) { finishJSDialog(confirmed: false) }
+                    Button("OK") { finishJSDialog(confirmed: true) }
+                }
+            } message: { dialog in
+                Text(dialog.message)
+            }
+    }
+
+    private func finishJSDialog(confirmed: Bool) {
+        guard let dialog = jsDialog else { return }
+        jsDialog = nil
+        dialog.respond(confirmed, jsDialogText)
+    }
+
+    /// "Open in another app?" confirmation for non-web links.
+    private var externalAppPresenter: some View {
+        Color.clear
+            .alert(
+                "Open in Another App?",
+                isPresented: Binding(
+                    get: { externalAppURL != nil },
+                    set: { if !$0 { cancelExternalOpen() } }
+                ),
+                presenting: externalAppURL
+            ) { url in
+                Button("Open") {
+                    externalAppURL = nil
+                    tabManager.activeTab.openExternalURL(url)
+                }
+                Button("Cancel", role: .cancel) { cancelExternalOpen() }
+            } message: { url in
+                Text(verbatim: "This page wants to open “\(String(url.absoluteString.prefix(120)))” outside Prisim.")
+            }
+    }
+
+    private func cancelExternalOpen() {
+        guard externalAppURL != nil else { return }
+        externalAppURL = nil
+        tabManager.activeTab.pendingExternalURL = nil
+    }
+
+    private func openSettings(_ tab: BrowserSettingsView.SettingsTab) {
+        settingsInitialTab = tab
+        showBrowserSettings = true
+    }
+
+    private func updateStatusBarStyle() {
+        // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
+        // Otherwise follow the system appearance.
+        // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
+        if bottomBarEnabled && !showTabSwitcher {
+            let isLight = tabManager.activeTab.isLightPageBackground
+            StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
+        } else {
+            StatusBarStyleStore.shared.style = .default
+        }
+    }
+
+    private func wireTabCallbacks() {
+        tabManager.tabs.forEach(wire)
+    }
+
+    private func wire(_ tab: BrowserTab) {
+        tab.downloadManager = downloadManager
+        tab.siteSettingsManager = siteSettingsManager
+        tab.onPageVisited = { [weak historyManager] title, url, isPrivate in
+            Task { @MainActor in
+                historyManager?.recordVisit(title: title, urlString: url, isPrivate: isPrivate)
+            }
+        }
+    }
+
+    /// The find scripts return a JSON string `{count, current}` where `current` is 1-based.
+    private func applyFindResult(_ result: Any?) {
+        guard let json = result as? String,
+              let data = json.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            findMatchCount = 0
+            findActiveIndex = 0
+            return
+        }
+        let count = (dict["count"] as? NSNumber)?.intValue ?? 0
+        let current = (dict["current"] as? NSNumber)?.intValue ?? 0
+        findMatchCount = count
+        findActiveIndex = max(0, current - 1)
+    }
+
+    /// Debounces typing so the (DOM-rewriting) search runs once per pause, and ignores out-of-order results.
+    private func scheduleFindInPage() {
+        findTask?.cancel()
+        findGeneration += 1
+        let generation = findGeneration
+        let query = findQuery
+        let webView = tabManager.activeTab.webView
+        findTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, generation == findGeneration else { return }
+            let result = try? await webView.evaluateJavaScript(WebViewScripts.findInPageScript(query: query))
+            guard generation == findGeneration else { return }
+            applyFindResult(result)
+        }
+    }
+
+    private func stepFindInPage(_ delta: Int) {
+        let generation = findGeneration
+        let script = WebViewScripts.stepFindMatchScript(delta: delta)
+        tabManager.activeTab.webView.evaluateJavaScript(script) { result, _ in
+            // WebKit calls this on the main thread; hop explicitly to satisfy main-actor isolation.
+            Task { @MainActor in
+                guard generation == findGeneration else { return }
+                applyFindResult(result)
+            }
+        }
+    }
+
+    private func closeFindInPage() {
+        findTask?.cancel()
+        findGeneration += 1
+        tabManager.activeTab.webView.evaluateJavaScript(WebViewScripts.clearFindHighlightsScript, completionHandler: nil)
+        findQuery = ""
+        findMatchCount = 0
+        findActiveIndex = 0
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showFindInPage = false
+        }
+    }
+
+    private func openReaderMode() {
+        tabManager.activeTab.webView.evaluateJavaScript(WebViewScripts.extractReaderArticleScript) { result, _ in
+            guard let jsonString = result as? String,
+                  let data = jsonString.data(using: .utf8),
+                  let article = try? JSONDecoder().decode(ReaderArticle.self, from: data) else {
+                return
+            }
+            Task { @MainActor in
+                readerArticle = article
+            }
+        }
+    }
+}
+
+/// Compact Find-in-Page search bar with match counter and Next/Previous buttons.
+private struct FindInPageBarView: View {
+    @Binding var query: String
+    let matchCount: Int
+    let activeIndex: Int
+    let onSearch: () -> Void
+    let onStep: (Int) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                TextField("Find in page...", text: $query)
+                    .font(.system(size: 15))
+                    .autocorrectionDisabled(true)
+                    .textInputAutocapitalization(.never)
+                    .onChange(of: query) { _ in onSearch() }
+                    .onSubmit { onStep(1) }
+
+                if !query.isEmpty {
+                    Text(matchCount == 0 ? "0/0" : "\(activeIndex + 1)/\(matchCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color(.tertiarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            Button { onStep(-1) } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 34)
+            }
+            .disabled(matchCount == 0)
+
+            Button { onStep(1) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 34)
+            }
+            .disabled(matchCount == 0)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundColor(.secondary)
+                    .frame(width: 34, height: 34)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+}
+
+/// Chrome-style compact in-page translation banner below the top bar.
+private struct TranslateBarView: View {
+    @ObservedObject var tab: BrowserTab
+
+    var body: some View {
+        if tab.isTranslating || tab.translatedLanguage != nil || tab.translateError != nil {
+            HStack(spacing: 10) {
+                if tab.isTranslating {
+                    ProgressView()
+                        .controlSize(.small)
+                        
+                    Text("Translating page in-place...")
+                        .font(.caption.weight(.medium))
+                    } else if let lang = tab.translatedLanguage {
+                    Image(systemName: "translate")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                    Text("Translated to \(lang)")
+                        .font(.caption.weight(.medium))
+                        Spacer()
+                    Button("Show Original") {
+                        tab.showOriginalPage()
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.accentColor)
+                } else if let err = tab.translateError {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    Text(err)
+                        .font(.caption)
+                            .lineLimit(1)
+                    Spacer()
+                    Button {
+                        tab.translateError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if tab.isTranslating {
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.bar)
+            .overlay(Divider(), alignment: .bottom)
+        }
+    }
+}
+
+/// Hands the visible tab an on-device `TranslationSession` whenever it collects a page to translate
+/// (ported from Z-Browser's `PageTranslationSessionHost`). Apple's framework shows its own prompt to
+/// download a language if needed.
+@available(iOS 18.0, *)
+private struct OnDeviceTranslationHost: View {
+    @ObservedObject var tab: BrowserTab
+    @State private var configuration: TranslationSession.Configuration?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .translationTask(configuration) { session in
+                await tab.runOnDeviceTranslation(session)
+            }
+            .onChange(of: tab.onDeviceTranslationJob?.id) { _, _ in
+                guard let job = tab.onDeviceTranslationJob else { return }
+                let source = Locale.Language(identifier: job.source)
+                let target = Locale.Language(identifier: job.target)
+                if configuration?.source == source, configuration?.target == target {
+                    // Same languages: run the session again for this job.
+                    configuration?.invalidate()
+                } else {
+                    configuration = TranslationSession.Configuration(source: source, target: target)
+                }
+            }
+    }
+}
+
+/// Shown when pop-up blocking stopped a page from sending the tab to another site without a tap.
+private struct BlockedRedirectBarView: View {
+    @ObservedObject var tab: BrowserTab
+
+    var body: some View {
+        if let url = tab.blockedRedirectURL {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.uturn.right.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.orange)
+                Text("Blocked redirect to \(url.host ?? "another site")")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Button("Open") { tab.openBlockedRedirect() }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.accentColor)
+                Button {
+                    tab.blockedRedirectURL = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .accessibilityLabel("Dismiss")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.bar)
+            .overlay(Divider(), alignment: .bottom)
+        }
+    }
+}
+
+private struct ChromeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}

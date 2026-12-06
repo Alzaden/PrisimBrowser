@@ -1,0 +1,703 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+// MARK: - Bookmarks & Favorites Grid
+
+struct BookmarksView: View {
+    @ObservedObject var bookmarksManager: BookmarksManager
+    let onSelectURL: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private let columns = [GridItem(.adaptive(minimum: 84), spacing: 14)]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !bookmarksManager.bookmarks.isEmpty {
+                    Section("Favorites") {
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(bookmarksManager.bookmarks.prefix(8)) { item in
+                                Button {
+                                    onSelectURL(item.urlString)
+                                    dismiss()
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .fill(Color(.secondarySystemFill))
+                                                .frame(width: 56, height: 56)
+                                            Text(String(item.title.prefix(1)).uppercased())
+                                                .font(.title2.bold())
+                                                .foregroundColor(.accentColor)
+                                        }
+                                        Text(item.title)
+                                            .font(.caption)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+
+                    Section("All Bookmarks (\(bookmarksManager.bookmarks.count))") {
+                        ForEach(bookmarksManager.bookmarks) { item in
+                            Button {
+                                onSelectURL(item.urlString)
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.body.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text(item.urlString)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .onDelete(perform: bookmarksManager.delete)
+                    }
+                } else {
+                    Text("No bookmarks yet. Long-press the Bookmarks button and choose Add Bookmark.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle("Bookmarks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Browsing History
+
+struct HistoryView: View {
+    @ObservedObject var historyManager: HistoryManager
+    let onSelectURL: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var filtered: [HistoryEntry] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return historyManager.entries }
+        return historyManager.entries.filter {
+            $0.title.lowercased().contains(q) || $0.urlString.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if filtered.isEmpty {
+                    Text(searchText.isEmpty ? "No browsing history yet." : "No matching history.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(filtered) { entry in
+                        Button {
+                            onSelectURL(entry.urlString)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.title)
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                HStack {
+                                    Text(entry.urlString)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(entry.visitedAt.formatted(date: .omitted, time: .shortened))
+                                }
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .onDelete { offsets in
+                        // Offsets refer to the filtered list, not `entries`, so delete by ID.
+                        let ids = Set(offsets.map { filtered[$0].id })
+                        historyManager.delete(ids: ids)
+                    }
+                }
+            }
+            .navigationTitle("History")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "Search history")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !historyManager.entries.isEmpty {
+                        Button("Clear", role: .destructive) {
+                            historyManager.clearAll()
+                        }
+                        .foregroundColor(.red)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Downloads
+
+struct DownloadsView: View {
+    @ObservedObject var downloadManager: DownloadManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var shareURL: URL?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if downloadManager.downloads.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 36))
+                            .foregroundColor(.secondary)
+                        Text("No Downloads Yet")
+                            .font(.headline)
+                        Text("Downloaded files are saved to On My iPhone → Prisim → Downloads.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                } else {
+                    ForEach(downloadManager.downloads) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: item.isCompleted ? "doc.fill" : "arrow.down.circle.fill")
+                                    .foregroundColor(item.isCompleted ? .accentColor : .secondary)
+                                Text(item.filename)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer()
+                                if item.isCompleted, let url = item.destinationURL {
+                                    Button {
+                                        shareURL = url
+                                    } label: {
+                                        Image(systemName: "square.and.arrow.up")
+                                            .font(.system(size: 16))
+                                            .foregroundColor(.accentColor)
+                                    }
+                                }
+                            }
+
+                            if let err = item.errorMessage {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                            } else if !item.isCompleted {
+                                ProgressView(value: item.progress)
+                                    .tint(.accentColor)
+                            } else {
+                                Text("Saved to Files")
+                                    .font(.caption2)
+                                    .foregroundColor(.green)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                downloadManager.removeDownload(item)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Downloads")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { shareURL != nil },
+                set: { if !$0 { shareURL = nil } }
+            )) {
+                if let url = shareURL {
+                    ShareSheet(items: [url])
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Reader Mode
+
+struct ReaderArticle: Identifiable, Decodable {
+    let id = UUID()
+    let title: String
+    let url: String
+    let blocks: [ReaderBlock]
+
+    enum CodingKeys: String, CodingKey {
+        case title, url, blocks
+    }
+}
+
+struct ReaderBlock: Identifiable, Decodable {
+    let id = UUID()
+    let tag: String
+    let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case tag, text
+    }
+}
+
+struct ReaderModeView: View {
+    let article: ReaderArticle
+    @Environment(\.dismiss) private var dismiss
+    @State private var fontSize: CGFloat = 17
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(article.title)
+                        .font(.system(size: fontSize + 7, weight: .bold, design: .serif))
+                        .foregroundColor(.primary)
+
+                    if let host = URL(string: article.url)?.host {
+                        Text(host)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Divider()
+
+                    ForEach(article.blocks) { block in
+                        if block.tag == "h1" || block.tag == "h2" || block.tag == "h3" {
+                            Text(block.text)
+                                .font(.system(size: fontSize + 2, weight: .semibold, design: .serif))
+                                .foregroundColor(.primary)
+                                .padding(.top, 6)
+                        } else if block.tag == "blockquote" {
+                            Text(block.text)
+                                .font(.system(size: fontSize, design: .serif))
+                                .italic()
+                                .foregroundColor(.primary.opacity(0.85))
+                                .padding(.leading, 12)
+                                .overlay(
+                                    Rectangle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 3),
+                                    alignment: .leading
+                                )
+                        } else {
+                            Text(block.text)
+                                .font(.system(size: fontSize, design: .serif))
+                                .foregroundColor(.primary)
+                                .lineSpacing(5)
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .background(Color(.systemBackground))
+            .navigationTitle("Reader View")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button("A-") { fontSize = max(13, fontSize - 2) }
+                    Button("A+") { fontSize = min(28, fontSize + 2) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - iOS Share Sheet
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Site Settings (Permissions & Cookie Usage)
+
+struct SiteSettingsView: View {
+    let host: String
+    let isHTTPS: Bool
+    @ObservedObject var siteSettingsManager: SiteSettingsManager
+    /// True when pushed inside another NavigationStack (from All Site Settings).
+    var embedded: Bool = false
+    /// Opened from a Private tab: changes apply to Private tabs only and are never saved.
+    var isPrivate: Bool = false
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var config: SitePermissionConfig
+    /// Website Dark Mode per-site choice (its own store, keyed by host).
+    @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
+    @State private var cookies: [HTTPCookie] = []
+    @State private var dataTypes: [String] = []
+    @State private var isLoadingStorage = true
+    @State private var clearedBanner = false
+
+    init(host: String, isHTTPS: Bool, siteSettingsManager: SiteSettingsManager, embedded: Bool = false, isPrivate: Bool = false) {
+        self.host = host
+        self.isHTTPS = isHTTPS
+        self.siteSettingsManager = siteSettingsManager
+        self.embedded = embedded
+        self.isPrivate = isPrivate
+        _config = State(initialValue: siteSettingsManager.config(forHost: host, isPrivate: isPrivate))
+    }
+
+    var body: some View {
+        OptionalNavigationStack(embedded: embedded) {
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: isHTTPS ? "lock.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 18))
+                            .foregroundColor(isHTTPS ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(host.isEmpty ? "Current Page" : host)
+                                .font(.headline)
+                            Text(isHTTPS ? "Connection is secure (HTTPS)" : "Connection is not secure")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section {
+                    Picker(selection: $config.camera) {
+                        ForEach(SitePermissionState.allCases) { state in
+                            Text(state.label).tag(state)
+                        }
+                    } label: {
+                        Label("Camera", systemImage: "camera.fill")
+                    }
+
+                    Picker(selection: $config.microphone) {
+                        ForEach(SitePermissionState.allCases) { state in
+                            Text(state.label).tag(state)
+                        }
+                    } label: {
+                        Label("Microphone", systemImage: "mic.fill")
+                    }
+
+                    Picker(selection: $config.popups) {
+                        Text("Allow").tag(SitePermissionState.allow)
+                        Text("Block").tag(SitePermissionState.deny)
+                    } label: {
+                        Label("Pop-ups & Redirects", systemImage: "rectangle.on.rectangle.slash")
+                    }
+
+                    Picker(selection: Binding(
+                        get: { config.location ?? .ask },
+                        set: { config.location = $0 }
+                    )) {
+                        ForEach(SitePermissionState.allCases) { state in
+                            Text(state.label).tag(state)
+                        }
+                    } label: {
+                        Label("Location", systemImage: "location.fill")
+                    }
+
+                    if WebsiteDarkMode.isAvailable && !host.isEmpty {
+                        Picker(selection: Binding(
+                            get: { darkModeStore.mode(forHost: host) },
+                            set: { darkModeStore.setMode($0, forHost: host) }
+                        )) {
+                            ForEach(WebsiteDarkMode.SiteMode.allCases) { mode in
+                                Text(mode == .default
+                                     ? "Default (\(darkModeStore.isGloballyEnabled ? "On" : "Off"))"
+                                     : mode.title)
+                                    .tag(mode)
+                            }
+                        } label: {
+                            Label("Website Dark Mode", systemImage: "moon.fill")
+                        }
+                    }
+
+                    Toggle(isOn: $config.javascriptEnabled) {
+                        Label("JavaScript", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                } header: {
+                    Text("Permissions")
+                } footer: {
+                    Text(isPrivate
+                         ? "Private Browsing: these changes apply to Private tabs only and are forgotten when they close."
+                         : "Camera & Microphone changes apply immediately. JavaScript changes apply on next page load.")
+                }
+
+                Section {
+                    if isLoadingStorage {
+                        HStack {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Checking cookies & storage...")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                    } else {
+                        HStack {
+                            Label("Cookies in Use", systemImage: "tray.full.fill")
+                            Spacer()
+                            Text("\(cookies.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundColor(.secondary)
+                        }
+
+                        if !dataTypes.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Stored Site Data")
+                                    .font(.subheadline)
+                                Text(dataTypes.joined(separator: " • "))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        if !cookies.isEmpty {
+                            DisclosureGroup("View Cookies (\(cookies.count))") {
+                                ForEach(cookies, id: \.agIdentity) { cookie in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cookie.name)
+                                            .font(.caption.weight(.semibold))
+                                        Text(cookie.value)
+                                            .font(.caption2.monospaced())
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            Task { await clearSiteStorage() }
+                        } label: {
+                            Label("Clear Site Cookies & Data", systemImage: "trash")
+                        }
+                        .disabled(cookies.isEmpty && dataTypes.isEmpty)
+
+                        if clearedBanner {
+                            Label("Site cookies & storage cleared", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        }
+                    }
+
+                    NavigationLink {
+                        CookieManagerView(embedded: true)
+                    } label: {
+                        Label("All Websites Cookies & Data", systemImage: "globe")
+                    }
+                } header: {
+                    Text("Cookies & Storage Usage")
+                }
+
+                SiteContentBlockingToggleSection(host: host)
+
+                Section {
+                    Button("Reset Permissions for This Site") {
+                        siteSettingsManager.resetSite(host, isPrivate: isPrivate)
+                        config = siteSettingsManager.config(forHost: host, isPrivate: isPrivate)
+                    }
+                    .foregroundColor(.orange)
+                }
+            }
+            .navigationTitle("Site Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !embedded {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            }
+            .onChange(of: config) { newValue in
+                siteSettingsManager.updateConfig(newValue, isPrivate: isPrivate)
+            }
+            .task {
+                await loadSiteStorage()
+            }
+        }
+    }
+
+    private func loadSiteStorage() async {
+        isLoadingStorage = true
+        let store = WKWebsiteDataStore.default()
+        let allCookies = await store.httpCookieStore.allCookies()
+        let normalized = host.lowercased()
+        cookies = allCookies.filter { cookie in
+            let dom = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            return !normalized.isEmpty && (normalized == dom || normalized.hasSuffix("." + dom) || dom.hasSuffix("." + normalized))
+        }
+
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let matching = records.filter { rec in
+            let name = rec.displayName.lowercased()
+            return !normalized.isEmpty && (normalized == name || normalized.hasSuffix("." + name) || name.hasSuffix("." + normalized))
+        }
+        let rawTypes = Set(matching.flatMap(\.dataTypes))
+        dataTypes = rawTypes.map { Self.friendlyDataType($0) }.sorted()
+        isLoadingStorage = false
+    }
+
+    private func clearSiteStorage() async {
+        let store = WKWebsiteDataStore.default()
+        for cookie in cookies {
+            await store.httpCookieStore.deleteCookie(cookie)
+        }
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let normalized = host.lowercased()
+        let matching = records.filter { rec in
+            let name = rec.displayName.lowercased()
+            return !normalized.isEmpty && (normalized == name || normalized.hasSuffix("." + name) || name.hasSuffix("." + normalized))
+        }
+        if !matching.isEmpty {
+            await store.removeData(ofTypes: types, for: matching)
+        }
+        await loadSiteStorage()
+        clearedBanner = true
+    }
+
+    private static func friendlyDataType(_ raw: String) -> String {
+        switch raw {
+        case WKWebsiteDataTypeCookies: return "Cookies"
+        case WKWebsiteDataTypeLocalStorage: return "Local Storage"
+        case WKWebsiteDataTypeSessionStorage: return "Session Storage"
+        case WKWebsiteDataTypeIndexedDBDatabases: return "IndexedDB"
+        case WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache: return "Cache"
+        case WKWebsiteDataTypeServiceWorkerRegistrations: return "Service Workers"
+        default: return raw.replacingOccurrences(of: "WKWebsiteDataType", with: "")
+        }
+    }
+}
+
+struct AllSiteSettingsView: View {
+    @ObservedObject var siteSettingsManager: SiteSettingsManager
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(selection: $siteSettingsManager.defaultCamera) {
+                    ForEach(SitePermissionState.allCases) { state in
+                        Text(state.label).tag(state)
+                    }
+                } label: {
+                    Label("Camera", systemImage: "camera.fill")
+                }
+
+                Picker(selection: $siteSettingsManager.defaultMicrophone) {
+                    ForEach(SitePermissionState.allCases) { state in
+                        Text(state.label).tag(state)
+                    }
+                } label: {
+                    Label("Microphone", systemImage: "mic.fill")
+                }
+
+                Picker(selection: $siteSettingsManager.defaultPopups) {
+                    Text("Allow").tag(SitePermissionState.allow)
+                    Text("Block").tag(SitePermissionState.deny)
+                } label: {
+                    Label("Pop-ups & Redirects", systemImage: "rectangle.on.rectangle.slash")
+                }
+            } header: {
+                Text("Default Permissions (All Sites)")
+            }
+
+            Section {
+                if siteSettingsManager.sortedSites.isEmpty {
+                    Text("No custom per-site permissions yet. Open any site's ⋯ menu → Site Settings to customize.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(siteSettingsManager.sortedSites) { site in
+                        NavigationLink {
+                            SiteSettingsView(
+                                host: site.host,
+                                isHTTPS: true,
+                                siteSettingsManager: siteSettingsManager,
+                                embedded: true
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(site.host)
+                                    .font(.body.weight(.medium))
+                                Text("Cam: \(site.camera.label) • Mic: \(site.microphone.label) • JS: \(site.javascriptEnabled ? "On" : "Off")")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                siteSettingsManager.resetSite(site.host)
+                            } label: {
+                                Label("Reset", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Customized Websites")
+            }
+
+            ContentBlockingExceptionsSection()
+
+            Section {
+                NavigationLink {
+                    CookieManagerView(embedded: true)
+                } label: {
+                    Label("Cookies & Site Data Usage", systemImage: "tray.full.fill")
+                }
+            } header: {
+                Text("Storage & Cookies")
+            }
+        }
+        .navigationTitle("Site Settings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Navigation helper
+
+/// Wraps content in a NavigationStack only when presented on its own (e.g. as a sheet).
+/// When pushed from another stack, nesting a second NavigationStack breaks the navigation bar.
+struct OptionalNavigationStack<Content: View>: View {
+    let embedded: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if embedded {
+            content()
+        } else {
+            NavigationStack { content() }
+        }
+    }
+}

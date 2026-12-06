@@ -1,0 +1,87 @@
+import Combine
+import SwiftUI
+import UIKit
+
+/// Drives the status bar style from SwiftUI (Safari tints it to match the page in the bottom-bar layout).
+/// Read by `StatusBarHostingController.preferredStatusBarStyle`, replacing the deprecated
+/// `UIApplication.setStatusBarStyle(_:animated:)`.
+@MainActor
+final class StatusBarStyleStore: ObservableObject {
+    static let shared = StatusBarStyleStore()
+    @Published var style: UIStatusBarStyle = .default
+}
+
+/// Root hosting controller whose status bar style follows `StatusBarStyleStore`.
+final class StatusBarHostingController<Content: View>: UIHostingController<Content> {
+    private var cancellable: AnyCancellable?
+
+    override init(rootView: Content) {
+        super.init(rootView: rootView)
+        cancellable = StatusBarStyleStore.shared.$style
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                UIView.animate(withDuration: 0.25) { self?.setNeedsStatusBarAppearanceUpdate() }
+            }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { StatusBarStyleStore.shared.style }
+}
+
+/// Fresh-install defaults. Registered at launch so code reading `UserDefaults` directly (not only `@AppStorage`)
+/// sees the same values. Anything the user has changed, or a launch argument such as `-ag_bottomBarEnabled`,
+/// takes precedence over these.
+enum AppDefaults {
+    static let bottomBarEnabledKey = "ag_bottomBarEnabled"
+    static let appearanceKey = "ag_appearance"
+
+    /// Address bar at the bottom (Safari's Tab Bar layout).
+    static let bottomBarEnabled = true
+    /// Dark app appearance.
+    static let appearance = AppAppearance.dark
+
+    static func register() {
+        UserDefaults.standard.register(defaults: [
+            bottomBarEnabledKey: bottomBarEnabled,
+            appearanceKey: appearance.rawValue,
+            WebsiteDarkMode.globalKey: WebsiteDarkMode.defaultEnabled,
+            MayoThemeKeys.preset: MayoThemeKeys.defaultPreset.rawValue
+        ])
+    }
+}
+
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AppDefaults.register()
+        return true
+    }
+
+    func application(_ application: UIApplication,
+                     configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: "Default", sessionRole: connectingSceneSession.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        // Dark until the user picks another appearance in Settings → Customization.
+        let storedAppearance = UserDefaults.standard.string(forKey: AppDefaults.appearanceKey) ?? ""
+        let appearance = AppAppearance(rawValue: storedAppearance) ?? AppDefaults.appearance
+        window.overrideUserInterfaceStyle = appearance.interfaceStyle
+        window.rootViewController = StatusBarHostingController(rootView: BrowserView())
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+}

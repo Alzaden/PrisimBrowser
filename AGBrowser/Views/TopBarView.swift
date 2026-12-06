@@ -1,0 +1,590 @@
+import SwiftUI
+import UIKit
+
+/// Which part of the Safari-style chrome to render.
+enum SafariBarPart {
+    case full          // address pill + toolbar (bottom layout)
+    case addressOnly   // address pill only (top layout)
+    case toolbarOnly   // toolbar only (top layout, bottom of screen)
+}
+
+/// Safari-style browser chrome: rounded address pill (gear page menu, centered domain, reload) and 5-button toolbar (AI in center).
+struct TopBarView: View {
+    @ObservedObject var tab: BrowserTab
+    @ObservedObject var bookmarksManager: BookmarksManager
+    @ObservedObject var historyManager: HistoryManager
+
+    let tabCount: Int
+    let isAgentActive: Bool
+    let isBottomBar: Bool
+    var part: SafariBarPart = .full
+    let onToggleAgentDrawer: () -> Void
+    let onOpenTabSwitcher: () -> Void
+    let onOpenBookmarks: () -> Void
+    let onOpenHistory: () -> Void
+    let onOpenDownloads: () -> Void
+    let onOpenFindInPage: () -> Void
+    let onOpenReaderMode: () -> Void
+    let onSharePage: () -> Void
+    let onOpenSiteSettings: () -> Void
+    let onOpenUserscripts: () -> Void
+    let onOpenSettings: () -> Void
+    let onTranslate: (String) -> Void
+    var onNewTab: () -> Void = {}
+    var onNewPrivateTab: () -> Void = {}
+    var onCloseTab: () -> Void = {}
+    /// On-device (Apple Translation, iOS 18+) translation: (BCP-47 code, display name).
+    var onTranslateOnDevice: (String, String) -> Void = { _, _ in }
+
+    @AppStorage("ag_aiEnabled") private var aiEnabled = true
+    /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
+    @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
+
+    @State private var urlInput: String = ""
+    /// "Forget This Site" (page menu) waiting for confirmation.
+    @State private var showForgetSiteConfirmation = false
+    /// Drives both the editing UI and the text field's first-responder state. (Previously a `@FocusState`
+    /// gated the field's own existence, so setting it from the pill never focused anything.)
+    /// Owned by `BrowserView`, whose bottom layout decides from it whether the bar rides the keyboard.
+    @Binding var isURLFocused: Bool
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var displayHost: String {
+        guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else {
+            return tab.urlString.isEmpty ? "Search or enter website name" : tab.urlString
+        }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    private var isSecure: Bool {
+        tab.urlString.lowercased().hasPrefix("https://")
+    }
+
+    private var autocompleteSuggestions: [(title: String, url: String)] {
+        let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isURLFocused, !q.isEmpty else { return [] }
+
+        var results: [(title: String, url: String)] = []
+        var seen = Set<String>()
+        for bm in bookmarksManager.bookmarks where bm.title.lowercased().contains(q) || bm.urlString.lowercased().contains(q) {
+            if seen.insert(bm.urlString).inserted { results.append((bm.title, bm.urlString)) }
+        }
+        for entry in historyManager.entries where entry.title.lowercased().contains(q) || entry.urlString.lowercased().contains(q) {
+            if seen.insert(entry.urlString).inserted { results.append((entry.title, entry.urlString)) }
+            if results.count >= 5 { break }
+        }
+        return Array(results.prefix(5))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if part != .toolbarOnly {
+                if isBottomBar && !autocompleteSuggestions.isEmpty {
+                    suggestionsList
+                }
+                addressRow
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, part == .full ? 0 : 8)
+                if !isBottomBar && !autocompleteSuggestions.isEmpty {
+                    suggestionsList
+                }
+            }
+
+            if part != .addressOnly && !isURLFocused {
+                toolbarRow
+            }
+        }
+        .background(.bar)
+        .overlay(alignment: part == .addressOnly ? .bottom : .top) {
+            Divider().opacity(0.6)
+        }
+        .onAppear { urlInput = tab.urlString }
+        .onChange(of: tab.urlString) { newValue in
+            if !isURLFocused { urlInput = newValue }
+        }
+        .onChange(of: tab.id) { _ in
+            isURLFocused = false
+            urlInput = tab.urlString
+        }
+        .animation(.easeInOut(duration: 0.2), value: isURLFocused)
+        // Like Safari, Private Browsing tints the chrome dark regardless of the system appearance.
+        .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
+    }
+
+    // MARK: - Address Pill
+
+    private var addressRow: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .bottom) {
+                HStack(spacing: 6) {
+                    if isURLFocused {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(.secondary)
+                        AddressTextField(
+                            text: $urlInput,
+                            isEditing: $isURLFocused,
+                            placeholder: "Search or enter website name",
+                            onSubmit: { go(to: $0) }
+                        )
+                    } else {
+                        pageMenu
+
+                        Button {
+                            urlInput = tab.urlString
+                            isURLFocused = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                if tab.isPrivate {
+                                    Image(systemName: "hand.raised.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                } else if isSecure {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                                Text(displayHost)
+                                    .font(.system(size: 17))
+                                    .foregroundColor(tab.urlString.isEmpty ? .secondary : .primary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { pillPasteMenu }
+
+                        Button { tab.reloadOrStop() } label: {
+                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .frame(width: 30, height: 36)
+                        }
+                        .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 46)
+
+                if tab.isLoading && !isURLFocused {
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(width: geo.size.width * max(0.05, tab.estimatedProgress), height: 2.5)
+                    }
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 14)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(.tertiarySystemFill))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            if isURLFocused {
+                Button("Cancel") {
+                    urlInput = tab.urlString
+                    isURLFocused = false
+                }
+                .font(.system(size: 17))
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func go(to input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        urlInput = trimmed
+        tab.navigate(to: trimmed)
+        isURLFocused = false
+    }
+
+    /// Safari-style long-press menu on the address pill.
+    @ViewBuilder
+    private var pillPasteMenu: some View {
+        if UIPasteboard.general.hasStrings {
+            Button {
+                if let s = UIPasteboard.general.string { go(to: s) }
+            } label: {
+                Label("Paste and Go", systemImage: "arrow.right.circle")
+            }
+            Button {
+                urlInput = UIPasteboard.general.string ?? urlInput
+                isURLFocused = true
+            } label: {
+                Label("Paste", systemImage: "doc.on.clipboard")
+            }
+        }
+        if !tab.urlString.isEmpty {
+            Button {
+                SecurePasteboard.copyLink(tab.urlString)
+            } label: {
+                Label("Copy Link", systemImage: "link")
+            }
+        }
+    }
+
+    // MARK: - Page Menu (gear)
+
+    /// Kept short (9 rows) so it opens fully on screen from the bottom bar instead of scrolling: quick page
+    /// actions, then two sub-menus (Page Tools, Site & Privacy), then Share / Copy Link / Downloads / Settings.
+    private var pageMenu: some View {
+        Menu {
+            Section {
+                Button(action: onOpenFindInPage) {
+                    Label("Find on Page", systemImage: "doc.text.magnifyingglass")
+                }
+                Button(action: onOpenReaderMode) {
+                    Label("Show Reader", systemImage: "doc.plaintext")
+                }
+                translateMenu
+            }
+
+            Section {
+                pageToolsMenu
+                sitePrivacyMenu
+            }
+
+            Section {
+                Button(action: onSharePage) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .disabled(tab.urlString.isEmpty)
+                Button {
+                    // Local-only (no Universal Clipboard) and expires after 2 minutes.
+                    SecurePasteboard.copyLink(tab.urlString)
+                } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+                Button(action: onOpenDownloads) {
+                    Label("Downloads", systemImage: "arrow.down.circle")
+                }
+                Button(action: onOpenSettings) {
+                    Label("Browser Settings", systemImage: "gearshape")
+                }
+            }
+        } label: {
+            Image(systemName: tab.isDesktopMode ? "desktopcomputer" : "gearshape")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode ? .accentColor : .primary)
+                .frame(width: 32, height: 36)
+                .overlay(alignment: .topTrailing) { BlockedCountBadge(count: tab.blockedCount) }
+        }
+        .accessibilityLabel("Page Menu")
+        .confirmationDialog(
+            "Forget \(tab.currentPageHost.flatMap { SiteContentBlocking.site(of: $0) } ?? "This Site")?",
+            isPresented: $showForgetSiteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Forget This Site", role: .destructive) {
+                let currentTab = tab
+                let history = historyManager
+                Task { @MainActor in
+                    await SiteDataForgetter.forgetCurrentSite(of: currentTab, historyManager: history)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes this site's cookies, website data, history and site settings, including its subdomains. The tab goes to the start page.")
+        }
+    }
+
+    /// Translate sub-menu (on-device or AI, plus View Original after a translation).
+    private var translateMenu: some View {
+        Menu {
+            if tab.isTranslatedPage {
+                Button(action: { tab.showOriginalPage() }) {
+                    Label("View Original", systemImage: "arrow.uturn.backward")
+                }
+                Divider()
+            }
+            if #available(iOS 18.0, *) {
+                Menu {
+                    ForEach(Self.translateLanguages, id: \.code) { lang in
+                        Button(lang.name) { onTranslateOnDevice(lang.onDeviceCode, lang.name) }
+                    }
+                } label: {
+                    Label("On-Device (Private)", systemImage: "lock.iphone")
+                }
+                Menu {
+                    ForEach(Self.translateLanguages, id: \.code) { lang in
+                        Button(lang.name) { onTranslate(lang.name) }
+                    }
+                } label: {
+                    Label("With AI", systemImage: "sparkles")
+                }
+            } else {
+                ForEach(Self.translateLanguages, id: \.code) { lang in
+                    Button(lang.name) { onTranslate(lang.name) }
+                }
+            }
+        } label: {
+            Label("Translate", systemImage: "translate")
+        }
+    }
+
+    /// Page Tools sub-menu: desktop/mobile site, zoom and fullscreen.
+    private var pageToolsMenu: some View {
+        Menu {
+            Button(action: { tab.toggleDesktopMode() }) {
+                Label(tab.isDesktopMode ? "Request Mobile Website" : "Request Desktop Website",
+                      systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer")
+            }
+            Menu {
+                ForEach(PageZoomScript.levels, id: \.self) { level in
+                    Button {
+                        tab.setPageZoom(level)
+                    } label: {
+                        if abs(level - tab.pageZoom) < 0.001 {
+                            Label(PageZoomScript.percentLabel(level), systemImage: "checkmark")
+                        } else {
+                            Text(PageZoomScript.percentLabel(level))
+                        }
+                    }
+                }
+            } label: {
+                Label("Page Zoom (\(PageZoomScript.percentLabel(tab.pageZoom)))", systemImage: "textformat.size")
+            }
+            Button {
+                BrowserChromeState.shared.enterFullscreen()
+            } label: {
+                Label("Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+        } label: {
+            Label("Page Tools", systemImage: "wrench.and.screwdriver")
+        }
+    }
+
+    /// Site & Privacy sub-menu: per-site dark mode, ad & tracker blocking, history, site settings and userscripts.
+    private var sitePrivacyMenu: some View {
+        Menu {
+            Section {
+                if WebsiteDarkMode.isAvailable, let darkHost = URL(string: tab.urlString)?.host, !darkHost.isEmpty {
+                    Toggle(isOn: Binding(
+                        get: { darkModeStore.applies(toHost: darkHost) },
+                        set: { darkModeStore.setEnabled($0, forHost: darkHost) }
+                    )) {
+                        Label("Dark Mode for This Site", systemImage: "moon")
+                    }
+                }
+                if !tab.isPrivate, let host = URL(string: tab.urlString)?.host, let site = HistoryManager.site(of: host) {
+                    Toggle(isOn: Binding(
+                        get: { historyManager.isForgotten(host: host) },
+                        set: { historyManager.setForgotten($0, host: host) }
+                    )) {
+                        Label("Forget \(site) in History", systemImage: "clock.badge.xmark")
+                    }
+                }
+                Button(action: onOpenSiteSettings) {
+                    Label("Website Settings", systemImage: "gearshape.2")
+                }
+                Button(action: onOpenUserscripts) {
+                    Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
+                }
+            }
+
+            PageShieldMenuSection(tab: tab, onForgetSite: { showForgetSiteConfirmation = true })
+        } label: {
+            Label(
+                tab.blockedCount > 0 ? "Site & Privacy (\(tab.blockedCount) blocked)" : "Site & Privacy",
+                systemImage: "hand.raised"
+            )
+        }
+    }
+
+    // MARK: - Toolbar
+
+    private var toolbarRow: some View {
+        HStack(spacing: 0) {
+            toolbarButton("chevron.left", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
+            toolbarButton("chevron.right", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
+
+            if aiEnabled {
+                Button(action: onToggleAgentDrawer) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(
+                            isAgentActive
+                                ? AnyShapeStyle(Color.accentColor)
+                                : AnyShapeStyle(LinearGradient(colors: [.cyan, .blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        )
+                        .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+                }
+                .accessibilityLabel("Sparkle AI")
+            }
+
+            Button(action: onOpenBookmarks) {
+                Image(systemName: "book")
+                    .font(.system(size: 21, weight: .regular))
+                    .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+            }
+            .contextMenu {
+                Button {
+                    bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
+                } label: {
+                    let saved = bookmarksManager.isBookmarked(tab.urlString)
+                    Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
+                }
+                Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
+                Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
+                Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+            }
+            .accessibilityLabel("Bookmarks")
+
+            Button(action: onOpenTabSwitcher) {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 21, weight: .regular))
+                    .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+            }
+            .contextMenu {
+                Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square.on.square") }
+                Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
+                Divider()
+                Button(role: .destructive, action: onCloseTab) { Label("Close This Tab", systemImage: "xmark") }
+            }
+            .accessibilityLabel("Tabs (\(tabCount))")
+        }
+        .foregroundColor(.accentColor)
+        .padding(.horizontal, 8)
+    }
+
+    private func toolbarButton(_ icon: String, enabled: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 21, weight: .regular))
+                .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - Autocomplete
+
+    private var suggestionsList: some View {
+        VStack(spacing: 0) {
+            ForEach(autocompleteSuggestions, id: \.url) { item in
+                Button {
+                    urlInput = item.url
+                    tab.navigate(to: item.url)
+                    isURLFocused = false
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: bookmarksManager.isBookmarked(item.url) ? "book.fill" : "clock")
+                            .font(.system(size: 15))
+                            .foregroundColor(.secondary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.title)
+                                .font(.system(size: 16))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Text(item.url)
+                                .font(.system(size: 13))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider().padding(.leading, 50)
+            }
+        }
+    }
+
+    /// `onDeviceCode` is the identifier Apple's Translation framework expects (script subtag for Chinese).
+    private static let translateLanguages: [(name: String, code: String, onDeviceCode: String)] = [
+        ("English", "en", "en"), ("Spanish", "es", "es"), ("French", "fr", "fr"), ("German", "de", "de"),
+        ("Arabic", "ar", "ar"), ("Chinese (Simplified)", "zh-CN", "zh-Hans"), ("Japanese", "ja", "ja"),
+        ("Korean", "ko", "ko"), ("Portuguese", "pt", "pt"), ("Italian", "it", "it"), ("Russian", "ru", "ru"),
+        ("Hindi", "hi", "hi")
+    ]
+}
+
+// MARK: - Address text field
+
+/// UIKit-backed address field. Becomes first responder whenever `isEditing` is true, selects the whole
+/// URL on focus (so Paste/Cmd+V replaces it, like Safari), and adds "Paste and Go" to the edit menu.
+struct AddressTextField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isEditing: Bool
+    var placeholder: String
+    var onSubmit: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = UITextField()
+        tf.delegate = context.coordinator
+        tf.placeholder = placeholder
+        tf.font = .systemFont(ofSize: 17)
+        tf.textColor = .label
+        tf.keyboardType = .webSearch
+        tf.returnKeyType = .go
+        tf.autocapitalizationType = .none
+        tf.autocorrectionType = .no
+        tf.spellCheckingType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.clearButtonMode = .whileEditing
+        tf.accessibilityIdentifier = "AddressField"
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
+        tf.text = text
+        return tf
+    }
+
+    func updateUIView(_ tf: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if tf.text != text { tf.text = text }
+        if isEditing, !tf.isFirstResponder {
+            // The field may not be in a window yet on the first pass; try again on the next run loop.
+            DispatchQueue.main.async {
+                if self.isEditing, !tf.isFirstResponder { tf.becomeFirstResponder() }
+            }
+        } else if !isEditing, tf.isFirstResponder {
+            tf.resignFirstResponder()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: AddressTextField
+        init(_ parent: AddressTextField) { self.parent = parent }
+
+        @objc func textChanged(_ tf: UITextField) {
+            parent.text = tf.text ?? ""
+        }
+
+        func textFieldDidBeginEditing(_ tf: UITextField) {
+            DispatchQueue.main.async { if tf.isFirstResponder, !(tf.text ?? "").isEmpty { tf.selectAll(nil) } }
+        }
+
+        func textFieldDidEndEditing(_ tf: UITextField) {
+            // Focus moved elsewhere (e.g. the user tapped into the page): leave editing mode.
+            if parent.isEditing { parent.isEditing = false }
+        }
+
+        func textFieldShouldReturn(_ tf: UITextField) -> Bool {
+            parent.onSubmit(tf.text ?? "")
+            return false
+        }
+
+        func textField(_ tf: UITextField, editMenuForCharactersIn range: NSRange,
+                       suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard UIPasteboard.general.hasStrings else { return UIMenu(children: suggestedActions) }
+            let pasteAndGo = UIAction(title: "Paste and Go") { [weak self] _ in
+                guard let self, let s = UIPasteboard.general.string else { return }
+                self.parent.text = s
+                self.parent.onSubmit(s)
+            }
+            return UIMenu(children: [pasteAndGo] + suggestedActions)
+        }
+    }
+}

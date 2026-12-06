@@ -1,0 +1,1547 @@
+import Combine
+import Foundation
+import NaturalLanguage
+import QuartzCore
+import Translation
+import UIKit
+import WebKit
+
+/// A `WKWebView` that remembers when a finger last came down on it (Z-Browser's `MiniBrowserWebView`), so
+/// redirects and app launches can be limited to ones that answer a real touch instead of page script.
+final class TouchTrackingWebView: WKWebView {
+    /// When a finger last came down on the page (`CACurrentMediaTime`).
+    private(set) var lastTouchAt: CFTimeInterval = 0
+
+    var hasRecentUserGesture: Bool {
+        CACurrentMediaTime() - lastTouchAt < PopupBlocking.touchWindow
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event?.type == .touches { lastTouchAt = CACurrentMediaTime() }
+        return super.hitTest(point, with: event)
+    }
+}
+
+/// Pop-ups and redirects a page makes on its own, without a tap (ported from Z-Browser's `PopupBlocking`).
+/// WebKit already refuses `window.open` without any touch (`javaScriptCanOpenWindowsAutomatically = false`).
+/// What gets through is a script that rides on a tap to open another site, and a page that sends you to another
+/// site later with no tap at all. Both are stopped here.
+enum PopupBlocking {
+    /// A touch this recent is what the page is answering. Generous: a sign-in button may wait on the network.
+    static let touchWindow: CFTimeInterval = 5
+    /// A page just loaded may still be finishing its own redirect (a link shortener, a sign-in hand-off).
+    static let settleTime: CFTimeInterval = 3
+
+    /// A new window from a script, to another site, that isn't sized like a sign-in or payment window.
+    /// A tapped `target=_blank` link, a window on the page's own site, a sized window and a blank window all open.
+    static func blocksPopup(linkTapped: Bool, from page: URL?, to target: URL, sized: Bool) -> Bool {
+        guard !linkTapped, !sized,
+              let targetHost = target.host, !targetHost.isEmpty,
+              let pageHost = page?.host, !pageHost.isEmpty
+        else { return false }
+        return !isSameSite(pageHost, targetHost)
+    }
+
+    /// A page that, once loaded and with no touch, sends the tab to another site. Loading, the app's own loads,
+    /// a recent touch and the same site all go through.
+    static func blocksRedirect(
+        from page: URL?,
+        to target: URL,
+        navigationInFlight: Bool,
+        pageFinishedAt: CFTimeInterval,
+        lastTouchAt: CFTimeInterval,
+        appLoadAt: CFTimeInterval
+    ) -> Bool {
+        let now = CACurrentMediaTime()
+        guard !navigationInFlight,
+              pageFinishedAt > 0, now - pageFinishedAt > settleTime,
+              now - lastTouchAt > touchWindow,
+              now - appLoadAt > touchWindow,
+              let targetHost = target.host, !targetHost.isEmpty,
+              let pageHost = page?.host, !pageHost.isEmpty
+        else { return false }
+        return !isSameSite(pageHost, targetHost)
+    }
+
+    static func isSameSite(_ a: String, _ b: String) -> Bool {
+        siteKey(a) == siteKey(b)
+    }
+
+    /// Approximate registrable domain (`m.youtube.com` → `youtube.com`, `news.bbc.co.uk` → `bbc.co.uk`).
+    static func siteKey(_ host: String) -> String {
+        let labels = host.lowercased().split(separator: ".").map(String.init)
+        // IP addresses and short hosts are compared whole.
+        if labels.count <= 2 || labels.allSatisfy({ Int($0) != nil }) { return labels.joined(separator: ".") }
+        let tld = labels[labels.count - 1]
+        let second = labels[labels.count - 2]
+        let countryStyle = tld.count == 2 && ["co", "com", "net", "org", "gov", "ac", "edu", "ne", "or", "go", "gob"].contains(second)
+        return labels.suffix(countryStyle ? 3 : 2).joined(separator: ".")
+    }
+}
+
+/// A pending `alert()` / `confirm()` / `prompt()` from a page, presented natively by `BrowserView`.
+struct JSDialogRequest: Identifiable {
+    enum Kind {
+        case alert
+        case confirm
+        case prompt(defaultText: String)
+    }
+
+    let id: UUID
+    let kind: Kind
+    let title: String
+    let message: String
+    /// Finishes the dialog (safe to call more than once; only the first call is delivered to WebKit).
+    let respond: (_ confirmed: Bool, _ text: String?) -> Void
+
+    var defaultText: String {
+        if case .prompt(let text) = kind { return text }
+        return ""
+    }
+}
+
+/// Search engine used for address-bar queries, persisted as `ag_searchEngine`.
+enum SearchEngine: String, CaseIterable, Identifiable {
+    case google, duckDuckGo, bing, yahoo, ecosia, startpage
+
+    static let storageKey = "ag_searchEngine"
+    static let defaultEngine: SearchEngine = .google
+
+    /// The engine currently selected in Settings (falls back to Google).
+    static var current: SearchEngine {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(SearchEngine.init(rawValue:)) ?? defaultEngine
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .google: return "Google"
+        case .duckDuckGo: return "DuckDuckGo"
+        case .bing: return "Bing"
+        case .yahoo: return "Yahoo"
+        case .ecosia: return "Ecosia"
+        case .startpage: return "Startpage"
+        }
+    }
+
+    private var searchBase: String {
+        switch self {
+        case .google: return "https://www.google.com/search?q="
+        case .duckDuckGo: return "https://duckduckgo.com/?q="
+        case .bing: return "https://www.bing.com/search?q="
+        case .yahoo: return "https://search.yahoo.com/search?p="
+        case .ecosia: return "https://www.ecosia.org/search?q="
+        case .startpage: return "https://www.startpage.com/sp/search?query="
+        }
+    }
+
+    /// Query-value-safe characters: `.urlQueryAllowed` minus the separators that would split or alter the query.
+    private static let queryValueAllowed: CharacterSet = {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove(charactersIn: "&+=?#")
+        return set
+    }()
+
+    func searchURL(for query: String) -> URL? {
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? query
+        return URL(string: searchBase + encoded)
+    }
+}
+
+/// Represents a single browser tab with its own WKWebView instance (persistent or private/non-persistent).
+@MainActor
+final class BrowserTab: NSObject, ObservableObject, Identifiable {
+    let id: UUID
+    let isPrivate: Bool
+    /// Replaced (never nil) when the tab goes to sleep: see `sleep()` / `wake()` in the extension above `BrowserTabManager`.
+    private(set) var webView: TouchTrackingWebView
+    /// Pinned to the Essentials bar in the tab overview (persisted for regular tabs).
+    @Published var isEssential: Bool = false
+    /// True while the tab holds only an unloaded placeholder web view; selecting the tab wakes it.
+    @Published var isSleeping: Bool = false
+    /// When the tab was last shown (used to decide which tabs go to sleep).
+    var lastSelectedAt: Date = Date()
+
+    @Published var title: String = "New Tab"
+    @Published var urlString: String = ""
+    @Published var canGoBack: Bool = false
+    @Published var canGoForward: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var estimatedProgress: Double = 0.0
+    @Published var isDesktopMode: Bool = false
+    @Published var isTranslating: Bool = false
+    @Published var translatedLanguage: String?
+    @Published var translateError: String?
+    @Published var isLightPageBackground: Bool = false
+    /// Last captured page preview, shown in the tab overview.
+    @Published var snapshot: UIImage?
+    /// HTTPS-Only Mode: the original `http://` URL whose automatic HTTPS upgrade failed to load.
+    /// The browser offers to continue over HTTP (or go back) when this is set.
+    @Published var httpsUpgradeFailedURL: URL?
+    /// Hosts the user chose to load over plain HTTP despite HTTPS-Only Mode (this tab only, never saved).
+    private var httpAllowedHosts = Set<String>()
+    /// Hosts whose navigation was just upgraded to HTTPS, so a failure can offer the HTTP fallback.
+    private var pendingUpgradeHosts = Set<String>()
+    /// Page dialog (`alert` / `confirm` / `prompt`) waiting for the user. Only the frontmost tab shows one.
+    @Published var pendingDialog: JSDialogRequest?
+    /// A page asked to open another app (`tel:`, `mailto:`, `itms-apps:`, custom schemes); needs confirmation.
+    @Published var pendingExternalURL: URL?
+    /// A cross-site redirect the page attempted on its own (no recent touch); the user can open it anyway.
+    @Published var blockedRedirectURL: URL?
+    /// The last main-frame load failed (offline, host not found, ...): `BrowserView` shows an error panel over the
+    /// page. Cleared when a page commits. See `BrowserPageError`.
+    @Published var pageError: BrowserPageError?
+    /// CSS page zoom for this tab (1.0 = 100%). Kept across navigations in the tab, never saved.
+    @Published private(set) var pageZoom: Double = 1.0
+    /// Text collected for Apple's on-device Translation session; `BrowserView` hands one over (iOS 18+).
+    @Published var onDeviceTranslationJob: OnDeviceTranslationJob?
+    /// Ad & Tracker Blocker: ads/trackers blocked on the current page (see `BlockedResourceReport`). Reset per document.
+    @Published var blockedCount: Int = 0
+    /// Hosts of the ads/trackers blocked on the current page, in the order they were first seen.
+    @Published var blockedHosts: [String] = []
+    /// Blocked resource URLs already counted on the current page (backs `blockedCount`).
+    var blockedResourceURLs = Set<String>()
+    /// Set by `ContentBlockerManager.configure`; used for the per-site Ad & Tracker Blocker switch.
+    weak var contentBlocker: ContentBlockerManager?
+
+    // Redirect blocking (see `PopupBlocking.blocksRedirect`).
+    private var navigationInFlight = false
+    private var pageFinishedAt: CFTimeInterval = 0
+    /// When the app itself (address bar, bookmarks, fallbacks) last started a load.
+    private var appLoadAt: CFTimeInterval = 0
+    /// Whether this is the tab currently shown on screen (maintained by `BrowserTabManager`).
+    var isFrontmost: Bool = false {
+        didSet {
+            if isFrontmost && !oldValue && needsReloadAfterCrash { reloadAfterCrash() }
+        }
+    }
+    /// Set when the web content process died while the tab was in the background; reloaded once it's shown.
+    private var needsReloadAfterCrash = false
+    /// Recent web content process crashes, used to stop auto-reloading a page that keeps crashing.
+    private var recentCrashes: [Date] = []
+
+    /// Owning manager, used to open links / pop-ups in new tabs and to close the tab on `window.close()`.
+    weak var tabManager: BrowserTabManager?
+    var onPageVisited: ((String, String, Bool) -> Void)?
+    weak var downloadManager: DownloadManager?
+    weak var siteSettingsManager: SiteSettingsManager?
+
+    /// Safari's version tracks the OS version, so report the same one real Safari on this device would.
+    /// Matching Safari exactly keeps the browser in Safari's anonymity set; a different version would stand out.
+    private static let safariVersion: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(v.majorVersion).\(v.minorVersion)"
+    }()
+    private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(safariVersion) Safari/605.1.15"
+    /// Appended to WebKit's own (OS-accurate) user agent so sites see the same string as Mobile Safari.
+    private static let safariApplicationName = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
+
+    private var observations: [NSKeyValueObservation] = []
+    private var pendingInitialURL: URL?
+
+    /// - Parameter deferInitialLoad: when true, the initial URL is not requested until `startInitialLoadIfNeeded()`
+    ///   is called, so content blockers and userscripts can be attached before the first request goes out.
+    /// - Parameter popupConfiguration: the configuration WebKit hands to `createWebViewWith` for a pop-up / `target=_blank`
+    ///   link. It already carries the opener's data store, scripts and rules and must be used unchanged; WebKit then
+    ///   loads the request into the returned web view itself (so `initialURL` should be nil).
+    init(
+        initialURL: URL? = URL(string: "https://www.google.com"),
+        isPrivate: Bool = false,
+        deferInitialLoad: Bool = false,
+        popupConfiguration: WKWebViewConfiguration? = nil,
+        id: UUID = UUID()
+    ) {
+        self.id = id
+        self.isPrivate = isPrivate
+
+        let config: WKWebViewConfiguration
+        if let popupConfiguration {
+            config = popupConfiguration
+        } else {
+            config = WKWebViewConfiguration()
+            config.applicationNameForUserAgent = Self.safariApplicationName
+            config.websiteDataStore = isPrivate ? .nonPersistent() : .default()
+            // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
+            ContentBlockerManager.applyMediaPolicy(to: config)
+            // With pop-up blocking on, WebKit itself refuses `window.open()` calls made without a user gesture.
+            config.preferences.javaScriptCanOpenWindowsAutomatically = !ContentBlockerManager.isBlockPopupsEnabled
+        }
+
+        let wv = TouchTrackingWebView(frame: .zero, configuration: config)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isOpaque = true
+
+        // Follow the system light/dark appearance until the page reports its own background colour.
+        wv.backgroundColor = .systemBackground
+        wv.scrollView.backgroundColor = .systemBackground
+        self.webView = wv
+
+        super.init()
+
+        self.title = isPrivate ? "Private Tab" : "New Tab"
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        setupObservations()
+        // Lets script message handlers (geolocation pre-prompt) find the tab from its web view.
+        BrowserTabRegistry.register(self)
+
+        if let initialURL {
+            self.urlString = initialURL.absoluteString
+            if deferInitialLoad {
+                pendingInitialURL = initialURL
+            } else {
+                loadPage(initialURL)
+            }
+        }
+    }
+
+    /// Starts the deferred initial navigation (no-op if already started or the user navigated elsewhere).
+    func startInitialLoadIfNeeded() {
+        guard let url = pendingInitialURL else { return }
+        pendingInitialURL = nil
+        if webView.url == nil && !webView.isLoading {
+            appLoad(url)
+        }
+    }
+
+    private func setupObservations() {
+        observations = [
+            webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let t = wv.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    self.title = t.isEmpty ? (wv.url?.host ?? (self.isPrivate ? "Private Tab" : "New Tab")) : t
+                }
+            },
+            webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    if let url = wv.url?.absoluteString, url != self?.urlString {
+                        self?.urlString = url
+                        self?.translatedLanguage = nil
+                        self?.translateError = nil
+                        self?.onDeviceTranslationJob = nil
+                    }
+                }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    self?.canGoBack = wv.canGoBack
+                }
+            },
+            webView.observe(\.canGoForward, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    self?.canGoForward = wv.canGoForward
+                }
+            },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    self?.isLoading = wv.isLoading
+                }
+            },
+            webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor in
+                    self?.estimatedProgress = wv.estimatedProgress
+                }
+            }
+        ]
+    }
+
+    func navigate(to input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let targetURL: URL?
+        if let direct = URL(string: trimmed), let scheme = direct.scheme, !scheme.isEmpty {
+            targetURL = direct
+        } else if trimmed.contains("."), !trimmed.contains(" ") {
+            targetURL = URL(string: "https://\(trimmed)")
+        } else {
+            targetURL = SearchEngine.current.searchURL(for: trimmed)
+        }
+
+        if let targetURL {
+            pendingInitialURL = nil
+            appLoad(targetURL)
+        }
+    }
+
+    /// A load the app (not the page) started; never treated as a page redirect.
+    private func appLoad(_ url: URL) {
+        appLoadAt = CACurrentMediaTime()
+        loadPage(url)
+    }
+
+    /// Bumped by every app-started load, so a Google load still waiting on its cookie is dropped once the user
+    /// has asked for something else.
+    private var loadGeneration = 0
+
+    /// Loads `url`. Google pages first get Google's native dark theme cookie (`GoogleDarkTheme`) in this tab's
+    /// cookie store, so the very first response is already dark; every other URL loads right away.
+    private func loadPage(_ url: URL) {
+        loadGeneration &+= 1
+        guard GoogleDarkTheme.googleSite(for: url) != nil else {
+            webView.load(URLRequest(url: url))
+            return
+        }
+        let generation = loadGeneration
+        let dataStore = webView.configuration.websiteDataStore
+        Task { @MainActor [weak self] in
+            await GoogleDarkTheme.ensureDarkTheme(for: url, in: dataStore)
+            guard let self, self.loadGeneration == generation else { return }
+            self.webView.load(URLRequest(url: url))
+        }
+    }
+
+    /// HTTPS-Only fallback: load the page over plain HTTP after the user confirmed it.
+    func continueOverHTTP(_ url: URL) {
+        if let host = url.host?.lowercased() { httpAllowedHosts.insert(host) }
+        httpsUpgradeFailedURL = nil
+        pendingInitialURL = nil
+        appLoad(url)
+    }
+
+    /// Follows a redirect that pop-up blocking stopped, after the user asked for it.
+    func openBlockedRedirect() {
+        guard let url = blockedRedirectURL else { return }
+        blockedRedirectURL = nil
+        appLoad(url)
+    }
+
+    // MARK: Page zoom
+
+    func setPageZoom(_ value: Double) {
+        let next = min(2.0, max(0.5, (value * 100).rounded() / 100))
+        guard abs(next - pageZoom) > 0.001 else { return }
+        pageZoom = next
+        applyPageZoom()
+    }
+
+    /// Re-applies the zoom to the current document (after commit / finish, since a new document starts at 100%).
+    private func applyPageZoom() {
+        webView.evaluateJavaScript(PageZoomScript.source(for: pageZoom), completionHandler: nil)
+    }
+
+    func goBack() {
+        if webView.canGoBack {
+            webView.goBack()
+        }
+    }
+
+    func goForward() {
+        if webView.canGoForward {
+            webView.goForward()
+        }
+    }
+
+    func reloadOrStop() {
+        if webView.isLoading {
+            webView.stopLoading()
+        } else {
+            webView.reload()
+        }
+    }
+
+    /// Desktop mode sends a whole Mac user agent, asks for the desktop content mode, and (on iPhone) rewrites the
+    /// page's `<meta name="viewport">` to a 980px desktop width (`DesktopViewportScript`, keyed on that UA).
+    func toggleDesktopMode() {
+        isDesktopMode.toggle()
+        webView.customUserAgent = isDesktopMode ? Self.desktopUserAgent : nil
+        webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+        if webView.url != nil {
+            webView.reload()
+        }
+    }
+
+    /// Captures a small preview of the visible page for the tab overview.
+    func captureSnapshot(completion: (() -> Void)? = nil) {
+        guard webView.bounds.width > 1, webView.bounds.height > 1 else {
+            completion?()
+            return
+        }
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value: 360)
+        config.afterScreenUpdates = false
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
+            Task { @MainActor in
+                if let image { self?.snapshot = image }
+                completion?()
+            }
+        }
+    }
+
+    var isTranslatedPage: Bool {
+        translatedLanguage != nil
+    }
+
+    func translateInPlace(
+        to languageName: String,
+        bridgeMode: String = "mac",
+        bridgeBaseURL: String,
+        bridgeToken: String = "",
+        deepseekAPIKey: String = ""
+    ) {
+        isTranslating = true
+        translateError = nil
+        onDeviceTranslationJob = nil
+
+        Task {
+            defer { isTranslating = false }
+
+            do {
+                // Undo an on-device translation first, so the AI never translates a translation.
+                await restoreOnDeviceTranslation()
+                let raw = try await webView.evaluateJavaScript(WebViewScripts.extractTextNodesScript)
+                guard let jsonStr = raw as? String,
+                      let data = jsonStr.data(using: .utf8),
+                      let texts = try JSONSerialization.jsonObject(with: data) as? [String],
+                      !texts.isEmpty else {
+                    translateError = "No translatable text found on this page."
+                    return
+                }
+
+                let translated: [String]
+                if bridgeMode == "deepseek" {
+                    let key = deepseekAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !key.isEmpty, let dsURL = URL(string: "https://api.deepseek.com/chat/completions") else {
+                        translateError = "Missing DeepSeek API key."
+                        return
+                    }
+                    let textsData = try JSONSerialization.data(withJSONObject: texts)
+                    let textsJSON = String(data: textsData, encoding: .utf8) ?? "[]"
+                    let prompt = "Translate each string in this JSON array into \(languageName). Return ONLY a JSON object {\"translations\": [...]} in the exact same order and length:\n\(textsJSON)"
+                    let body: [String: Any] = [
+                        "model": "deepseek-flash",
+                        "messages": [["role": "user", "content": prompt]],
+                        "response_format": ["type": "json_object"],
+                        "temperature": 0.1
+                    ]
+                    var req = URLRequest(url: dsURL)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 45
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                    req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+                    let (respData, resp) = try await PrivacyNetwork.session.data(for: req)
+                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        translateError = "DeepSeek error (HTTP \(http.statusCode))."
+                        return
+                    }
+                    guard let root = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                          let choices = root["choices"] as? [[String: Any]],
+                          let msg = choices.first?["message"] as? [String: Any],
+                          let content = msg["content"] as? String,
+                          let contentData = content.data(using: .utf8),
+                          let parsed = try JSONSerialization.jsonObject(with: contentData) as? [String: Any],
+                          let arr = parsed["translations"] as? [String] else {
+                        translateError = "Invalid DeepSeek translation response."
+                        return
+                    }
+                    translated = arr
+                } else {
+                    var cleanedBase = bridgeBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    while cleanedBase.hasSuffix("/") { cleanedBase.removeLast() }
+                    if cleanedBase.hasSuffix("/step") {
+                        cleanedBase = String(cleanedBase.dropLast("/step".count))
+                    }
+                    guard let url = URL(string: "\(cleanedBase)/translate") else {
+                        translateError = "Invalid Bridge URL."
+                        return
+                    }
+
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 50
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    let trimmedToken = bridgeToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedToken.isEmpty {
+                        req.setValue(trimmedToken, forHTTPHeaderField: "X-AG-Token")
+                    }
+                    req.httpBody = try JSONSerialization.data(withJSONObject: [
+                        "target_language": languageName,
+                        "texts": texts
+                    ])
+
+                    let (respData, resp) = try await PrivacyNetwork.session.data(for: req)
+                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        translateError = "Bridge error (HTTP \(http.statusCode))."
+                        return
+                    }
+
+                    guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                          let arr = obj["translations"] as? [String] else {
+                        translateError = "Invalid translation response."
+                        return
+                    }
+                    translated = arr
+                }
+
+                guard translated.count == texts.count else {
+                    translateError = "Translation response did not match the page text (\(translated.count) of \(texts.count) items)."
+                    return
+                }
+
+                var map: [String: String] = [:]
+                for (orig, trans) in zip(texts, translated) {
+                    map[orig] = trans
+                }
+
+                _ = try await webView.evaluateJavaScript(WebViewScripts.applyTranslationsScript(map: map))
+                translatedLanguage = languageName
+            } catch {
+                translateError = "Translation failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func showOriginalPage() {
+        onDeviceTranslationJob = nil
+        isTranslating = false
+        Task {
+            _ = try? await webView.evaluateJavaScript(WebViewScripts.restoreOriginalScript)
+            await restoreOnDeviceTranslation()
+            translatedLanguage = nil
+            translateError = nil
+        }
+    }
+
+    // MARK: On-device translation (Apple Translation, iOS 18+; ported from Z-Browser's PageTranslation.swift)
+
+    /// Apple's on-device translation session needs iOS 18.
+    static var canTranslateOnDevice: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
+    /// Collects the page's text and detects its language on the device. The translation itself runs in
+    /// `runOnDeviceTranslation(_:)` once `BrowserView` hands over a `TranslationSession`. No page text ever
+    /// leaves the device, so this is allowed in Private tabs.
+    /// - Parameter targetCode: BCP-47 identifier of the language to translate into (e.g. `de`, `zh-Hans`).
+    func startOnDeviceTranslation(targetCode: String, targetName: String) {
+        guard Self.canTranslateOnDevice else {
+            translateError = "On-device translation needs iOS 18 or later."
+            return
+        }
+        isTranslating = true
+        translateError = nil
+        onDeviceTranslationJob = nil
+        Task { @MainActor in
+            // Start from the original text (undo an AI or earlier on-device translation).
+            _ = try? await webView.evaluateJavaScript(WebViewScripts.restoreOriginalScript)
+            translatedLanguage = nil
+            do {
+                let result = try await webView.callAsyncJavaScript(
+                    OnDeviceTranslationScript.collect,
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: OnDeviceTranslationScript.world
+                )
+                let texts = (result as? [String]) ?? []
+                guard !texts.isEmpty else {
+                    failOnDeviceTranslation("No translatable text found on this page.")
+                    return
+                }
+                let sample = String(texts.prefix(300).joined(separator: " ").prefix(6000))
+                let recognizer = NLLanguageRecognizer()
+                recognizer.processString(sample)
+                guard let language = recognizer.dominantLanguage else {
+                    failOnDeviceTranslation("Couldn't tell what language this page is in.")
+                    return
+                }
+                let pageCode = Locale.Language(identifier: language.rawValue).languageCode?.identifier
+                let targetLanguageCode = Locale.Language(identifier: targetCode).languageCode?.identifier
+                if let pageCode, pageCode == targetLanguageCode {
+                    failOnDeviceTranslation("This page is already in \(targetName).")
+                    return
+                }
+                onDeviceTranslationJob = OnDeviceTranslationJob(
+                    source: language.rawValue,
+                    target: targetCode,
+                    targetName: targetName,
+                    texts: texts
+                )
+            } catch {
+                failOnDeviceTranslation("This page can't be translated.")
+            }
+        }
+    }
+
+    private func failOnDeviceTranslation(_ message: String) {
+        onDeviceTranslationJob = nil
+        isTranslating = false
+        translateError = message
+        Task { await restoreOnDeviceTranslation() }
+    }
+
+    /// Translates the collected texts in chunks of 60 (each distinct text once) and writes each chunk back as
+    /// soon as it's done, so the top of the page changes first.
+    @available(iOS 18.0, *)
+    func runOnDeviceTranslation(_ session: TranslationSession) async {
+        guard let job = onDeviceTranslationJob else { return }
+        var waiting: [String: [Int]] = [:]
+        var order: [String] = []
+        for (index, text) in job.texts.enumerated() {
+            if waiting[text] == nil { order.append(text) }
+            waiting[text, default: []].append(index)
+        }
+        do {
+            let size = 60
+            for start in stride(from: 0, to: order.count, by: size) {
+                let chunk = Array(order[start..<min(start + size, order.count)])
+                let requests = chunk.enumerated().map {
+                    TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
+                }
+                let responses = try await session.translations(from: requests)
+                guard onDeviceTranslationJob?.id == job.id else { return }
+                var ids: [Int] = []
+                var translated: [String] = []
+                for response in responses {
+                    guard let offset = response.clientIdentifier.flatMap(Int.init), offset < chunk.count else { continue }
+                    for id in waiting[chunk[offset]] ?? [] {
+                        ids.append(id)
+                        translated.append(response.targetText)
+                    }
+                }
+                if !ids.isEmpty {
+                    _ = try await webView.callAsyncJavaScript(
+                        OnDeviceTranslationScript.apply,
+                        arguments: ["ids": ids, "texts": translated],
+                        in: nil,
+                        contentWorld: OnDeviceTranslationScript.world
+                    )
+                }
+                translatedLanguage = job.targetName
+            }
+            guard onDeviceTranslationJob?.id == job.id else { return }
+            translatedLanguage = job.targetName
+            isTranslating = false
+        } catch {
+            guard onDeviceTranslationJob?.id == job.id else { return }
+            translatedLanguage = nil
+            failOnDeviceTranslation("On-device translation failed: the language may not be supported or downloaded.")
+        }
+    }
+
+    private func restoreOnDeviceTranslation() async {
+        _ = try? await webView.callAsyncJavaScript(
+            OnDeviceTranslationScript.restore,
+            arguments: [:],
+            in: nil,
+            contentWorld: OnDeviceTranslationScript.world
+        )
+    }
+}
+
+/// The text collected from one page, waiting for Apple's translation session. Each text's index is the id the
+/// page script knows its text node by.
+struct OnDeviceTranslationJob: Equatable {
+    let id = UUID()
+    /// BCP-47 code of the page's language, as detected on the device.
+    let source: String
+    let target: String
+    let targetName: String
+    let texts: [String]
+}
+
+/// Page scripts for on-device translation (Z-Browser's `PageTranslationScript`). They run in an isolated content
+/// world through `callAsyncJavaScript`, so page scripts can't see or tamper with the collected text.
+enum OnDeviceTranslationScript {
+    static let world = WKContentWorld.world(name: "PrisimTranslate")
+
+    /// Returns the texts, in document order. A second run starts from the originals, so it never translates a
+    /// translation.
+    static let collect = #"""
+    var Z = window.__pmTranslate;
+    if (!Z) { Z = window.__pmTranslate = { nodes: [], originals: [] }; }
+    for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
+    Z.nodes = []; Z.originals = [];
+    var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, TEXTAREA: 1, INPUT: 1,
+                 SELECT: 1, OPTION: 1, SVG: 1, MATH: 1, KBD: 1, SAMP: 1, VAR: 1 };
+    var letter = /\p{L}/u;
+    var accept = function (node) {
+      if (!letter.test(node.nodeValue || '')) { return NodeFilter.FILTER_REJECT; }
+      for (var e = node.parentElement; e; e = e.parentElement) {
+        if (skip[e.tagName.toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
+        if (e.getAttribute('translate') === 'no' || e.classList.contains('notranslate')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (e.isContentEditable) { return NodeFilter.FILTER_REJECT; }
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    };
+    var root = document.body || document.documentElement;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: accept });
+    var out = [];
+    var node;
+    while ((node = walker.nextNode()) && Z.nodes.length < 5000) {
+      Z.nodes.push(node);
+      Z.originals.push(node.nodeValue);
+      out.push(node.nodeValue.trim());
+    }
+    return out;
+    """#
+
+    /// Arguments: `ids` and `texts`, the same length. Keeps each node's own leading and trailing spaces.
+    static let apply = #"""
+    var Z = window.__pmTranslate;
+    if (!Z) { return 0; }
+    for (var i = 0; i < ids.length; i++) {
+      var node = Z.nodes[ids[i]];
+      if (!node) { continue; }
+      var original = Z.originals[ids[i]];
+      var lead = original.match(/^\s*/)[0];
+      var trail = original.match(/\s*$/)[0];
+      node.nodeValue = lead + texts[i] + trail;
+    }
+    return ids.length;
+    """#
+
+    static let restore = #"""
+    var Z = window.__pmTranslate;
+    if (!Z) { return 0; }
+    for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
+    Z.nodes = []; Z.originals = [];
+    return 0;
+    """#
+}
+
+extension BrowserTab: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationInFlight = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        navigationInFlight = false
+        pageFinishedAt = CACurrentMediaTime()
+        // A page whose own scripts rewrote the root style gets the zoom back once it has settled.
+        if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
+        if let url = webView.url?.absoluteString {
+            let pageTitle = webView.title ?? url
+            onPageVisited?(pageTitle, url, isPrivate)
+        }
+        syncPageBackgroundColor(webView)
+        // Refresh the overview preview for pages that finish loading while on screen.
+        if isFrontmost && webView.window != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.captureSnapshot()
+            }
+        }
+    }
+
+    private func syncPageBackgroundColor(_ webView: WKWebView) {
+        let js = """
+        (function(){
+            function parseRGBA(str) {
+                if (!str || str === 'transparent') return null;
+                var m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                if (!m) return null;
+                var a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                if (a < 0.1) return null;
+                return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), a];
+            }
+            var c = parseRGBA(getComputedStyle(document.body).backgroundColor)
+                 || parseRGBA(getComputedStyle(document.documentElement).backgroundColor);
+            if (!c) {
+                return [255, 255, 255, 1];
+            }
+            return c;
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self, weak webView] result, _ in
+            guard let arr = result as? [NSNumber], arr.count >= 3 else { return }
+            let r = CGFloat(arr[0].doubleValue) / 255.0
+            let g = CGFloat(arr[1].doubleValue) / 255.0
+            let b = CGFloat(arr[2].doubleValue) / 255.0
+            let color = UIColor(red: r, green: g, blue: b, alpha: 1.0)
+            let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            Task { @MainActor in
+                guard let webView else { return }
+                webView.scrollView.backgroundColor = color
+                webView.underPageBackgroundColor = color
+                self?.isLightPageBackground = luminance > 0.55
+            }
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if isMainFrame {
+            preferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+        }
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download, preferences)
+            return
+        }
+        // Non-web schemes (tel:, mailto:, itms-apps:, app deep links) leave the browser: never follow them
+        // silently. Ask first, and with pop-up blocking on drop the ones not caused by a recent tap in the main frame.
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(), !Self.inBrowserSchemes.contains(scheme) {
+            decisionHandler(.cancel, preferences)
+            requestExternalOpen(url, isMainFrame: isMainFrame)
+            return
+        }
+        // A page that, once loaded and with no touch, sends the tab to another site (Z-Browser's redirect blocking).
+        if ContentBlockerManager.isBlockPopupsEnabled,
+           isMainFrame,
+           navigationAction.navigationType == .other,
+           let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           PopupBlocking.blocksRedirect(
+               from: webView.url,
+               to: url,
+               navigationInFlight: navigationInFlight,
+               pageFinishedAt: pageFinishedAt,
+               lastTouchAt: self.webView.lastTouchAt,
+               appLoadAt: appLoadAt
+           ) {
+            print("[BrowserTab] Blocked redirect without user gesture: \(url.host ?? "?")")
+            decisionHandler(.cancel, preferences)
+            if isFrontmost { blockedRedirectURL = url }
+            return
+        }
+        // HTTPS-Only: an upgraded page that redirects straight back to HTTP can't be loaded securely.
+        // Stop (instead of looping) and offer the HTTP fallback.
+        if NavigationPrivacy.isHTTPSOnlyEnabled,
+           navigationAction.targetFrame?.isMainFrame ?? true,
+           let url = navigationAction.request.url, url.scheme?.lowercased() == "http",
+           let host = url.host?.lowercased(), pendingUpgradeHosts.remove(host) != nil {
+            decisionHandler(.cancel, preferences)
+            httpsUpgradeFailedURL = url
+            return
+        }
+        // Rewrite top-level navigations *before* any request is sent: drop tracking parameters and,
+        // in HTTPS-Only Mode, upgrade plain HTTP. The cleaned URL is loaded in place of the original.
+        if let rewritten = privacyRewrite(for: navigationAction) {
+            decisionHandler(.cancel, preferences)
+            DispatchQueue.main.async { [weak self] in
+                self?.appLoad(rewritten)
+            }
+            return
+        }
+        // Per-site Ad & Tracker Blocker switch: attach/detach the rule lists before the new page's requests go out.
+        if isMainFrame { applySiteContentBlocking(for: navigationAction.request.url) }
+        if let host = navigationAction.request.url?.host,
+           let jsEnabled = siteSettingsManager?.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate) {
+            preferences.allowsContentJavaScript = jsEnabled
+        }
+        // Plain `.allow` lets iOS hand a matching http(s) link to an installed app (Universal Links), which
+        // pages abuse to bounce users out of the browser. Keep web links in the tab when pop-up blocking is on.
+        if ContentBlockerManager.isBlockPopupsEnabled,
+           let scheme = navigationAction.request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            decisionHandler(Self.allowWithoutTryingAppLink, preferences)
+        } else {
+            decisionHandler(.allow, preferences)
+        }
+    }
+
+    /// Schemes WebKit renders itself; anything else is handed to another app.
+    private static let inBrowserSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file", "javascript"]
+
+    /// WebKit's "allow, but don't open a Universal Link in its app" policy (`_WKNavigationActionPolicyAllowWithoutTryingAppLink`,
+    /// `.allow + 2`). Falls back to `.allow` if the raw value is ever rejected.
+    private static let allowWithoutTryingAppLink: WKNavigationActionPolicy =
+        WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+
+    /// Queues the "Open in another app?" confirmation for the visible tab. Without a recent tap and with
+    /// pop-up blocking on, the request is treated as a hijack attempt and dropped.
+    private func requestExternalOpen(_ url: URL, isMainFrame: Bool = true) {
+        // Like Z-Browser: a link to another app only counts from a tap, and only in the main frame.
+        if ContentBlockerManager.isBlockPopupsEnabled && (!isMainFrame || !webView.hasRecentUserGesture) {
+            print("[BrowserTab] Blocked external app redirect without user gesture: \(url.scheme ?? "")")
+            return
+        }
+        guard isFrontmost, pendingExternalURL == nil, pendingDialog == nil else { return }
+        pendingExternalURL = url
+    }
+
+    /// Opens a confirmed external URL in the app that handles it.
+    func openExternalURL(_ url: URL) {
+        pendingExternalURL = nil
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    /// Recovers from a crashed web content process: reload the page that was showing.
+    private func reloadAfterCrash() {
+        needsReloadAfterCrash = false
+        if webView.url != nil {
+            webView.reload()
+        } else if let url = URL(string: urlString), url.scheme != nil {
+            appLoad(url)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Any open dialog belongs to the dead process.
+        pendingDialog?.respond(false, nil)
+        isLoading = false
+        let now = Date()
+        recentCrashes = recentCrashes.filter { now.timeIntervalSince($0) < 30 } + [now]
+        // A page that keeps crashing (e.g. out of memory) is left for the user to reload manually.
+        guard recentCrashes.count <= 3 else {
+            print("[BrowserTab] Web content process keeps terminating; not reloading automatically.")
+            return
+        }
+        if isFrontmost {
+            reloadAfterCrash()
+        } else {
+            needsReloadAfterCrash = true
+        }
+    }
+
+    /// Cleaned/upgraded URL for a main-frame GET navigation, or nil to let it through unchanged.
+    private func privacyRewrite(for action: WKNavigationAction) -> URL? {
+        guard let original = action.request.url,
+              action.targetFrame?.isMainFrame ?? true,
+              (action.request.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
+        var url = original
+        if let stripped = NavigationPrivacy.strippingTrackingParameters(from: url) {
+            url = stripped
+        }
+        if NavigationPrivacy.isHTTPSOnlyEnabled,
+           let host = url.host?.lowercased(), !httpAllowedHosts.contains(host),
+           let upgraded = NavigationPrivacy.httpsUpgrade(of: url) {
+            pendingUpgradeHosts.insert(host)
+            url = upgraded
+        }
+        return url == original ? nil : url
+    }
+
+    /// If an HTTPS-Only upgrade failed to connect, remember the HTTP URL so the user can choose to continue.
+    private func handleProvisionalFailure(_ error: NSError) {
+        guard let failing = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+                ?? (error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap({ URL(string: $0) }),
+              failing.scheme?.lowercased() == "https",
+              let host = failing.host?.lowercased(),
+              pendingUpgradeHosts.remove(host) != nil,
+              var components = URLComponents(url: failing, resolvingAgainstBaseURL: false) else { return }
+        components.scheme = "http"
+        if components.port == 443 { components.port = nil }
+        httpsUpgradeFailedURL = components.url
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A new document: its blocked-tracker count starts from zero.
+        resetBlockedResources()
+        if let host = webView.url?.host?.lowercased() { pendingUpgradeHosts.remove(host) }
+        blockedRedirectURL = nil
+        pageError = nil
+        // A new document starts at 100%: this lands before the page is painted.
+        if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        let suggested = navigationAction.request.url?.lastPathComponent ?? "download"
+        downloadManager?.track(download, suggestedFilename: suggested, isPrivate: isPrivate)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        let suggested = navigationResponse.response.suggestedFilename ?? navigationResponse.response.url?.lastPathComponent ?? "download"
+        downloadManager?.track(download, suggestedFilename: suggested, isPrivate: isPrivate)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationInFlight = false
+        let nsError = error as NSError
+        if nsError.code != NSURLErrorCancelled {
+            print("[BrowserTab] Navigation failed: \(error.localizedDescription)")
+            if let failure = BrowserPageError.forLoadFailure(error) { pageError = failure }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationInFlight = false
+        let nsError = error as NSError
+        if nsError.code != NSURLErrorCancelled {
+            print("[BrowserTab] Provisional navigation failed: \(error.localizedDescription)")
+            let fallbackBefore = httpsUpgradeFailedURL
+            handleProvisionalFailure(nsError)
+            // An HTTPS-Only upgrade that failed gets its own "Continue with HTTP" alert instead of the error panel.
+            if httpsUpgradeFailedURL == fallbackBefore || httpsUpgradeFailedURL == nil,
+               let failure = BrowserPageError.forLoadFailure(error) {
+                pageError = failure
+            }
+        }
+    }
+}
+
+extension BrowserTab: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let host = webView.url?.host ?? navigationAction.request.url?.host,
+           siteSettingsManager?.allowsPopups(forHost: host, isPrivate: isPrivate) == false {
+            return nil
+        }
+        guard navigationAction.targetFrame == nil else { return nil }
+        // WebKit already refuses `window.open` without a touch. Of the rest, a script window to another site that
+        // isn't a tapped link or a sized (sign-in / payment) window is blocked, as in Z-Browser.
+        if ContentBlockerManager.isBlockPopupsEnabled,
+           let url = navigationAction.request.url,
+           PopupBlocking.blocksPopup(
+               linkTapped: navigationAction.navigationType == .linkActivated,
+               from: webView.url,
+               to: url,
+               sized: windowFeatures.width != nil || windowFeatures.height != nil
+           ) {
+            print("[BrowserTab] Blocked cross-site script pop-up: \(url.host ?? "?")")
+            return nil
+        }
+        // A pop-up aimed at another app never opens it by itself; the usual confirmation decides.
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(), !Self.inBrowserSchemes.contains(scheme) {
+            requestExternalOpen(url)
+            return nil
+        }
+        // Open in a real new tab (same private/regular kind). Returning the new web view keeps `window.opener`
+        // working for sign-in pop-ups; WebKit loads the request into it.
+        if let manager = tabManager {
+            return manager.openPopupTab(configuration: configuration, request: navigationAction.request, openedBy: self)
+        }
+        webView.load(navigationAction.request)
+        return nil
+    }
+
+    // MARK: window.close()
+
+    func webViewDidClose(_ webView: WKWebView) {
+        // `BrowserTabManager.closeTab` swaps in a fresh tab if this was the last one.
+        tabManager?.closeTab(self)
+    }
+
+    // MARK: JavaScript dialogs
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        presentDialog(.alert, message: message, frame: frame) { _, _ in completionHandler() }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        presentDialog(.confirm, message: message, frame: frame) { confirmed, _ in completionHandler(confirmed) }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        presentDialog(.prompt(defaultText: defaultText ?? ""), message: prompt, frame: frame) { confirmed, text in
+            completionHandler(confirmed ? (text ?? "") : nil)
+        }
+    }
+
+    /// Publishes a dialog for `BrowserView`. Background tabs, or a second dialog while one is open,
+    /// are answered immediately as "cancelled" so the page never hangs waiting.
+    private func presentDialog(
+        _ kind: JSDialogRequest.Kind,
+        message: String,
+        frame: WKFrameInfo,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        guard isFrontmost, webView.window != nil, pendingDialog == nil, pendingExternalURL == nil else {
+            completion(false, nil)
+            return
+        }
+        let host = frame.securityOrigin.host
+        let id = UUID()
+        var finished = false
+        pendingDialog = JSDialogRequest(
+            id: id,
+            kind: kind,
+            title: host.isEmpty ? "This page says" : "\(host) says",
+            message: message
+        ) { [weak self] confirmed, text in
+            guard !finished else { return }
+            finished = true
+            if self?.pendingDialog?.id == id { self?.pendingDialog = nil }
+            completion(confirmed, text)
+        }
+    }
+
+    /// Cancels an open page dialog (used when the tab closes).
+    func dismissPendingDialog() {
+        pendingDialog?.respond(false, nil)
+        pendingExternalURL = nil
+    }
+
+    // MARK: Link context menu
+
+    func webView(
+        _ webView: WKWebView,
+        contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+        completionHandler: @escaping (UIContextMenuConfiguration?) -> Void
+    ) {
+        // Like Z-Browser: only http(s) links get our actions; anything else (images, mailto:, tel:) keeps
+        // WebKit's own default menu untouched.
+        guard let url = elementInfo.linkURL,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            completionHandler(nil)
+            return
+        }
+        let isPrivate = self.isPrivate
+        completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+            let openTab = UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                self?.tabManager?.openTab(url: url, isPrivate: isPrivate, openedBy: self)
+            }
+            let openPrivate = UIAction(title: "Open in Private Tab", image: UIImage(systemName: "hand.raised")) { _ in
+                self?.tabManager?.openTab(url: url, isPrivate: true, openedBy: self)
+            }
+            let copy = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in
+                SecurePasteboard.copyLink(url.absoluteString)
+            }
+            // Pages never open apps by themselves (Universal Links are suppressed in `decidePolicyFor`), so the
+            // user can ask for the app here: iOS opens the link only in an app that claims it.
+            let openInApp = UIAction(title: "Open in App", image: UIImage(systemName: "arrow.up.forward.app")) { _ in
+                UIApplication.shared.open(url, options: [.universalLinksOnly: true], completionHandler: nil)
+            }
+            // WebKit's own copy writes to the regular (synced, non-expiring) pasteboard; ours replaces it.
+            // Filtered recursively, since WebKit may group its actions in inline sub-menus.
+            let webKitActions = Self.removingWebKitCopy(from: suggested)
+            var children: [UIMenuElement] = [openTab, openPrivate, copy, openInApp]
+            if !webKitActions.isEmpty {
+                children.append(UIMenu(title: "", options: .displayInline, children: webKitActions))
+            }
+            return UIMenu(title: url.host ?? "", children: children)
+        })
+    }
+
+    private static func removingWebKitCopy(from elements: [UIMenuElement]) -> [UIMenuElement] {
+        elements.compactMap { element in
+            if let action = element as? UIAction {
+                return action.identifier.rawValue == "WKElementActionTypeCopy" ? nil : action
+            }
+            if let menu = element as? UIMenu {
+                let children = removingWebKitCopy(from: menu.children)
+                return children.isEmpty ? nil : menu.replacingChildren(children)
+            }
+            return element
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+        initiatedBy frame: WKFrameInfo,
+        type: WKMediaCaptureType
+    ) async -> WKPermissionDecision {
+        siteSettingsManager?.decision(forHost: origin.host, type: type, isPrivate: isPrivate) ?? .prompt
+    }
+}
+
+// MARK: - Sleeping tabs
+
+extension BrowserTab {
+    /// Puts a background tab to sleep: takes a preview, then swaps its loaded web view for an unloaded one built on
+    /// the same configuration (same content rules, userscripts and website data store), so the page's web content
+    /// process goes away. `webView` is never nil; `wake()` loads the saved address again.
+    func sleep() {
+        guard !isSleeping, !isFrontmost else { return }
+        if webView.url == nil {
+            // Never loaded (e.g. a restored tab): nothing to release, just keep its load deferred.
+            if pendingInitialURL != nil && !webView.isLoading { isSleeping = true }
+            return
+        }
+        captureSnapshot { [weak self] in
+            self?.releaseWebView()
+        }
+    }
+
+    /// Wakes a sleeping tab (called when it's selected): starts loading its saved address.
+    func wake() {
+        lastSelectedAt = Date()
+        guard isSleeping else { return }
+        isSleeping = false
+        startInitialLoadIfNeeded()
+    }
+
+    /// The address to restore / persist: the live page's, else the saved one.
+    var restorableURL: URL? {
+        webView.url ?? pendingInitialURL ?? URL(string: urlString)
+    }
+
+    private func releaseWebView() {
+        // The tab may have been selected (or slept) while the preview was being taken.
+        guard !isSleeping, !isFrontmost else { return }
+        let old = webView
+        let savedURL = old.url ?? URL(string: urlString)
+        dismissPendingDialog()
+        old.stopLoading()
+        observations.forEach { $0.invalidate() }
+        observations = []
+        old.navigationDelegate = nil
+        old.uiDelegate = nil
+
+        // `configuration` is a copy that still shares the content controller, process pool and data store.
+        let fresh = TouchTrackingWebView(frame: old.frame, configuration: old.configuration)
+        fresh.allowsBackForwardNavigationGestures = true
+        fresh.isOpaque = true
+        fresh.backgroundColor = .systemBackground
+        fresh.scrollView.backgroundColor = .systemBackground
+        fresh.customUserAgent = old.customUserAgent
+        old.removeFromSuperview()
+
+        webView = fresh
+        fresh.navigationDelegate = self
+        fresh.uiDelegate = self
+        setupObservations()
+
+        navigationInFlight = false
+        pageFinishedAt = 0
+        needsReloadAfterCrash = false
+        canGoBack = false
+        canGoForward = false
+        isLoading = false
+        estimatedProgress = 0
+        isTranslating = false
+        translatedLanguage = nil
+        translateError = nil
+        onDeviceTranslationJob = nil
+        pendingInitialURL = savedURL
+        isSleeping = true
+        // Views host `tab.webView` per tab without observing each tab; have them pick up the new instance.
+        tabManager?.objectWillChange.send()
+    }
+}
+
+/// Manages open regular and private browser tabs and active tab selection.
+@MainActor
+final class BrowserTabManager: ObservableObject {
+    /// Saves the open regular tabs (`TabPersistence.swift`).
+    let sessionStore = TabSessionStore()
+    /// Most recently shown tabs (the visible one included) that keep a live web view; older ones sleep.
+    static let liveTabLimit = 6
+
+    @Published private(set) var tabs: [BrowserTab] = [] {
+        didSet {
+            refreshFrontmost()
+            if oldValue.contains(where: \.isPrivate) && !tabs.contains(where: \.isPrivate) {
+                onPrivateBrowsingEnded?()
+            }
+            activeTab.wake()
+            sessionStore.observe(tabs, manager: self)
+            sessionStore.scheduleSave(for: self)
+        }
+    }
+
+    /// Called once the last Private tab has closed (Close All in the tab overview, or closing tabs one by one),
+    /// so private chats, downloads and site settings can be wiped.
+    var onPrivateBrowsingEnded: (() -> Void)?
+    @Published var activeTabID: UUID {
+        didSet {
+            refreshFrontmost()
+            guard activeTabID != oldValue else { return }
+            if let tab = tabs.first(where: { $0.id == activeTabID }) { tab.wake() }
+            sleepIdleTabs()
+            sessionStore.scheduleSave(for: self)
+        }
+    }
+
+    /// Keeps only the `liveTabLimit` most recently shown tabs awake.
+    func sleepIdleTabs() {
+        let awake = tabs
+            .filter { !$0.isSleeping && $0.id != activeTabID }
+            .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
+        for tab in awake.dropFirst(max(0, Self.liveTabLimit - 1)) { tab.sleep() }
+    }
+
+    private func refreshFrontmost() {
+        for tab in tabs { tab.isFrontmost = (tab.id == activeTabID) }
+    }
+
+    /// Called synchronously for every newly created tab before its first navigation starts
+    /// (wires delegates/callbacks and attaches content rules + userscripts).
+    var tabConfigurator: ((BrowserTab) -> Void)?
+
+    init() {
+        // Reopen the regular tabs from the last session: every one starts asleep except the selected one.
+        // All loads are deferred until the browser has attached rules/scripts (see `startPendingLoads`).
+        if let restored = TabSessionStore.restoreTabs() {
+            self.tabs = restored.tabs
+            self.activeTabID = restored.activeID
+            for tab in restored.tabs {
+                tab.tabManager = self
+                tab.isFrontmost = (tab.id == restored.activeID)
+            }
+            sessionStore.noteRestored(restored.tabs)
+            return
+        }
+        let firstTab = BrowserTab(isPrivate: false, deferInitialLoad: true)
+        self.tabs = [firstTab]
+        self.activeTabID = firstTab.id
+        firstTab.isFrontmost = true
+        firstTab.tabManager = self
+    }
+
+    var activeTab: BrowserTab {
+        if let found = tabs.first(where: { $0.id == activeTabID }) {
+            return found
+        }
+        // `tabs` is never empty (every mutation below guarantees at least one tab).
+        return tabs[0]
+    }
+
+    /// Starts any deferred initial loads (used once at launch after configuration).
+    func startPendingLoads() {
+        // Sleeping (restored) tabs load when they're selected.
+        tabs.filter { !$0.isSleeping }.forEach { $0.startInitialLoadIfNeeded() }
+        sessionStore.observe(tabs, manager: self)
+    }
+
+    // MARK: Essentials & order
+
+    /// Pins / unpins a tab to the Essentials bar of the tab overview.
+    func setEssential(_ tab: BrowserTab, _ isEssential: Bool) {
+        guard tab.isEssential != isEssential else { return }
+        tab.isEssential = isEssential
+        objectWillChange.send()
+        sessionStore.scheduleSave(for: self)
+    }
+
+    /// Moves the tab with `id` to just before the tab with `beforeID` (or to the end when nil).
+    func moveTab(id: UUID, before beforeID: UUID?) {
+        guard id != beforeID, let from = tabs.firstIndex(where: { $0.id == id }) else { return }
+        var reordered = tabs
+        let tab = reordered.remove(at: from)
+        if let beforeID, let to = reordered.firstIndex(where: { $0.id == beforeID }) {
+            reordered.insert(tab, at: to)
+        } else {
+            reordered.append(tab)
+        }
+        guard reordered.map(\.id) != tabs.map(\.id) else { return }
+        tabs = reordered
+    }
+
+    /// `List`/`ForEach.onMove`-style reordering of the whole `tabs` array.
+    func moveTabs(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var reordered = tabs
+        let moving = source.sorted().map { reordered[$0] }
+        for index in source.sorted(by: >) { reordered.remove(at: index) }
+        let insertAt = destination - source.filter { $0 < destination }.count
+        reordered.insert(contentsOf: moving, at: max(0, min(insertAt, reordered.count)))
+        tabs = reordered
+    }
+
+    /// Writes the open regular tabs to disk right away (app going to the background).
+    func persistOpenTabsNow() {
+        sessionStore.saveNow(for: self)
+    }
+
+    private func makeTab(url: URL?, isPrivate: Bool) -> BrowserTab {
+        let tab = BrowserTab(initialURL: url, isPrivate: isPrivate, deferInitialLoad: true)
+        tab.tabManager = self
+        tabConfigurator?(tab)
+        tab.startInitialLoadIfNeeded()
+        return tab
+    }
+
+    func addTab(url: URL? = URL(string: "https://www.google.com"), isPrivate: Bool = false) {
+        let tab = makeTab(url: url, isPrivate: isPrivate)
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
+    /// Inserts a new tab right after `parent` (or at the end) and makes it active.
+    private func insertAndActivate(_ tab: BrowserTab, after parent: BrowserTab?) {
+        if let parent, let idx = tabs.firstIndex(where: { $0.id == parent.id }) {
+            tabs.insert(tab, at: idx + 1)
+        } else {
+            tabs.append(tab)
+        }
+        activeTabID = tab.id
+    }
+
+    /// Opens `url` in a new tab next to the tab it came from (link context menu).
+    func openTab(url: URL, isPrivate: Bool, openedBy parent: BrowserTab?) {
+        insertAndActivate(makeTab(url: url, isPrivate: isPrivate), after: parent)
+    }
+
+    /// Adopts a pop-up / `target=_blank` window as a real tab of the same kind as its opener and returns
+    /// its web view to WebKit, which then performs the navigation (keeping `window.opener` intact).
+    func openPopupTab(configuration: WKWebViewConfiguration, request: URLRequest, openedBy parent: BrowserTab) -> WKWebView {
+        let tab = BrowserTab(initialURL: nil, isPrivate: parent.isPrivate, popupConfiguration: configuration)
+        tab.tabManager = self
+        tab.urlString = request.url?.absoluteString ?? ""
+        // The configuration shares the opener's content controller, so rules/scripts are already in place;
+        // this wires delegates and callbacks.
+        tabConfigurator?(tab)
+        insertAndActivate(tab, after: parent)
+        return tab.webView
+    }
+
+    func selectTab(_ tab: BrowserTab) {
+        guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        activeTabID = tab.id
+    }
+
+    func closeTab(_ tab: BrowserTab) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        tab.dismissPendingDialog()
+        tab.webView.stopLoading()
+        guard tabs.count > 1 else {
+            let replacement = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+            // Set the active ID before replacing the array so observers never see a dangling selection.
+            activeTabID = replacement.id
+            tabs = [replacement]
+            return
+        }
+        let wasActive = (tab.id == activeTabID)
+        var remaining = tabs
+        remaining.remove(at: idx)
+        if wasActive {
+            // Prefer a neighbour of the same kind (regular/private), like Safari.
+            let sameKind = Array(remaining.enumerated()).filter { $0.element.isPrivate == tab.isPrivate }
+            if let pick = sameKind.last(where: { $0.offset < idx }) ?? sameKind.first {
+                activeTabID = pick.element.id
+            } else {
+                activeTabID = remaining[min(idx, remaining.count - 1)].id
+            }
+        }
+        tabs = remaining
+    }
+
+    func closeAllPrivateTabs() {
+        let privateTabs = tabs.filter(\.isPrivate)
+        privateTabs.forEach {
+            $0.dismissPendingDialog()
+            $0.webView.stopLoading()
+        }
+        let nonPrivate = tabs.filter { !$0.isPrivate }
+        if nonPrivate.isEmpty {
+            let fresh = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+            activeTabID = fresh.id
+            tabs = [fresh]
+        } else {
+            if !nonPrivate.contains(where: { $0.id == activeTabID }) {
+                activeTabID = nonPrivate[nonPrivate.count - 1].id
+            }
+            tabs = nonPrivate
+        }
+    }
+}

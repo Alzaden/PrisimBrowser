@@ -1,0 +1,83 @@
+import SwiftUI
+
+extension BrowserTab {
+    /// Loads the address that failed again (error panel's button, and automatically when the device reconnects).
+    func retryFailedLoad() {
+        guard let error = pageError else { return }
+        if let url = error.failingURL {
+            navigate(to: url.absoluteString)
+        } else {
+            webView.reload()
+        }
+    }
+}
+
+/// Shown over the visible tab when its last main-frame load failed (offline, host not found, not responding,
+/// insecure connection). Offline pages reload by themselves once the connection is back (`BrowserFeatureHost`).
+struct BrowserErrorPanelView: View {
+    @ObservedObject var tab: BrowserTab
+    @ObservedObject private var network = NetworkMonitor.shared
+
+    var body: some View {
+        if let error = tab.pageError {
+            ZStack {
+                Color(.systemBackground)
+                VStack(spacing: 14) {
+                    Image(systemName: error.systemImage)
+                        .font(.system(size: 46, weight: .regular))
+                        .foregroundColor(.secondary)
+                        .padding(.bottom, 4)
+                    Text(error.title)
+                        .font(.title3.weight(.bold))
+                        .multilineTextAlignment(.center)
+                    Text(error.message)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    if error.isOffline && !network.isOnline {
+                        Label("Waiting for a connection…", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Button {
+                        tab.retryFailedLoad()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if tab.isLoading {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(tab.isLoading ? "Retrying…" : "Try Again")
+                        }
+                        .font(.headline)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(tab.isLoading)
+                    .padding(.top, 6)
+
+                    secondaryButton(for: error)
+                }
+                .padding(.horizontal, 32)
+                .frame(maxWidth: 440)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// The failed load never replaced the page underneath: show that page again. Otherwise go back, if possible.
+    @ViewBuilder
+    private func secondaryButton(for error: BrowserPageError) -> some View {
+        if let current = tab.webView.url, current != error.failingURL {
+            Button("Show Previous Page") { tab.pageError = nil }
+                .font(.subheadline.weight(.semibold))
+        } else if tab.canGoBack {
+            Button("Go Back") {
+                tab.pageError = nil
+                tab.goBack()
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+    }
+}

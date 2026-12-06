@@ -1,0 +1,8 @@
+build/
+DerivedData/
+SimDerivedData/
+*.ipa
+.DS_Store
+__pycache__/
+*.pyc
+PROJECT_MEMORY.md

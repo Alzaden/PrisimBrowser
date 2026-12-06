@@ -1,0 +1,320 @@
+import Foundation
+import WebKit
+
+// MARK: - Blocked resource report (adapted from Z-Browser's BlockedResourceReport.swift)
+
+/// The page script and message handler behind the per-tab "trackers blocked" count.
+///
+/// WebKit applies `WKContentRuleList`s without saying what it blocked, so the page reports the addresses of the
+/// resources it references (scripts, images, frames, styles, media) that never finished loading (no Resource
+/// Timing entry) or fired an `error` event. Native code counts the ones whose host is a known ad / tracker host
+/// (`TrackerHostList`, derived from the bundled filter list plus a built-in list). Resources that never appear in
+/// the DOM (fetch/XHR, beacons) are missed, so the count is close, not exact.
+///
+/// The script and its handler live in an isolated content world, so page scripts can see neither of them. Only
+/// addresses cross the bridge, and only from the main frame.
+enum BlockedResourceReport {
+    static let handlerName = "prisimBlockReport"
+
+    @MainActor static var world: WKContentWorld { WKContentWorld.world(name: "PrisimBlockReport") }
+
+    @MainActor static let userScript = WKUserScript(
+        source: script,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true,
+        in: world
+    )
+
+    /// One handler serves every tab: messages are routed to the tab that owns the sending web view.
+    @MainActor static let handler = Handler()
+
+    /// Installs the message handler on `controller` (idempotent: a second `add` with the same name would throw).
+    @MainActor static func installHandler(on controller: WKUserContentController) {
+        controller.removeScriptMessageHandler(forName: handlerName, contentWorld: world)
+        controller.add(handler, contentWorld: world, name: handlerName)
+    }
+
+    static let script = """
+    (function () {
+      if (window.__prisimBlockReport) return;
+      window.__prisimBlockReport = true;
+      var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
+      if (!handler) return;
+      var selector = 'script[src],img[src],iframe[src],source[src],video[src],audio[src],embed[src],object[data],' +
+        'link[rel~="stylesheet"][href],link[rel~="preload"][href],link[rel~="modulepreload"][href],link[rel~="icon"][href]';
+      var seen = Object.create(null), queue = [], timer = null, count = 0;
+      function loaded(href) {
+        try { return performance.getEntriesByName(href).length > 0; } catch (e) { return false; }
+      }
+      function add(value) {
+        if (!value || count >= 3000) return;
+        var href;
+        try { href = new URL(value, location.href).href; } catch (e) { return; }
+        if (href.slice(0, 4) !== 'http' || seen[href]) return;
+        seen[href] = true;
+        count++;
+        queue.push(href);
+        if (!timer) timer = setTimeout(flush, 1200);
+      }
+      function flush() {
+        timer = null;
+        var out = [];
+        for (var i = 0; i < queue.length; i++) {
+          // A resource with a timing entry was loaded, so it wasn't blocked.
+          if (!loaded(queue[i])) out.push(queue[i]);
+        }
+        queue = [];
+        if (out.length) { try { handler.postMessage({ urls: out }); } catch (e) {} }
+      }
+      function source(el) {
+        return el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('data');
+      }
+      function scan(node) {
+        if (node.matches && node.matches(selector)) add(source(node));
+        if (node.querySelectorAll) {
+          node.querySelectorAll(selector).forEach(function (el) { add(source(el)); });
+        }
+      }
+      document.addEventListener('error', function (e) {
+        var t = e.target;
+        if (t && t.nodeType === 1 && t.getAttribute) add(source(t) || t.currentSrc);
+      }, true);
+      new MutationObserver(function (records) {
+        records.forEach(function (record) {
+          if (record.type === 'attributes') {
+            if (record.target.nodeType === 1) scan(record.target);
+            return;
+          }
+          record.addedNodes.forEach(function (node) { if (node.nodeType === 1) scan(node); });
+        });
+      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+      if (document.documentElement) scan(document.documentElement);
+    })();
+    """
+
+    /// Receives the page's reports and hands them to the `BrowserTab` whose web view sent them.
+    final class Handler: NSObject, WKScriptMessageHandler {
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated {
+                guard message.frameInfo.isMainFrame,
+                      message.world == BlockedResourceReport.world,
+                      let tab = message.webView?.navigationDelegate as? BrowserTab,
+                      let body = message.body as? [String: Any],
+                      let urls = body["urls"] as? [String] else { return }
+                tab.recordUnloadedResources(Array(urls.prefix(3000)))
+            }
+        }
+    }
+}
+
+// MARK: - Known ad / tracker hosts
+
+/// Hosts the Ad & Tracker Blocker blocks outright. Seeded with a compact built-in list and extended (once, off the
+/// main thread) with the host-anchored `block` rules of the bundled `ubol_rules.json`.
+@MainActor
+enum TrackerHostList {
+    private(set) static var hosts: Set<String> = builtIn
+    private static var loadStarted = false
+
+    static func loadIfNeeded() {
+        guard !loadStarted else { return }
+        loadStarted = true
+        Task.detached(priority: .utility) {
+            guard let url = Bundle.main.url(forResource: "ubol_rules", withExtension: "json"),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
+            let parsed = TrackerHostList.parseRuleHosts(data)
+            await MainActor.run { TrackerHostList.hosts.formUnion(parsed) }
+        }
+    }
+
+    /// True when `host` or one of its parent domains is a known tracker host.
+    static func matches(_ host: String) -> Bool {
+        var candidate = Substring(host.lowercased())
+        while true {
+            if hosts.contains(String(candidate)) { return true }
+            guard let dot = candidate.firstIndex(of: ".") else { return false }
+            candidate = candidate[candidate.index(after: dot)...]
+            // Never match a bare TLD.
+            if !candidate.contains(".") { return false }
+        }
+    }
+
+    /// Extracts the hosts of rules that block a whole domain (`^…example\.com[/:]` style `url-filter`s). Rules
+    /// limited to certain pages (`if-domain` / `if-top-url`) or to a path are skipped.
+    nonisolated static func parseRuleHosts(_ data: Data) -> Set<String> {
+        guard let rules = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let regex = try? NSRegularExpression(pattern: #"[a-z0-9-]+(?:\\?\.[a-z0-9-]+)+"#, options: [.caseInsensitive])
+        else { return [] }
+        var result = Set<String>()
+        for rule in rules {
+            guard let action = rule["action"] as? [String: Any], action["type"] as? String == "block",
+                  let trigger = rule["trigger"] as? [String: Any],
+                  trigger["if-domain"] == nil, trigger["if-top-url"] == nil,
+                  let filter = trigger["url-filter"] as? String,
+                  let host = host(fromURLFilter: filter, regex: regex) else { continue }
+            result.insert(host)
+        }
+        return result
+    }
+
+    nonisolated private static func host(fromURLFilter filter: String, regex: NSRegularExpression) -> String? {
+        guard filter.hasPrefix("^") else { return nil }
+        let ns = filter as NSString
+        guard let match = regex.firstMatch(in: filter, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        // Before the host only the scheme / subdomain part may appear, never a path.
+        var prefix = ns.substring(to: match.range.location)
+        for token in ["://", ":\\/\\/", "\\/\\/", "//", "[^/]", "[^\\/]", "[^/:]", "[^\\/:]", "[^/?#]", "[^/?]"] {
+            prefix = prefix.replacingOccurrences(of: token, with: "")
+        }
+        guard !prefix.contains("/") else { return nil }
+        // After the host: nothing, a separator class or a port, never a specific path.
+        let rest = ns.substring(from: match.range.location + match.range.length)
+        let restOK = rest.isEmpty || rest == "/" || rest == "\\/" || rest.hasPrefix(".*")
+            || "[^$(:?|".contains(rest.first ?? " ")
+        guard restOK else { return nil }
+        let host = ns.substring(with: match.range).replacingOccurrences(of: "\\.", with: ".").lowercased()
+        let labels = host.split(separator: ".")
+        guard labels.count >= 2, let tld = labels.last, tld.count >= 2, tld.contains(where: \.isLetter) else { return nil }
+        return host
+    }
+
+    private static let builtIn: Set<String> = [
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
+        "googletagmanager.com", "googletagservices.com", "adservice.google.com", "pagead2.googlesyndication.com",
+        "connect.facebook.net", "scorecardresearch.com", "quantserve.com", "quantcount.com", "adnxs.com",
+        "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "amazon-adsystem.com", "adsrvr.org",
+        "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com", "moatads.com", "hotjar.com",
+        "mixpanel.com", "cdn.segment.com", "api.segment.io", "bat.bing.com", "clarity.ms", "ads-twitter.com",
+        "analytics.twitter.com", "px.ads.linkedin.com", "snap.licdn.com", "analytics.tiktok.com", "chartbeat.com",
+        "chartbeat.net", "nr-data.net", "js-agent.newrelic.com", "adform.net", "smartadserver.com", "yieldmo.com",
+        "teads.tv", "3lift.com", "sharethrough.com", "indexww.com", "bidswitch.net", "demdex.net", "omtrdc.net",
+        "everesttech.net", "krxd.net", "bluekai.com", "adsafeprotected.com", "doubleverify.com", "imrworldwide.com",
+        "crwdcntrl.net", "rlcdn.com", "ct.pinterest.com", "tr.snapchat.com", "sc-static.net", "mc.yandex.ru",
+        "media.net", "zemanta.com", "mathtag.com", "serving-sys.com", "fullstory.com", "mouseflow.com",
+        "crazyegg.com", "heapanalytics.com", "api.amplitude.com", "cdn.amplitude.com", "adition.com",
+        "advertising.com", "adroll.com", "agkn.com", "turn.com", "contextweb.com", "lijit.com", "sovrn.com",
+        "gumgum.com", "33across.com", "yieldlab.net", "smaato.net", "inmobi.com", "zedo.com", "popads.net",
+        "propellerads.com", "exoclick.com", "adcolony.com", "applovin.com", "unityads.unity3d.com"
+    ]
+}
+
+// MARK: - Per-site Ad & Tracker Blocker switch
+
+/// Sites (registrable domains, covering their subdomains) where the Ad & Tracker Blocker is switched off.
+/// Persisted as `ag_contentBlockingDisabledSites`. Tabs showing such a site run without the rule lists
+/// (`ContentBlockerManager.setRuleListsEnabled`), applied before each main-frame navigation.
+@MainActor
+final class SiteContentBlocking: ObservableObject {
+    static let shared = SiteContentBlocking()
+    static let storageKey = "ag_contentBlockingDisabledSites"
+
+    @Published private(set) var disabledSites: Set<String> {
+        didSet { UserDefaults.standard.set(disabledSites.sorted(), forKey: Self.storageKey) }
+    }
+
+    /// Open tabs (weakly held), so a change can be applied to every tab showing the site.
+    private let tabs = NSHashTable<BrowserTab>.weakObjects()
+
+    private init() {
+        disabledSites = Set(UserDefaults.standard.stringArray(forKey: Self.storageKey) ?? [])
+    }
+
+    static func site(of host: String?) -> String? {
+        HistoryManager.site(of: host?.lowercased())
+    }
+
+    func register(_ tab: BrowserTab) {
+        tabs.add(tab)
+    }
+
+    func isBlockingEnabled(forHost host: String?) -> Bool {
+        guard let site = Self.site(of: host) else { return true }
+        return !disabledSites.contains(site)
+    }
+
+    /// Turns blocking on/off for the host's site and reloads every open tab showing it.
+    func setBlockingEnabled(_ enabled: Bool, forHost host: String?) {
+        guard let site = Self.site(of: host), isBlockingEnabled(forHost: host) != enabled else { return }
+        if enabled { disabledSites.remove(site) } else { disabledSites.insert(site) }
+        for tab in tabs.allObjects where Self.site(of: tab.webView.url?.host) == site {
+            tab.applySiteContentBlocking(for: tab.webView.url)
+            tab.resetBlockedResources()
+            if tab.webView.url != nil { tab.webView.reload() }
+        }
+    }
+
+    /// Forget This Site: drops the exception without reloading anything.
+    func removeSite(forHost host: String?) {
+        guard let site = Self.site(of: host) else { return }
+        disabledSites.remove(site)
+    }
+
+    /// Clear All Browsing Data: drops every exception.
+    func removeAll() {
+        disabledSites.removeAll()
+    }
+
+    var sortedSites: [String] { disabledSites.sorted() }
+}
+
+// MARK: - BrowserTab glue
+
+extension BrowserTab {
+    /// The host of the page currently shown (or being shown) in the tab.
+    var currentPageHost: String? {
+        if let host = webView.url?.host, !host.isEmpty { return host }
+        if let host = URL(string: urlString)?.host, !host.isEmpty { return host }
+        return nil
+    }
+
+    var isContentBlockingEnabledForCurrentSite: Bool {
+        SiteContentBlocking.shared.isBlockingEnabled(forHost: currentPageHost)
+    }
+
+    /// Whether resources on this tab's page are currently being filtered.
+    var isContentBlockingActive: Bool {
+        (contentBlocker?.ubolEnabled ?? false) && isContentBlockingEnabledForCurrentSite
+    }
+
+    /// Adds or removes the rule lists on this tab's content controller for the site about to be shown.
+    func applySiteContentBlocking(for url: URL?) {
+        guard let contentBlocker else { return }
+        let enabled = SiteContentBlocking.shared.isBlockingEnabled(forHost: url?.host)
+        contentBlocker.setRuleListsEnabled(enabled, on: webView.configuration.userContentController)
+    }
+
+    /// Toggle used by the page menu and Site Settings; reloads the page.
+    func setContentBlockingForCurrentSite(_ enabled: Bool) {
+        SiteContentBlocking.shared.setBlockingEnabled(enabled, forHost: currentPageHost)
+    }
+
+    /// Clears the blocked-tracker counter (a new document was committed, or blocking was toggled).
+    func resetBlockedResources() {
+        blockedResourceURLs.removeAll()
+        if blockedCount != 0 { blockedCount = 0 }
+        if !blockedHosts.isEmpty { blockedHosts = [] }
+    }
+
+    /// Called by `BlockedResourceReport.Handler` with resources the page referenced but never loaded.
+    func recordUnloadedResources(_ urls: [String]) {
+        guard isContentBlockingActive else { return }
+        TrackerHostList.loadIfNeeded()
+        let pageHost = webView.url?.host?.lowercased()
+        var newHosts: [String] = []
+        var changed = false
+        for raw in urls {
+            guard blockedResourceURLs.count < 5000,
+                  let host = URL(string: raw)?.host?.lowercased(), !host.isEmpty else { continue }
+            // First-party resources aren't counted (they're rarely blocked and failures there are usually network).
+            if let pageHost, PopupBlocking.isSameSite(pageHost, host) { continue }
+            guard TrackerHostList.matches(host) else { continue }
+            if blockedResourceURLs.insert(raw).inserted {
+                changed = true
+                if !blockedHosts.contains(host) && !newHosts.contains(host) { newHosts.append(host) }
+            }
+        }
+        guard changed else { return }
+        if !newHosts.isEmpty { blockedHosts.append(contentsOf: newHosts) }
+        blockedCount = blockedResourceURLs.count
+    }
+}

@@ -1,0 +1,195 @@
+import Combine
+import Foundation
+import UIKit
+
+/// One open regular tab as saved on disk.
+struct PersistedTab: Codable, Equatable {
+    var id: UUID
+    var url: String
+    var title: String
+    var isEssential: Bool
+}
+
+/// The open regular tabs, in order, and the selected one. Private tabs are never saved.
+struct PersistedTabSession: Codable, Equatable {
+    var version: Int = 1
+    var selectedID: UUID?
+    var tabs: [PersistedTab]
+}
+
+/// Saves the open regular tabs to `Application Support/Prisim/open_tabs.json` (plus a small JPEG preview per tab
+/// in `tab_snapshots/`) and restores them at launch. Writes are debounced and atomic, on a background queue.
+@MainActor
+final class TabSessionStore {
+    nonisolated static var directory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Prisim", isDirectory: true)
+    }
+
+    nonisolated static var fileURL: URL? {
+        directory?.appendingPathComponent("open_tabs.json", isDirectory: false)
+    }
+
+    nonisolated static var snapshotDirectory: URL? {
+        directory?.appendingPathComponent("tab_snapshots", isDirectory: true)
+    }
+
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.fares.prisim.tab-persistence", qos: .utility)
+
+    private var saveTask: Task<Void, Never>?
+    private var observers: [UUID: AnyCancellable] = [:]
+    private var lastSaved: PersistedTabSession?
+    /// Preview image last written per tab, so unchanged previews aren't encoded again.
+    private var writtenSnapshots: [UUID: UIImage] = [:]
+
+    nonisolated init() {}
+
+    // MARK: Restore
+
+    /// The saved regular tabs, every one asleep except the selected one; nil when there's no usable saved session.
+    static func restoreTabs() -> (tabs: [BrowserTab], activeID: UUID)? {
+        guard let file = fileURL,
+              let data = try? Data(contentsOf: file),
+              let session = try? JSONDecoder().decode(PersistedTabSession.self, from: data)
+        else { return nil }
+
+        var seen = Set<UUID>()
+        var tabs: [BrowserTab] = []
+        for saved in session.tabs {
+            guard seen.insert(saved.id).inserted,
+                  let url = URL(string: saved.url), isRestorable(url)
+            else { continue }
+            let tab = BrowserTab(initialURL: url, isPrivate: false, deferInitialLoad: true, id: saved.id)
+            let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty { tab.title = title }
+            tab.isEssential = saved.isEssential
+            tab.snapshot = loadSnapshot(for: saved.id)
+            tabs.append(tab)
+        }
+        guard let last = tabs.last else { return nil }
+
+        let activeID = session.selectedID.flatMap { id in tabs.first(where: { $0.id == id })?.id } ?? last.id
+        let now = Date()
+        for (offset, tab) in tabs.enumerated() {
+            if tab.id == activeID {
+                tab.lastSelectedAt = now
+            } else {
+                tab.isSleeping = true
+                tab.lastSelectedAt = now.addingTimeInterval(-Double(tabs.count - offset))
+            }
+        }
+        return (tabs, activeID)
+    }
+
+    /// Remembers the previews that came from disk, so they aren't written back unchanged.
+    func noteRestored(_ tabs: [BrowserTab]) {
+        for tab in tabs {
+            if let image = tab.snapshot { writtenSnapshots[tab.id] = image }
+        }
+    }
+
+    private static func loadSnapshot(for id: UUID) -> UIImage? {
+        guard let dir = snapshotDirectory else { return nil }
+        return UIImage(contentsOfFile: dir.appendingPathComponent("\(id.uuidString).jpg").path)
+    }
+
+    private nonisolated static func isRestorable(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    // MARK: Save
+
+    /// Watches the regular tabs' title, address, pin and preview, saving (debounced) when one changes.
+    func observe(_ tabs: [BrowserTab], manager: BrowserTabManager) {
+        let regular = tabs.filter { !$0.isPrivate }
+        let ids = Set(regular.map(\.id))
+        observers = observers.filter { ids.contains($0.key) }
+        for tab in regular where observers[tab.id] == nil {
+            observers[tab.id] = Publishers.Merge4(
+                tab.$title.map { _ in () },
+                tab.$urlString.map { _ in () },
+                tab.$isEssential.map { _ in () },
+                tab.$snapshot.map { _ in () }
+            )
+            .sink { [weak self, weak manager] _ in
+                Task { @MainActor [weak self, weak manager] in
+                    guard let self, let manager else { return }
+                    self.scheduleSave(for: manager)
+                }
+            }
+        }
+    }
+
+    func scheduleSave(for manager: BrowserTabManager, delay nanoseconds: UInt64 = 1_000_000_000) {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self, weak manager] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled, let self, let manager else { return }
+            self.saveNow(for: manager)
+        }
+    }
+
+    /// Writes the current regular tabs (skipped when nothing changed since the last write).
+    func saveNow(for manager: BrowserTabManager) {
+        saveTask?.cancel()
+        saveTask = nil
+
+        let regular = manager.tabs.filter { !$0.isPrivate }
+        var entries: [PersistedTab] = []
+        for tab in regular {
+            guard let url = tab.restorableURL, Self.isRestorable(url) else { continue }
+            entries.append(PersistedTab(id: tab.id, url: url.absoluteString, title: tab.title, isEssential: tab.isEssential))
+        }
+        let keep = Set(entries.map(\.id))
+
+        // The visible tab, or (while a Private tab is showing) the regular tab shown most recently.
+        let selectedID: UUID?
+        if keep.contains(manager.activeTabID) {
+            selectedID = manager.activeTabID
+        } else {
+            selectedID = regular.filter { keep.contains($0.id) }.max(by: { $0.lastSelectedAt < $1.lastSelectedAt })?.id
+        }
+
+        var snapshotWrites: [(UUID, Data)] = []
+        for tab in regular where keep.contains(tab.id) {
+            guard let image = tab.snapshot, writtenSnapshots[tab.id] !== image,
+                  let jpeg = image.jpegData(compressionQuality: 0.6)
+            else { continue }
+            writtenSnapshots[tab.id] = image
+            snapshotWrites.append((tab.id, jpeg))
+        }
+        writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
+
+        let session = PersistedTabSession(selectedID: selectedID, tabs: entries)
+        let sessionChanged = session != lastSaved
+        guard sessionChanged || !snapshotWrites.isEmpty else { return }
+        lastSaved = session
+        let sessionData: Data? = sessionChanged ? (try? JSONEncoder().encode(session)) : nil
+
+        Self.ioQueue.async {
+            Self.write(sessionData: sessionData, snapshots: snapshotWrites, keeping: keep)
+        }
+    }
+
+    private nonisolated static func write(sessionData: Data?, snapshots: [(UUID, Data)], keeping keep: Set<UUID>) {
+        let fm = FileManager.default
+        guard let dir = directory else { return }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let sessionData, let file = fileURL {
+            try? sessionData.write(to: file, options: [.atomic])
+        }
+        guard let snapDir = snapshotDirectory else { return }
+        try? fm.createDirectory(at: snapDir, withIntermediateDirectories: true)
+        for (id, data) in snapshots {
+            try? data.write(to: snapDir.appendingPathComponent("\(id.uuidString).jpg"), options: [.atomic])
+        }
+        // Previews of tabs that are gone (closed, or never saved) are deleted.
+        guard let files = try? fm.contentsOfDirectory(at: snapDir, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            let name = file.deletingPathExtension().lastPathComponent
+            if let id = UUID(uuidString: name), keep.contains(id) { continue }
+            try? fm.removeItem(at: file)
+        }
+    }
+}

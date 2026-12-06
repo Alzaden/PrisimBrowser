@@ -1,0 +1,12 @@
+{
+  "name": "AGBrowser Cloud Bridge",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "forwardPorts": [8765],
+  "portsAttributes": {
+    "8765": {
+      "label": "AGBridge",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "python3 --version"
+}
