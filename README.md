@@ -6,13 +6,13 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 
 ## Screenshots & Working Example
 
-| Sparkle AI (Browser Use) | Sparkle AI (Winter Snowflakes) | Safari-Style Browsing |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/sparkle-browser-use.png" width="230" alt="Sparkle AI Browser Use" /> | <img src="docs/screenshots/sparkle-winter.png" width="230" alt="Sparkle AI Winter Theme" /> | <img src="docs/screenshots/browser-safari-layout.png" width="230" alt="Prisim Browser" /> |
+| Sparkle AI (Browser Use) | Safari-Style Browsing |
+| :---: | :---: |
+| <img src="docs/screenshots/sparkle-browser-use.png" width="250" alt="Sparkle AI Browser Use" /> | <img src="docs/screenshots/browser-safari-layout.png" width="250" alt="Prisim Browser" /> |
 
 | Tab Switcher | Settings |
 | :---: | :---: |
-| <img src="docs/screenshots/tab-switcher.png" width="230" alt="Tab Switcher" /> | <img src="docs/screenshots/settings-customization.png" width="230" alt="Settings Customization" /> |
+| <img src="docs/screenshots/tab-switcher.png" width="250" alt="Tab Switcher" /> | <img src="docs/screenshots/settings-customization.png" width="250" alt="Settings Customization" /> |
 
 ### Example: Using Sparkle AI
 1. Tap the **Sparkles (✨)** button in the bottom toolbar to open **Sparkle**.
