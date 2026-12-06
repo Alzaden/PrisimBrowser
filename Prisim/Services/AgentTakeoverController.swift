@@ -108,28 +108,47 @@ struct AgentModelOption: Identifiable, Decodable, Hashable {
     ]
 
     static let openAIDefaults: [AgentModelOption] = [
-        AgentModelOption(id: "gpt-5.1", name: "GPT-5.1"),
-        AgentModelOption(id: "gpt-5", name: "GPT-5"),
-        AgentModelOption(id: "gpt-5-mini", name: "GPT-5 mini"),
+        AgentModelOption(id: "gpt-5.1::medium", name: "GPT-5.1 (Medium)"),
+        AgentModelOption(id: "gpt-5.1::low", name: "GPT-5.1 (Low)"),
+        AgentModelOption(id: "gpt-5.1::high", name: "GPT-5.1 (High)"),
+        AgentModelOption(id: "gpt-5::medium", name: "GPT-5 (Medium)"),
+        AgentModelOption(id: "gpt-5::low", name: "GPT-5 (Low)"),
+        AgentModelOption(id: "gpt-5::high", name: "GPT-5 (High)"),
+        AgentModelOption(id: "gpt-5-mini::medium", name: "GPT-5 mini (Medium)"),
+        AgentModelOption(id: "gpt-5-mini::low", name: "GPT-5 mini (Low)"),
         AgentModelOption(id: "gpt-4.1", name: "GPT-4.1")
     ]
 
     static let anthropicDefaults: [AgentModelOption] = [
-        AgentModelOption(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5"),
-        AgentModelOption(id: "claude-opus-5-5", name: "Claude Opus 5.5"),
-        AgentModelOption(id: "claude-haiku-5-5", name: "Claude Haiku 5.5")
+        AgentModelOption(id: "claude-sonnet-5-5::medium", name: "Claude Sonnet 5.5 (Medium)"),
+        AgentModelOption(id: "claude-sonnet-5-5::low", name: "Claude Sonnet 5.5 (Low)"),
+        AgentModelOption(id: "claude-sonnet-5-5::high", name: "Claude Sonnet 5.5 (High)"),
+        AgentModelOption(id: "claude-opus-5-5::medium", name: "Claude Opus 5.5 (Medium)"),
+        AgentModelOption(id: "claude-opus-5-5::high", name: "Claude Opus 5.5 (High)"),
+        AgentModelOption(id: "claude-opus-5-5::xhigh", name: "Claude Opus 5.5 (Extra High)"),
+        AgentModelOption(id: "claude-haiku-5-5::low", name: "Claude Haiku 5.5 (Low)"),
+        AgentModelOption(id: "claude-haiku-5-5::medium", name: "Claude Haiku 5.5 (Medium)")
     ]
 
     static let googleDefaults: [AgentModelOption] = [
-        AgentModelOption(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash"),
-        AgentModelOption(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro"),
-        AgentModelOption(id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite")
+        AgentModelOption(id: "gemini-4-hydrogen::medium", name: "Gemini 4 Hydrogen (Medium)"),
+        AgentModelOption(id: "gemini-4-hydrogen::low", name: "Gemini 4 Hydrogen (Low)"),
+        AgentModelOption(id: "gemini-4-hydrogen::high", name: "Gemini 4 Hydrogen (High)"),
+        AgentModelOption(id: "gemini-4-argon::medium", name: "Gemini 4 Argon (Medium)"),
+        AgentModelOption(id: "gemini-4-argon::high", name: "Gemini 4 Argon (High)"),
+        AgentModelOption(id: "gemini-4-neon::medium", name: "Gemini 4 Neon (Medium)"),
+        AgentModelOption(id: "gemini-4-neon::high", name: "Gemini 4 Neon (High)"),
+        AgentModelOption(id: "gemini-4-carbon::high", name: "Gemini 4 Carbon (High)"),
+        AgentModelOption(id: "gemini-4-carbon::xhigh", name: "Gemini 4 Carbon (Max)"),
+        AgentModelOption(id: "gemini-3.5-flash-lite::minimal", name: "Gemini 3.5 Flash-Lite (Minimal)"),
+        AgentModelOption(id: "gemini-3.5-flash-lite::low", name: "Gemini 3.5 Flash-Lite (Low)")
     ]
 
     static let openRouterDefaults: [AgentModelOption] = [
         AgentModelOption(id: "openrouter/auto", name: "Auto Router"),
         AgentModelOption(id: "openai/gpt-5", name: "OpenAI GPT-5"),
-        AgentModelOption(id: "google/gemini-2.5-flash", name: "Google Gemini 2.5 Flash"),
+        AgentModelOption(id: "google/gemini-4-hydrogen", name: "Google Gemini 4 Hydrogen"),
+        AgentModelOption(id: "anthropic/claude-sonnet-5.5", name: "Anthropic Claude Sonnet 5.5"),
         AgentModelOption(id: "deepseek/deepseek-chat", name: "DeepSeek Chat"),
         // Free tier (rate-limited, no credits needed).
         AgentModelOption(id: "deepseek/deepseek-r1:free", name: "DeepSeek R1 (Free)"),
@@ -811,7 +830,14 @@ final class AgentTakeoverController: ObservableObject {
         }
         // Ignore a late response if the user switched providers while it was in flight.
         if let fetched, !fetched.isEmpty, generation == modelsGeneration {
-            availableModels = fetched
+            if provider == .anthropic || provider == .google {
+                let curated = provider.defaultModels
+                let curatedBases = Set(curated.map { Self.splitModelAndThinking($0.id).model })
+                let extras = fetched.filter { !curatedBases.contains(Self.splitModelAndThinking($0.id).model) }
+                availableModels = curated + extras
+            } else {
+                availableModels = fetched
+            }
         }
     }
 
@@ -1176,9 +1202,23 @@ final class AgentTakeoverController: ObservableObject {
         return try Self.parseAction(from: reply)
     }
 
+    /// Splits curated `model::level` IDs into the API model ID and optional thinking/effort level.
+    private static func splitModelAndThinking(_ rawModel: String) -> (model: String, thinkingLevel: String?) {
+        let parts = rawModel.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        // Only split on `::` so Ollama tags like `llama3.2:latest` are untouched.
+        guard let range = rawModel.range(of: "::") else {
+            return (rawModel, nil)
+        }
+        let base = String(rawModel[..<range.lowerBound])
+        let level = String(rawModel[range.upperBound...])
+        _ = parts
+        return (base.isEmpty ? rawModel : base, level.isEmpty ? nil : level)
+    }
+
     /// Single system+user completion against a direct provider API; returns the raw reply text.
     private func requestCompletion(config: AgentRunConfig, model: String, system: String, user: String, expectJSON: Bool) async throws -> String {
         let key = config.apiKey.trimmed
+        let (resolvedModel, thinkingLevel) = Self.splitModelAndThinking(model)
         var request: URLRequest
         let extract: ([String: Any]) -> String?
         switch config.provider {
@@ -1198,7 +1238,7 @@ final class AgentTakeoverController: ObservableObject {
             default: endpoint = "https://api.deepseek.com/chat/completions"
             }
             var body: [String: Any] = [
-                "model": model,
+                "model": resolvedModel,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": user]
@@ -1207,8 +1247,10 @@ final class AgentTakeoverController: ObservableObject {
             // Newer OpenAI reasoning models only accept the default temperature.
             if config.provider != .openai {
                 body["temperature"] = 0.2
+            } else if let thinkingLevel {
+                body["reasoning_effort"] = (thinkingLevel == "xhigh") ? "high" : thinkingLevel
             }
-            if expectJSON && config.provider == .deepseek && model == "deepseek-flash" {
+            if expectJSON && config.provider == .deepseek && resolvedModel == "deepseek-flash" {
                 body["response_format"] = ["type": "json_object"]
             }
             var headers: [String: String] = [:]
@@ -1236,12 +1278,15 @@ final class AgentTakeoverController: ObservableObject {
             }
 
         case .anthropic:
-            let body: [String: Any] = [
-                "model": model,
-                "max_tokens": 2048,
+            var body: [String: Any] = [
+                "model": resolvedModel,
+                "max_tokens": thinkingLevel != nil ? 8192 : 2048,
                 "system": system,
                 "messages": [["role": "user", "content": user]]
             ]
+            if let thinkingLevel {
+                body["output_config"] = ["effort": thinkingLevel]
+            }
             request = try makeJSONRequest(
                 "https://api.anthropic.com/v1/messages",
                 headers: ["x-api-key": key, "anthropic-version": "2023-06-01"],
@@ -1254,9 +1299,12 @@ final class AgentTakeoverController: ObservableObject {
             }
 
         case .google:
-            let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+            let encodedModel = resolvedModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? resolvedModel
             var generationConfig: [String: Any] = ["temperature": 0.2]
             if expectJSON { generationConfig["responseMimeType"] = "application/json" }
+            if let thinkingLevel, !resolvedModel.hasPrefix("gemini-2.5") {
+                generationConfig["thinkingConfig"] = ["thinkingLevel": thinkingLevel]
+            }
             let body: [String: Any] = [
                 "systemInstruction": ["parts": [["text": system]]],
                 "contents": [["role": "user", "parts": [["text": user]]]],
