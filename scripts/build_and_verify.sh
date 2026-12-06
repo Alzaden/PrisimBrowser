@@ -22,7 +22,7 @@ status() { echo "$1" | tee -a "$OUT/status.txt"; }
 
 # 1. Simulator build -----------------------------------------------------------
 status "== Simulator build"
-if ! xcodebuild -project AGBrowser.xcodeproj -scheme AGBrowser -configuration Release \
+if ! xcodebuild -project Prisim.xcodeproj -scheme Prisim -configuration Release \
       -sdk iphonesimulator -destination "id=$UDID" \
       -derivedDataPath build/SimDerivedData build > "$OUT/sim_build.log" 2>&1; then
   grep -E "error:|warning: .*(deprecated|unavailable)" "$OUT/sim_build.log" | head -60 > "$OUT/sim_errors.txt"
@@ -82,7 +82,7 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
 
 # 3. Unsigned device IPA -------------------------------------------------------
 status "== Device (IPA) build"
-if ! xcodebuild -project AGBrowser.xcodeproj -scheme AGBrowser -configuration Release \
+if ! xcodebuild -project Prisim.xcodeproj -scheme Prisim -configuration Release \
       -sdk iphoneos -derivedDataPath build/DerivedData \
       CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build > "$OUT/ipa_build.log" 2>&1; then
   grep -E "error:" "$OUT/ipa_build.log" | head -60 > "$OUT/ipa_errors.txt"

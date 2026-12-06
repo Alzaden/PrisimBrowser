@@ -76,8 +76,8 @@ Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://githu
 - **AltStore** / **SideStore**
 
 ### Option 2: Build from Source
-1. Clone this repository and open `AGBrowser.xcodeproj` in **Xcode**.
-2. Select the `AGBrowser` / `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
+1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.
+2. Select the `Prisim` / `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
 
 ---
 

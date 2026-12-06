@@ -1,6 +1,6 @@
-# AGBrowser Mac Bridge Setup
+# Prisim Mac Bridge Setup
 
-`ag_bridge.py` is a zero-dependency Python 3 HTTP bridge that connects the AGBrowser iOS app to your local `antigravity` CLI on macOS using your signed-in Google AI Pro subscription.
+`ag_bridge.py` is a zero-dependency Python 3 HTTP bridge that connects the Prisim iOS app to your local `antigravity` CLI on macOS using your signed-in Google AI Pro subscription.
 
 ## Prerequisites
 
@@ -40,7 +40,7 @@ tailscale serve off
 
 ## 3. Configure the iOS App
 
-1. Open **AGBrowser** on your iPhone (sideloaded via Xcode or Feather).
+1. Open **Prisim** on your iPhone (sideloaded via Xcode or Feather).
 2. Tap the **Sparkles (✨)** button in the top URL bar.
 3. Tap the **Settings (⚙️)** toggle inside the drawer.
 4. Enter your Tailscale HTTPS URL (e.g., `https://macbook.tailnet.ts.net`).

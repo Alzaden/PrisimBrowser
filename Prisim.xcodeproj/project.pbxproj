@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AA1000012C00000100000001 /* AGBrowserApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000012C00000100000001 /* AGBrowserApp.swift */; };
+		AA1000012C00000100000001 /* PrisimApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000012C00000100000001 /* PrisimApp.swift */; };
 		AA1000022C00000100000001 /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000022C00000100000001 /* BrowserTab.swift */; };
 		AA1000032C00000100000001 /* SpeechRecognizerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000032C00000100000001 /* SpeechRecognizerManager.swift */; };
 		AA1000042C00000100000001 /* WebViewScripts.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000042C00000100000001 /* WebViewScripts.swift */; };
@@ -47,8 +47,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		BB1000002C00000100000001 /* AGBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AGBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		BB1000012C00000100000001 /* AGBrowserApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AGBrowserApp.swift; sourceTree = "<group>"; };
+		BB1000002C00000100000001 /* Prisim.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Prisim.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB1000012C00000100000001 /* PrisimApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrisimApp.swift; sourceTree = "<group>"; };
 		BB1000022C00000100000001 /* BrowserTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTab.swift; sourceTree = "<group>"; };
 		BB1000032C00000100000001 /* SpeechRecognizerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechRecognizerManager.swift; sourceTree = "<group>"; };
 		BB1000042C00000100000001 /* WebViewScripts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewScripts.swift; sourceTree = "<group>"; };
@@ -102,15 +102,15 @@
 		DD1000012C00000100000001 = {
 			isa = PBXGroup;
 			children = (
-				DD1000022C00000100000001 /* AGBrowser */,
+				DD1000022C00000100000001 /* Prisim */,
 				DD1000032C00000100000001 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		DD1000022C00000100000001 /* AGBrowser */ = {
+		DD1000022C00000100000001 /* Prisim */ = {
 			isa = PBXGroup;
 			children = (
-				BB1000012C00000100000001 /* AGBrowserApp.swift */,
+				BB1000012C00000100000001 /* PrisimApp.swift */,
 				BB10000C2C00000100000001 /* Assets.xcassets */,
 				BB10000D2C00000100000001 /* Info.plist */,
 				DD1000042C00000100000001 /* Models */,
@@ -118,13 +118,13 @@
 				DD1000062C00000100000001 /* Views */,
 				DD1000072C00000100000001 /* Resources */,
 			);
-			path = AGBrowser;
+			path = Prisim;
 			sourceTree = "<group>";
 		};
 		DD1000032C00000100000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BB1000002C00000100000001 /* AGBrowser.app */,
+				BB1000002C00000100000001 /* Prisim.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -195,9 +195,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		EE1000012C00000100000001 /* AGBrowser */ = {
+		EE1000012C00000100000001 /* Prisim */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = FF1000022C00000100000001 /* Build configuration list for PBXNativeTarget "AGBrowser" */;
+			buildConfigurationList = FF1000022C00000100000001 /* Build configuration list for PBXNativeTarget "Prisim" */;
 			buildPhases = (
 				EE1000022C00000100000001 /* Sources */,
 				CC1000012C00000100000001 /* Frameworks */,
@@ -207,9 +207,9 @@
 			);
 			dependencies = (
 			);
-			name = AGBrowser;
-			productName = AGBrowser;
-			productReference = BB1000002C00000100000001 /* AGBrowser.app */;
+			name = Prisim;
+			productName = Prisim;
+			productReference = BB1000002C00000100000001 /* Prisim.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -227,7 +227,7 @@
 					};
 				};
 			};
-			buildConfigurationList = FF1000012C00000100000001 /* Build configuration list for PBXProject "AGBrowser" */;
+			buildConfigurationList = FF1000012C00000100000001 /* Build configuration list for PBXProject "Prisim" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -240,7 +240,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				EE1000012C00000100000001 /* AGBrowser */,
+				EE1000012C00000100000001 /* Prisim */,
 			);
 		};
 /* End PBXProject section */
@@ -264,7 +264,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA1000012C00000100000001 /* AGBrowserApp.swift in Sources */,
+				AA1000012C00000100000001 /* PrisimApp.swift in Sources */,
 				AA1000022C00000100000001 /* BrowserTab.swift in Sources */,
 				AA1000032C00000100000001 /* SpeechRecognizerManager.swift in Sources */,
 				AA1000042C00000100000001 /* WebViewScripts.swift in Sources */,
@@ -352,7 +352,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = AGBrowser/Info.plist;
+				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -382,7 +382,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = AGBrowser/Info.plist;
+				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -407,7 +407,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		FF1000012C00000100000001 /* Build configuration list for PBXProject "AGBrowser" */ = {
+		FF1000012C00000100000001 /* Build configuration list for PBXProject "Prisim" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				FF1000032C00000100000001 /* Debug */,
@@ -416,7 +416,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		FF1000022C00000100000001 /* Build configuration list for PBXNativeTarget "AGBrowser" */ = {
+		FF1000022C00000100000001 /* Build configuration list for PBXNativeTarget "Prisim" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				FF1000052C00000100000001 /* Debug */,
