@@ -1,5 +1,7 @@
 # Prisim
 
+[![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
+
 A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with deep privacy protections, **Sparkle AI** with real **Browser Use** (or turn AI off completely), and powerful browsing tools.
 
 ---
@@ -96,6 +98,14 @@ Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://githu
 ## Local Bridge (`ag_bridge.py`)
 
 To connect Sparkle AI to your local `antigravity` CLI over HTTPS with Tailscale, see [README_AGENT.md](README_AGENT.md).
+
+---
+
+## 💬 Support & Community
+
+Join the official **Prisim Discord** for sideloading help, Sparkle AI & Local Bridge support, bug reports, feature requests, and new `.ipa` update drops:
+
+👉 **[https://discord.gg/8jyZ5fVtjF](https://discord.gg/8jyZ5fVtjF)**
 
 ---
 
