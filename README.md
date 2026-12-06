@@ -8,6 +8,18 @@
 
 ---
 
+## 🎬 Launch Video
+
+<p align="center">
+  <a href="docs/demo/prisim-launch.mp4">
+    <img src="docs/demo/prisim-launch.jpg" width="760" alt="Watch Prisim Launch Video (20s)" />
+  </a>
+  <br />
+  <a href="docs/demo/prisim-launch.mp4">▶ Watch the 20s Launch Video (MP4)</a>
+</p>
+
+---
+
 ## 📸 Screenshots
 
 | Dark Mode Browsing | Sparkle AI (Gemini 4) | Sparkle AI (DeepSeek) | Tab Switcher |

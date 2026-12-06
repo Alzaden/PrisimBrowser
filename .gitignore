@@ -6,3 +6,5 @@ SimDerivedData/
 __pycache__/
 *.pyc
 PROJECT_MEMORY.md
+brag-output/
+brag-output-vertical/
