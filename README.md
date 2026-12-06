@@ -1,8 +1,10 @@
 # Prisim
 
+> **Safari looks. Real privacy. An AI that actually browses for you—or turns off completely.**
+
 [![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
 
-A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with deep privacy protections, **Sparkle AI** with real **Browser Use** (or turn AI off completely), and powerful browsing tools.
+**Prisim** is a Mobile Safari–styled iOS browser (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with 107,000+ ad & tracker rules, auto-rejected cookie banners, anti-fingerprinting, background audio, userscripts, and **Sparkle AI** with real **Browser Use** (supporting free on-device/local models, or toggle AI off completely).
 
 ---
 
