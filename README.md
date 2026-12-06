@@ -20,18 +20,6 @@
 
 ---
 
-## 📸 Screenshots
-
-| Dark Mode Browsing | Sparkle AI (Gemini 4) | Sparkle AI (DeepSeek) | Tab Switcher |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/browser-dark-google.png" width="190" alt="Dark Mode Browsing" /> | <img src="docs/screenshots/sparkle-ai.png" width="190" alt="Sparkle AI Gemini 4" /> | <img src="docs/screenshots/sparkle-ai-deepseek.png" width="190" alt="Sparkle AI DeepSeek" /> | <img src="docs/screenshots/tab-switcher.png" width="190" alt="Tab Switcher" /> |
-
-| Settings → AI | Privacy & Protection | Face ID & Site Controls | History & Cookies |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/settings-ai.png" width="190" alt="Settings AI" /> | <img src="docs/screenshots/settings-privacy-1.png" width="190" alt="Settings Privacy Protection" /> | <img src="docs/screenshots/settings-privacy-2.png" width="190" alt="Settings Privacy Face ID" /> | <img src="docs/screenshots/settings-privacy-3.png" width="190" alt="Settings Privacy History and Cookies" /> |
-
----
-
 ## 🛡️ Privacy & Security
 
 > **All privacy features below are optional and can be toggled on or off anytime** (globally in Settings or per site).
@@ -126,3 +114,15 @@ Join the official **Prisim Discord** for sideloading help, Sparkle AI & Local Br
 ## License
 
 Prisim is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+## 📸 Screenshots
+
+| Dark Mode Browsing | Sparkle AI (Gemini 4) | Sparkle AI (DeepSeek) | Tab Switcher |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/browser-dark-google.png" width="190" alt="Dark Mode Browsing" /> | <img src="docs/screenshots/sparkle-ai.png" width="190" alt="Sparkle AI Gemini 4" /> | <img src="docs/screenshots/sparkle-ai-deepseek.png" width="190" alt="Sparkle AI DeepSeek" /> | <img src="docs/screenshots/tab-switcher.png" width="190" alt="Tab Switcher" /> |
+
+| Settings → AI | Privacy & Protection | Face ID & Site Controls | History & Cookies |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/settings-ai.png" width="190" alt="Settings AI" /> | <img src="docs/screenshots/settings-privacy-1.png" width="190" alt="Settings Privacy Protection" /> | <img src="docs/screenshots/settings-privacy-2.png" width="190" alt="Settings Privacy Face ID" /> | <img src="docs/screenshots/settings-privacy-3.png" width="190" alt="Settings Privacy History and Cookies" /> |
