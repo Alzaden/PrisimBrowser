@@ -69,6 +69,12 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 
 ---
 
+## 🗺️ Roadmap / In Progress
+
+- **🧩 Browser Extension Support** — Actively working on bringing extension support to Prisim (on top of the existing Userscripts/Mods engine). Have an extension or feature you want prioritized? Drop it in [Discord](https://discord.gg/8jyZ5fVtjF).
+
+---
+
 ## Working Example: Using Sparkle AI
 
 1. Tap the **Sparkles (✨)** button in the bottom toolbar to open **Sparkle**.
