@@ -4,6 +4,25 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 
 ---
 
+## Screenshots & Working Example
+
+| Sparkle AI (Browser Use) | Sparkle AI (Winter Snowflakes) | Safari-Style Browsing |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/sparkle-browser-use.png" width="230" alt="Sparkle AI Browser Use" /> | <img src="docs/screenshots/sparkle-winter.png" width="230" alt="Sparkle AI Winter Theme" /> | <img src="docs/screenshots/browser-safari-layout.png" width="230" alt="Prisim Browser" /> |
+
+| Tab Switcher | Settings |
+| :---: | :---: |
+| <img src="docs/screenshots/tab-switcher.png" width="230" alt="Tab Switcher" /> | <img src="docs/screenshots/settings-customization.png" width="230" alt="Settings Customization" /> |
+
+### Example: Using Sparkle AI
+1. Tap the **Sparkles (✨)** button in the bottom toolbar to open **Sparkle**.
+2. Keep **Browser Use on** (via the `+` menu) and ask:
+   > *"Search for the weather in Paris"*
+3. Sparkle inspects the active page DOM, executes the search steps (`Used the browser · 2 steps`), and replies inline—then you can follow up in the same thread (e.g., *"Should I bring an umbrella?"*) or switch to **Chat only** for fast Q&A.
+4. Works out of the box with **Apple On-Device** (iOS 26+), **Ollama**, **OpenRouter `:free`**, your own API keys (DeepSeek, OpenAI, Claude, Gemini, OpenRouter stored in iOS Keychain), or the **Local Bridge** (`ag_bridge.py`).
+
+---
+
 ## Features
 
 ### ✨ Sparkle AI Assistant
@@ -32,7 +51,7 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 ## Installation
 
 ### Option 1: Sideload `Prisim.ipa` (Unsigned)
-Download the latest unsigned `Prisim.ipa` from **GitHub Releases** and install it using:
+Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/Prisim/releases/latest)** and install it using:
 - **Feather** / **ESign** / **Scarlet**
 - **AltStore** / **SideStore**
 
