@@ -86,7 +86,7 @@ enum AppleOnDeviceModel {
 }
 
 /// Selectable AI model option (curated per provider, or fetched from the Mac bridge / provider API).
-struct AgentModelOption: Identifiable, Decodable, Hashable {
+struct AgentModelOption: Identifiable, Codable, Hashable {
     let id: String
     let name: String
 
@@ -166,6 +166,46 @@ struct AgentModelOption: Identifiable, Decodable, Hashable {
     static var ollamaDefaults: [AgentModelOption] {
         let model = AgentDefaults.currentOllamaModel
         return [AgentModelOption(id: model, name: model)]
+    }
+}
+
+/// Persists user-added custom models per `AIProvider`.
+enum CustomModelStore {
+    private static let key = "ag_customModels_v1"
+
+    static func loadAll() -> [String: [AgentModelOption]] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: [AgentModelOption]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    static func models(for provider: AIProvider) -> [AgentModelOption] {
+        loadAll()[provider.rawValue] ?? []
+    }
+
+    static func add(_ model: AgentModelOption, for provider: AIProvider) {
+        var all = loadAll()
+        var list = all[provider.rawValue] ?? []
+        list.removeAll { $0.id == model.id }
+        list.insert(model, at: 0)
+        all[provider.rawValue] = list
+        save(all)
+    }
+
+    static func remove(id: String, for provider: AIProvider) {
+        var all = loadAll()
+        var list = all[provider.rawValue] ?? []
+        list.removeAll { $0.id == id }
+        all[provider.rawValue] = list.isEmpty ? nil : list
+        save(all)
+    }
+
+    private static func save(_ all: [String: [AgentModelOption]]) {
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 }
 
@@ -776,11 +816,53 @@ final class AgentTakeoverController: ObservableObject {
 
     // MARK: - Models & usage
 
+    func customModels(for provider: AIProvider) -> [AgentModelOption] {
+        CustomModelStore.models(for: provider)
+    }
+
+    func addCustomModel(id rawID: String, name rawName: String, thinkingLevel: String, for provider: AIProvider) -> String? {
+        let trimmedID = rawID.trimmed
+        guard !trimmedID.isEmpty else { return nil }
+        let level = thinkingLevel.trimmed
+        let fullID = level.isEmpty || trimmedID.contains("::") ? trimmedID : "\(trimmedID)::\(level)"
+        let baseName = rawName.trimmed.isEmpty ? trimmedID : rawName.trimmed
+        let displayName = level.isEmpty ? baseName : "\(baseName) (\(Self.thinkingLabel(for: level)))"
+        let option = AgentModelOption(id: fullID, name: displayName)
+        CustomModelStore.add(option, for: provider)
+        availableModels = mergeCustomModels(availableModels, for: provider)
+        return fullID
+    }
+
+    func removeCustomModel(id: String, for provider: AIProvider) {
+        CustomModelStore.remove(id: id, for: provider)
+        availableModels.removeAll { $0.id == id }
+        if availableModels.isEmpty {
+            availableModels = provider.defaultModels
+        }
+    }
+
+    private static func thinkingLabel(for level: String) -> String {
+        switch level {
+        case "xhigh": return "Extra High"
+        case "minimal": return "Minimal"
+        case "low": return "Low"
+        case "medium": return "Medium"
+        case "high": return "High"
+        default: return level.capitalized
+        }
+    }
+
+    private func mergeCustomModels(_ base: [AgentModelOption], for provider: AIProvider) -> [AgentModelOption] {
+        let custom = CustomModelStore.models(for: provider)
+        let customIDs = Set(custom.map(\.id))
+        return custom + base.filter { !customIDs.contains($0.id) }
+    }
+
     func refreshModels(config: AgentRunConfig) async {
         let provider = config.provider
         modelsGeneration += 1
         let generation = modelsGeneration
-        availableModels = provider.defaultModels
+        availableModels = mergeCustomModels(provider.defaultModels, for: provider)
         let fetched: [AgentModelOption]?
         switch provider {
         case .mac, .server:
@@ -834,9 +916,9 @@ final class AgentTakeoverController: ObservableObject {
                 let curated = provider.defaultModels
                 let curatedBases = Set(curated.map { Self.splitModelAndThinking($0.id).model })
                 let extras = fetched.filter { !curatedBases.contains(Self.splitModelAndThinking($0.id).model) }
-                availableModels = curated + extras
+                availableModels = mergeCustomModels(curated + extras, for: provider)
             } else {
-                availableModels = fetched
+                availableModels = mergeCustomModels(fetched, for: provider)
             }
         }
     }

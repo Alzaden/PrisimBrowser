@@ -4,6 +4,18 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 
 ---
 
+## 📸 Screenshots
+
+| Dark Mode Browsing | Sparkle AI (Gemini 4) | Sparkle AI (DeepSeek) | Tab Switcher |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/browser-dark-google.png" width="190" alt="Dark Mode Browsing" /> | <img src="docs/screenshots/sparkle-ai.png" width="190" alt="Sparkle AI Gemini 4" /> | <img src="docs/screenshots/sparkle-ai-deepseek.png" width="190" alt="Sparkle AI DeepSeek" /> | <img src="docs/screenshots/tab-switcher.png" width="190" alt="Tab Switcher" /> |
+
+| Settings → AI | Privacy & Protection | Face ID & Site Controls | History & Cookies |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/settings-ai.png" width="190" alt="Settings AI" /> | <img src="docs/screenshots/settings-privacy-1.png" width="190" alt="Settings Privacy Protection" /> | <img src="docs/screenshots/settings-privacy-2.png" width="190" alt="Settings Privacy Face ID" /> | <img src="docs/screenshots/settings-privacy-3.png" width="190" alt="Settings Privacy History and Cookies" /> |
+
+---
+
 ## 🛡️ Privacy & Security
 
 > **All privacy features below are optional and can be toggled on or off anytime** (globally in Settings or per site).
@@ -71,7 +83,7 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 ## Installation
 
 ### Option 1: Sideload `Prisim.ipa` (Unsigned)
-Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/Prisim/releases/latest)** and install it using:
+Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install it using:
 - **Feather** / **ESign** / **Scarlet**
 - **AltStore** / **SideStore**
 

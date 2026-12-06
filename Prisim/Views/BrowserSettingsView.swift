@@ -106,6 +106,9 @@ struct BrowserSettingsView: View {
     @AppStorage("ag_maxSteps") private var maxSteps = AgentDefaults.maxSteps
     @AppStorage("ollamaBaseURL") private var ollamaBaseURL = AgentDefaults.ollamaBaseURL
     @AppStorage("ollamaModel") private var ollamaModel = AgentDefaults.ollamaModel
+    @State private var newCustomModelID = ""
+    @State private var newCustomModelName = ""
+    @State private var newCustomThinkingLevel = ""
 
     init(
         contentBlocker: ContentBlockerManager,
@@ -648,13 +651,84 @@ struct BrowserSettingsView: View {
                     .autocorrectionDisabled(true)
                     .font(.system(size: 14, design: .monospaced))
             }
+
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Model ID (e.g. claude-sonnet-5-5)", text: $newCustomModelID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .font(.system(size: 14, design: .monospaced))
+                    TextField("Display Name (optional)", text: $newCustomModelName)
+                        .autocorrectionDisabled(true)
+                    if supportsThinkingLevels(provider) {
+                        Picker("Thinking Level", selection: $newCustomThinkingLevel) {
+                            Text("Default").tag("")
+                            Text("Minimal").tag("minimal")
+                            Text("Low").tag("low")
+                            Text("Medium").tag("medium")
+                            Text("High").tag("high")
+                            Text("Extra High").tag("xhigh")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    Button {
+                        if let addedID = agentController.addCustomModel(
+                            id: newCustomModelID,
+                            name: newCustomModelName,
+                            thinkingLevel: supportsThinkingLevels(provider) ? newCustomThinkingLevel : "",
+                            for: provider
+                        ) {
+                            selectedAgentModel = addedID
+                            newCustomModelID = ""
+                            newCustomModelName = ""
+                            newCustomThinkingLevel = ""
+                        }
+                    } label: {
+                        Label("Add Model", systemImage: "plus.circle.fill")
+                    }
+                    .disabled(newCustomModelID.trimmed.isEmpty)
+                }
+                .padding(.vertical, 4)
+            } label: {
+                settingLabel("Add Your Own Model", icon: "plus.app", tint: .blue)
+            }
+
+            let savedCustom = agentController.customModels(for: provider)
+            if !savedCustom.isEmpty {
+                ForEach(savedCustom) { custom in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(custom.name)
+                                .font(.subheadline)
+                            Text(custom.id)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            agentController.removeCustomModel(id: custom.id, for: provider)
+                            if selectedAgentModel == custom.id {
+                                selectedAgentModel = provider.defaultModel
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundColor(.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         } header: {
             Text("Model")
         } footer: {
             Text(provider == .openrouter
-                 ? "Pick a model or type any model ID your provider supports. Models ending in \":free\" need no credits (rate-limited)."
-                 : "Pick a model or type any model ID your provider supports.")
+                 ? "Pick a model, type a custom ID, or save your own models to the list. Models ending in \":free\" need no credits (rate-limited)."
+                 : "Pick a model, type a custom ID, or save your own models to the list.")
         }
+    }
+
+    private func supportsThinkingLevels(_ provider: AIProvider) -> Bool {
+        provider == .anthropic || provider == .google || provider == .openai
     }
 
     private func apiKeyBinding(for provider: AIProvider) -> Binding<String> {
