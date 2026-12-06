@@ -6,6 +6,8 @@ A **Mobile Safari–styled iOS browser** (iOS 16.0+) built with SwiftUI and `WKW
 
 ## 🛡️ Privacy & Security
 
+> **All privacy features below are optional and can be toggled on or off anytime** (globally in Settings or per site).
+
 - **Ad & Tracker Blocker** — **107,000+ rules** from community ad & privacy filter lists (EasyList, EasyPrivacy, Peter Lowe) with **Basic**, **Optimal**, and **Complete** (strict 3rd-party beacon & telemetry blocking) modes, plus per-site **Block Ads & Trackers on this site** toggles and a live blocked-tracker count.
 - **Anti-Fingerprinting** — Adds per-site noise to Canvas & Audio readbacks and uses a standard Safari User-Agent.
 - **Mask Screen Size** — Reports a common iPhone screen size instead of your device's real dimensions.
