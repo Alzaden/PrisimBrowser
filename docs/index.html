@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prisim Browser for iOS — Private Safari-Style Browser, WebExtensions &amp; Sparkle AI</title>
+  <meta name="description" content="Prisim Browser for iOS is an open-source, Mobile Safari–styled iOS browser (iOS 16+) with 107,000+ ad &amp; tracker rules, WebExtensions (iOS 18.4+), a live Task Manager, and Sparkle AI Browser Use." />
+  <meta name="keywords" content="Prisim Browser for iOS, Prisim iOS browser, iOS WebExtensions, SwiftUI browser, adblocker iOS, SideStore source, AltStore source, Feather sideload, Sparkle AI" />
+  <link rel="canonical" href="https://alzaden.github.io/PrisimBrowser/" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Prisim Browser for iOS — Privacy, WebExtensions &amp; AI Browser Use" />
+  <meta property="og:description" content="Open-source Mobile Safari–styled iOS browser under 6 MB. 107k+ ad &amp; tracker rules, auto-rejected cookie banners, WebExtensions (iOS 18.4+), Task Manager, and Sparkle AI." />
+  <meta property="og:url" content="https://alzaden.github.io/PrisimBrowser/" />
+  <meta property="og:image" content="https://alzaden.github.io/PrisimBrowser/screenshots/browser-dark-google.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Prisim Browser for iOS" />
+  <meta name="twitter:description" content="Safari looks. Real privacy. WebExtensions (iOS 18.4+), Task Manager &amp; Sparkle AI Browser Use." />
+  <meta name="twitter:image" content="https://alzaden.github.io/PrisimBrowser/screenshots/browser-dark-google.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Prisim Browser for iOS",
+    "alternateName": "Prisim",
+    "operatingSystem": "iOS 16.0+",
+    "applicationCategory": "BrowserApplication",
+    "softwareVersion": "1.0.1",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "url": "https://alzaden.github.io/PrisimBrowser/",
+    "downloadUrl": "https://github.com/Alzaden/PrisimBrowser/releases/latest/download/Prisim.ipa",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #141822;
+      --surface-2: #1b2130;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f3f5f8;
+      --muted: #9aa4b2;
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.16);
+      --green: #30d158;
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(1200px 700px at 70% -10%, rgba(10, 132, 255, 0.14), transparent 60%), var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: rgba(11, 13, 18, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+    }
+    .brand img {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 48px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: #6ab4ff;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid rgba(10, 132, 255, 0.28);
+      margin-bottom: 16px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2.1rem, 4.2vw, 3.25rem);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+    }
+    .lead {
+      font-size: 1.12rem;
+      color: var(--muted);
+      margin: 0 0 26px;
+      max-width: 560px;
+    }
+
+    .cta-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.94rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+    .btn:hover {
+      transform: translateY(-1px);
+      background: var(--surface-2);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover {
+      background: #1a8eff;
+      border-color: #1a8eff;
+    }
+    .source-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 10px 8px 14px;
+      max-width: 560px;
+      margin-top: 10px;
+    }
+    .source-box code {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .copy-btn {
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn.copied {
+      color: var(--green);
+      border-color: rgba(48, 209, 88, 0.45);
+    }
+
+    /* Phone Video Frame */
+    .phone-wrap {
+      display: flex;
+      justify-content: center;
+    }
+    .phone-frame {
+      width: 100%;
+      max-width: 310px;
+      aspect-ratio: 9 / 19.5;
+      border-radius: 40px;
+      padding: 10px;
+      background: linear-gradient(145deg, #2b3244, #12151d);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+    }
+    .phone-frame video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 31px;
+      background: #000;
+      display: block;
+    }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .section-title {
+      font-size: 1.7rem;
+      letter-spacing: -0.02em;
+      margin: 0 0 8px;
+    }
+    .section-sub {
+      color: var(--muted);
+      margin: 0 0 28px;
+      max-width: 660px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 1.1rem;
+    }
+    .card ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 0.93rem;
+    }
+    .card li + li { margin-top: 6px; }
+
+    /* Screenshots */
+    .shots {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    .shot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px;
+      text-align: center;
+    }
+    .shot img {
+      width: 100%;
+      border-radius: 11px;
+      display: block;
+    }
+    .shot span {
+      display: block;
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 44px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+    .footer-links a:hover { color: var(--text); }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; padding-top: 32px; }
+      .grid-3 { grid-template-columns: 1fr; }
+      .shots { grid-template-columns: repeat(2, 1fr); }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="assets/icon.png" alt="Prisim Browser icon" />
+        <span>Prisim Browser</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#install">Sideload</a>
+        <a href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://discord.gg/8jyZ5fVtjF" target="_blank" rel="noopener">Discord</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div>
+        <div class="badge">v1.0.1 · iOS 16.0+ · Open Source (GPLv3) · &lt;6 MB IPA</div>
+        <h1>Prisim Browser for iOS</h1>
+        <p class="lead">
+          Mobile Safari looks, real privacy, WebExtensions (iOS 18.4+), a live Task Manager, and Sparkle AI with real Browser Use—or toggle AI off completely.
+        </p>
+
+        <div class="cta-group">
+          <a class="btn btn-primary" href="sidestore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to SideStore</a>
+          <a class="btn" href="altstore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to AltStore</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/latest/download/Prisim.ipa">Download .ipa</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
+        </div>
+
+        <div class="source-box" title="AltStore / SideStore / Feather Source URL">
+          <code id="source-url">https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json</code>
+          <button class="copy-btn" id="copy-source" type="button">Copy Source</button>
+        </div>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone-frame">
+          <video src="assets/brag.mp4" poster="screenshots/browser-dark-google.png" autoplay muted loop playsinline controls></video>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2 class="section-title">Built for speed, privacy, and control</h2>
+      <p class="section-sub">
+        Powered by SwiftUI and WKWebView with zero paid Apple entitlements—lightweight enough for free Apple ID sideloading.
+      </p>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Privacy &amp; Ad Blocking</h3>
+          <ul>
+            <li>107,000+ ad &amp; tracker rules (EasyList, EasyPrivacy, Peter Lowe)</li>
+            <li>Auto-rejects cookie consent banners</li>
+            <li>Anti-fingerprinting (screen mask, UTC timezone, canvas/audio noise)</li>
+            <li>WebRTC leak blocking, HTTPS-Only mode &amp; tracking-param stripping</li>
+            <li>Face ID app &amp; Private tab locks, Cookie Manager &amp; Userscripts</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Sparkle AI (Optional)</h3>
+          <ul>
+            <li>Real Browser Use: reads the page DOM, clicks, types &amp; scrolls</li>
+            <li>Free &amp; local models: Apple On-Device, Ollama, OpenRouter <code>:free</code></li>
+            <li>BYO Keychain API keys: DeepSeek, Gemini, Claude, OpenAI &amp; custom OpenAI</li>
+            <li>Multi-CLI bridge (<code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>commandcode</code>)</li>
+            <li>Toggle Sparkle AI off completely in Settings</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>WebExtensions &amp; Tools</h3>
+          <ul>
+            <li>WKWebExtension support on iOS 18.4+ (<code>.zip</code>, <code>.xpi</code>, <code>.crx</code>, folder, or URL)</li>
+            <li>Browser Task Manager with live RAM &amp; tab sleeping</li>
+            <li>Background audio playback, Website Dark Mode &amp; On-Device Translation</li>
+            <li>Stacked, 2-column &amp; 4-column Tab Switcher with swipe-to-close</li>
+            <li>10-language localization including RTL Arabic</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <h2 class="section-title">Screenshots</h2>
+      <p class="section-sub">Clean Safari-style chrome with customizable AI and granular privacy controls.</p>
+      <div class="shots">
+        <div class="shot">
+          <img src="screenshots/browser-dark-google.png" alt="Dark Mode Browsing in Prisim" loading="lazy" />
+          <span>Dark Mode Browsing</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/sparkle-ai.png" alt="Sparkle AI Browser Use" loading="lazy" />
+          <span>Sparkle AI (Gemini 4)</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/sparkle-ai-deepseek.png" alt="Sparkle AI DeepSeek" loading="lazy" />
+          <span>Sparkle AI (DeepSeek)</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/tab-switcher.png" alt="Tab Switcher" loading="lazy" />
+          <span>Tab Switcher</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/settings-ai.png" alt="Settings AI" loading="lazy" />
+          <span>Settings → AI</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/settings-privacy-1.png" alt="Settings Privacy Protection" loading="lazy" />
+          <span>Privacy &amp; Protection</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/settings-privacy-2.png" alt="Face ID and Site Controls" loading="lazy" />
+          <span>Face ID &amp; Site Controls</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/settings-privacy-3.png" alt="History and Cookies" loading="lazy" />
+          <span>History &amp; Cookies</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <h2 class="section-title">One-Tap Sideloading</h2>
+      <p class="section-sub">Install directly via the official source or sideload the unsigned IPA.</p>
+      <div class="grid-3">
+        <div class="card">
+          <h3>SideStore / AltStore</h3>
+          <ul>
+            <li>Tap <strong>Add to SideStore</strong> or <strong>Add to AltStore</strong> above.</li>
+            <li>Or paste the source URL into Sources → <code>+</code> for automatic updates.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Feather / ESign / TrollStore</h3>
+          <ul>
+            <li>Add the <code>source.json</code> URL in Feather's Sources tab, or</li>
+            <li>Download <code>Prisim.ipa</code> from <a href="https://github.com/Alzaden/PrisimBrowser/releases/latest" style="text-decoration:underline;">GitHub Releases</a> and import it directly.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Build from Source</h3>
+          <ul>
+            <li>Clone <code>Alzaden/PrisimBrowser</code> and open <code>Prisim.xcodeproj</code> in Xcode.</li>
+            <li>Select the <code>Prisim</code> scheme and run on iOS 16.0+.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Prisim Browser for iOS · Licensed under GNU GPLv3</span>
+      <div class="footer-links">
+        <a href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Alzaden/PrisimBrowser/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Alzaden/PrisimBrowser/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://discord.gg/8jyZ5fVtjF" target="_blank" rel="noopener">Discord</a>
+        <a href="https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json" target="_blank" rel="noopener">source.json</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('copy-source');
+      var code = document.getElementById('source-url');
+      if (!btn || !code) return;
+      btn.addEventListener('click', function () {
+        navigator.clipboard.writeText(code.textContent.trim()).then(function () {
+          btn.textContent = 'Copied!';
+          btn.classList.add('copied');
+          setTimeout(function () {
+            btn.textContent = 'Copy Source';
+            btn.classList.remove('copied');
+          }, 1800);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

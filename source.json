@@ -1,0 +1,75 @@
+{
+  "name": "Prisim",
+  "identifier": "com.alzaden.prisim.source",
+  "subtitle": "Private Mobile Safari–styled iOS browser with WebExtensions & Sparkle AI.",
+  "description": "Official AltStore, SideStore, and Feather source for Prisim Browser for iOS.",
+  "iconURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/Prisim/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "headerURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+  "website": "https://alzaden.github.io/PrisimBrowser/",
+  "tintColor": "#0A84FF",
+  "featuredApps": [
+    "com.alzaden.prisim"
+  ],
+  "apps": [
+    {
+      "name": "Prisim",
+      "bundleIdentifier": "com.alzaden.prisim",
+      "developerName": "Alzaden",
+      "subtitle": "Private iOS browser with WebExtensions & AI Browser Use",
+      "localizedDescription": "Prisim is an open-source Mobile Safari–styled iOS browser (iOS 16.0+) built with SwiftUI and WKWebView.\n\n• 107,000+ ad & tracker rules, auto-rejected cookie banners, anti-fingerprinting, WebRTC blocking, HTTPS-Only mode, Face ID lock, and isolated Private tabs.\n• WebExtensions support (iOS 18.4+) via WKWebExtensionController — import .zip, .xpi, .crx, folders, or install from Chrome Web Store / Firefox Add-ons links.\n• Browser Task Manager with live memory usage and tab sleeping.\n• Sparkle AI with real Browser Use (DOM reading, clicking, typing, scrolling) — supports free Apple On-Device, Ollama / Local / Custom OpenAI, OpenRouter :free, DeepSeek, Gemini, Claude, OpenAI, and multi-CLI bridge, or toggle AI off completely.",
+      "iconURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/Prisim/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#0A84FF",
+      "category": "utilities",
+      "screenshotURLs": [
+        "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+        "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/sparkle-ai.png",
+        "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/tab-switcher.png",
+        "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/settings-privacy-1.png"
+      ],
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "2",
+          "date": "2026-12-07T03:45:05Z",
+          "localizedDescription": "• Added WebExtensions support (iOS 18.4+) with .zip/.xpi/.crx/folder import and Install from Link\n• Added Browser Task Manager with live RAM monitoring and tab sleeping\n• Added multi-CLI bridge support (agy, claude, codex, opencode, commandcode) and Keychain API keys for Local/Custom OpenAI\n• Upgraded Tab Switcher with swipe-to-close, Stacked/2-Column/4-Column layouts, and On App Launch options\n• Added 10-language localization (including RTL Arabic)\n• Improved performance, battery life, RAM usage, and background download persistence",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.1/Prisim.ipa",
+          "size": 6081444,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-06T11:06:39Z",
+          "localizedDescription": "Initial open-source release of Prisim Browser for iOS with 107k+ ad & tracker rules, auto-rejected cookie banners, anti-fingerprinting, Face ID locks, userscripts, and Sparkle AI Browser Use.",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.0/Prisim.ipa",
+          "size": 4924789,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "Prisim allows websites you approve to access the camera.",
+          "NSFaceIDUsageDescription": "Prisim uses Face ID to lock and protect the app and your Private Tabs.",
+          "NSLocationWhenInUseUsageDescription": "Prisim shares your location only with websites you allow.",
+          "NSLocalNetworkUsageDescription": "Prisim connects to the local Mac bridge server on your Wi-Fi network.",
+          "NSMicrophoneUsageDescription": "Prisim uses the microphone so you can speak commands to the AI browser assistant or use voice features on websites you approve.",
+          "NSSpeechRecognitionUsageDescription": "Prisim uses on-device speech recognition to transcribe your voice commands for the AI browser assistant."
+        }
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "Prisim v1.0.1 Released",
+      "identifier": "prisim-v1-0-1",
+      "caption": "WebExtensions (iOS 18.4+), Browser Task Manager, Multi-CLI AI, and major battery & RAM improvements.",
+      "date": "2026-12-07T03:45:05Z",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+      "appID": "com.alzaden.prisim",
+      "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.1",
+      "notify": true
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 > **Safari looks. Real privacy. An AI that actually browses for you—or turns off completely.**
 
+[![Website](https://img.shields.io/badge/Website-alzaden.github.io%2FPrisimBrowser-0A84FF)](https://alzaden.github.io/PrisimBrowser/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
 
 **Prisim** is a Mobile Safari–styled iOS browser (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with 107,000+ ad & tracker rules, auto-rejected cookie banners, anti-fingerprinting, background audio, userscripts, and **Sparkle AI** with real **Browser Use** (supporting free on-device/local models, or toggle AI off completely).
@@ -91,12 +92,19 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 
 ## Installation
 
-### Option 1: Sideload `Prisim.ipa` (Unsigned)
-Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install it using:
-- **Feather** / **ESign** / **Scarlet**
-- **AltStore** / **SideStore**
+### Option 1: One-Tap Source (SideStore / AltStore / Feather)
+Add the official repo source for one-tap installs and automatic updates:
+- **Add to SideStore:** `sidestore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json`
+- **Add to AltStore:** `altstore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json`
+- **Source URL (SideStore / AltStore / Feather):**
+  ```
+  https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json
+  ```
 
-### Option 2: Build from Source
+### Option 2: Manual Sideload (`Prisim.ipa`)
+Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install it using **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore**.
+
+### Option 3: Build from Source
 1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.
 2. Select the `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
 
