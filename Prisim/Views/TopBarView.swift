@@ -35,6 +35,9 @@ struct TopBarView: View {
     var onCloseTab: () -> Void = {}
     /// On-device (Apple Translation, iOS 18+) translation: (BCP-47 code, display name).
     var onTranslateOnDevice: (String, String) -> Void = { _, _ in }
+    /// Opens the WebExtensions manager (Site & Privacy menu).
+    var onOpenExtensions: () -> Void = {}
+    var onOpenTaskManager: () -> Void = {}
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
     /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
@@ -168,13 +171,9 @@ struct TopBarView: View {
                 .frame(height: 46)
 
                 if tab.isLoading && !isURLFocused {
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(Color.accentColor)
-                            .frame(width: geo.size.width * max(0.05, tab.estimatedProgress), height: 2.5)
-                    }
-                    .frame(height: 2.5)
-                    .padding(.horizontal, 14)
+                    // Observes only the tab's progress, so progress ticks don't re-render the whole bar.
+                    AddressProgressBar(progressState: tab.progressState)
+                        .padding(.horizontal, 14)
                 }
             }
             .background(
@@ -353,6 +352,9 @@ struct TopBarView: View {
             } label: {
                 Label("Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
             }
+            Button(action: onOpenTaskManager) {
+                Label("Task Manager", systemImage: "cpu")
+            }
         } label: {
             Label("Page Tools", systemImage: "wrench.and.screwdriver")
         }
@@ -383,6 +385,9 @@ struct TopBarView: View {
                 }
                 Button(action: onOpenUserscripts) {
                     Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
+                }
+                Button(action: onOpenExtensions) {
+                    Label("Extensions", systemImage: "puzzlepiece.extension.fill")
                 }
             }
 
@@ -505,6 +510,23 @@ struct TopBarView: View {
         ("Korean", "ko", "ko"), ("Portuguese", "pt", "pt"), ("Italian", "it", "it"), ("Russian", "ru", "ru"),
         ("Hindi", "hi", "hi")
     ]
+}
+
+// MARK: - Loading progress bar
+
+/// The 2.5pt loading bar under the address pill. It alone observes `TabProgressState`, so progress updates
+/// re-render just this view rather than the whole `TopBarView`.
+private struct AddressProgressBar: View {
+    @ObservedObject var progressState: TabProgressState
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: geo.size.width * max(0.05, progressState.progress), height: 2.5)
+        }
+        .frame(height: 2.5)
+    }
 }
 
 // MARK: - Address text field

@@ -83,18 +83,22 @@ struct AgentDrawerView: View {
     /// Prompt text before the latest edit, used to tell a Return key press from pasted multi-line text.
     @State private var previousPromptText: String = ""
     @FocusState private var isPromptFocused: Bool
+    /// Parsed reply Markdown by message ID (a reference type, so filling it never triggers a re-render).
+    @State private var markdownCache = SparkleMarkdownCache()
 
     var body: some View {
+        // Resolved once per render and passed down, instead of re-resolving in every subview.
+        let theme = self.theme
         VStack(alignment: .leading, spacing: 12) {
-            header
-            contextRow
+            header(theme)
+            contextRow(theme)
 
             if !controller.chatMessages.isEmpty {
-                chatThread
+                chatThread(theme)
                     .transition(.opacity)
             }
 
-            composer
+            composer(theme)
             speechStatus
 
             if showUsage && config.provider.isBridge {
@@ -103,14 +107,15 @@ struct AgentDrawerView: View {
             }
         }
         .padding(14)
-        .background { glassBackground }
+        .background { glassBackground(theme) }
         .overlay {
             if theme.showSnowflakes {
-                MayoSnowflakeOverlay()
+                // Frozen while typing so the keyboard / text layout don't compete with the animation.
+                MayoSnowflakeOverlay(isPaused: isPromptFocused)
                     .clipShape(Self.panelShape)
             }
         }
-        .overlay { glassBorder }
+        .overlay { glassBorder(theme) }
         .shadow(color: theme.tint.opacity(colorScheme == .dark ? 0.35 : 0.22), radius: 22, x: 0, y: 8)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.08), radius: 14, x: 0, y: 8)
         .padding(.horizontal, 12)
@@ -163,7 +168,7 @@ struct AgentDrawerView: View {
     }
 
     /// See-through glass: a faded ultra-thin material, optional custom image, and theme tint.
-    private var glassBackground: some View {
+    private func glassBackground(_ theme: MayoThemeResolved) -> some View {
         ZStack {
             if let bgImage = theme.backgroundImage {
                 GeometryReader { geo in
@@ -194,7 +199,7 @@ struct AgentDrawerView: View {
     }
 
     /// Glowing rim using the active theme's palette.
-    private var glassBorder: some View {
+    private func glassBorder(_ theme: MayoThemeResolved) -> some View {
         ZStack {
             Self.panelShape
                 .strokeBorder(theme.rimGradient, lineWidth: 2.5)
@@ -209,7 +214,7 @@ struct AgentDrawerView: View {
 
     // MARK: - Header
 
-    private var header: some View {
+    private func header(_ theme: MayoThemeResolved) -> some View {
         HStack(spacing: 10) {
             MayoBadge(gradient: theme.badgeGradient, tint: theme.tint)
 
@@ -230,14 +235,14 @@ struct AgentDrawerView: View {
 
             Spacer(minLength: 4)
 
-            headerButton("clock.arrow.circlepath", isActive: showChatHistory, label: "Chat History") {
+            headerButton("clock.arrow.circlepath", isActive: showChatHistory, label: "Chat History", theme: theme) {
                 speechManager.stopRecording()
                 isPromptFocused = false
                 showChatHistory = true
             }
 
             if !controller.chatMessages.isEmpty {
-                headerButton("square.and.pencil", isActive: false, label: "New Chat") {
+                headerButton("square.and.pencil", isActive: false, label: "New Chat", theme: theme) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         controller.clearChat()
                     }
@@ -246,7 +251,7 @@ struct AgentDrawerView: View {
             }
 
             if config.provider.isBridge {
-                headerButton(showUsage ? "chart.bar.fill" : "chart.bar", isActive: showUsage, label: "Usage Quota") {
+                headerButton(showUsage ? "chart.bar.fill" : "chart.bar", isActive: showUsage, label: "Usage Quota", theme: theme) {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         showUsage.toggle()
                     }
@@ -256,18 +261,18 @@ struct AgentDrawerView: View {
                 }
             }
 
-            headerButton("gearshape", isActive: false, label: "Sparkle AI Settings") {
+            headerButton("gearshape", isActive: false, label: "Sparkle AI Settings", theme: theme) {
                 onOpenSettings()
             }
 
-            headerButton("xmark", isActive: false, label: "Close Sparkle") {
+            headerButton("xmark", isActive: false, label: "Close Sparkle", theme: theme) {
                 speechManager.stopRecording()
                 onDismiss()
             }
         }
     }
 
-    private func headerButton(_ icon: String, isActive: Bool, label: String, action: @escaping () -> Void) -> some View {
+    private func headerButton(_ icon: String, isActive: Bool, label: String, theme: MayoThemeResolved, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
@@ -282,9 +287,9 @@ struct AgentDrawerView: View {
 
     // MARK: - Provider / model + page context
 
-    private var contextRow: some View {
+    private func contextRow(_ theme: MayoThemeResolved) -> some View {
         HStack(spacing: 8) {
-            modelMenu
+            modelMenu(theme)
                 .layoutPriority(1)
 
             HStack(spacing: 5) {
@@ -304,7 +309,7 @@ struct AgentDrawerView: View {
         }
     }
 
-    private var modelMenu: some View {
+    private func modelMenu(_ theme: MayoThemeResolved) -> some View {
         Menu {
             Picker("Provider", selection: $bridgeMode) {
                 ForEach(AIProvider.allCases) { provider in
@@ -345,16 +350,18 @@ struct AgentDrawerView: View {
 
     // MARK: - Chat thread
 
-    private var chatThread: some View {
+    private func chatThread(_ theme: MayoThemeResolved) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                // Lazy: long threads only build the rows near the visible area. The bottom marker stays the
+                // last child, so `scrollTo(threadBottomID)` still lands on the latest reply.
+                LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(controller.chatMessages) { message in
                         Group {
                             if message.role == .user {
-                                userBubble(message)
+                                userBubble(message, theme: theme)
                             } else {
-                                assistantReply(message)
+                                assistantReply(message, theme: theme)
                             }
                         }
                         .id(message.id)
@@ -393,7 +400,7 @@ struct AgentDrawerView: View {
 
     private static let threadBottomID = "sparkle-thread-bottom"
 
-    private func userBubble(_ message: MayoChatMessage) -> some View {
+    private func userBubble(_ message: MayoChatMessage, theme: MayoThemeResolved) -> some View {
         HStack {
             Spacer(minLength: 48)
             Text(message.text)
@@ -411,7 +418,7 @@ struct AgentDrawerView: View {
         .accessibilityLabel("You: \(message.text)")
     }
 
-    private func assistantReply(_ message: MayoChatMessage) -> some View {
+    private func assistantReply(_ message: MayoChatMessage, theme: MayoThemeResolved) -> some View {
         HStack(alignment: .top, spacing: 10) {
             MayoBadge(size: 22, gradient: theme.badgeGradient, tint: theme.tint)
                 .padding(.top, 1)
@@ -422,7 +429,7 @@ struct AgentDrawerView: View {
                 }
 
                 if message.isPending {
-                    thinkingIndicator
+                    thinkingIndicator(theme)
                 } else if message.isError {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "exclamationmark.circle")
@@ -435,7 +442,7 @@ struct AgentDrawerView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
-                    Text(replyText(message.text))
+                    Text(replyText(message))
                         .font(.subheadline)
                         .foregroundColor(theme.textColor)
                         .lineSpacing(2)
@@ -450,7 +457,7 @@ struct AgentDrawerView: View {
     }
 
     /// Live progress: animated sparkle dots plus the controller's current status, with a Stop control.
-    private var thinkingIndicator: some View {
+    private func thinkingIndicator(_ theme: MayoThemeResolved) -> some View {
         HStack(spacing: 8) {
             ThinkingDots()
             Text(controller.statusText.isEmpty ? "Thinking..." : controller.statusText)
@@ -534,14 +541,14 @@ struct AgentDrawerView: View {
     }
 
     /// Renders light inline Markdown (bold, italics, code, links) while keeping line breaks.
-    private func replyText(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    /// Parsed once per message and re-parsed only when its text changes (streaming updates).
+    private func replyText(_ message: MayoChatMessage) -> AttributedString {
+        markdownCache.attributed(for: message.id, text: message.text)
     }
 
     // MARK: - Composer
 
-    private var composer: some View {
+    private func composer(_ theme: MayoThemeResolved) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             plusMenu
 
@@ -826,6 +833,32 @@ struct AgentDrawerView: View {
         speechManager.stopRecording()
         isPromptFocused = false
         onSubmit()
+    }
+}
+
+/// Caches inline-Markdown `AttributedString`s for Sparkle replies, keyed by message ID plus a hash of the text so
+/// a reply that is still streaming is re-parsed whenever its content changes.
+private final class SparkleMarkdownCache {
+    private struct Entry {
+        let textHash: Int
+        let textLength: Int
+        let value: AttributedString
+    }
+
+    private var entries: [UUID: Entry] = [:]
+    private static let maxEntries = 200
+
+    func attributed(for id: UUID, text: String) -> AttributedString {
+        let hash = text.hashValue
+        let length = text.utf8.count
+        if let entry = entries[id], entry.textHash == hash, entry.textLength == length {
+            return entry.value
+        }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let value = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        if entries.count >= Self.maxEntries { entries.removeAll(keepingCapacity: true) }
+        entries[id] = Entry(textHash: hash, textLength: length, value: value)
+        return value
     }
 }
 

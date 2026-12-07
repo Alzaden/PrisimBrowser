@@ -137,16 +137,26 @@ struct CompactAddressBar: View {
         .buttonStyle(.plain)
         .overlay(alignment: .bottomLeading) {
             if tab.isLoading {
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(Color.accentColor)
-                        .frame(width: geo.size.width * max(0.05, tab.estimatedProgress), height: 2)
-                }
-                .frame(height: 2)
+                CompactProgressBar(progressState: tab.progressState)
             }
         }
         .background(.bar)
         .accessibilityLabel("Show Toolbar, \(displayHost)")
+    }
+}
+
+/// The compact strip's 2pt loading bar; the only view observing `TabProgressState`, so progress ticks re-render
+/// just this bar.
+private struct CompactProgressBar: View {
+    @ObservedObject var progressState: TabProgressState
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: geo.size.width * max(0.05, progressState.progress), height: 2)
+        }
+        .frame(height: 2)
     }
 }
 

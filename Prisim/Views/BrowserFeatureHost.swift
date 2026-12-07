@@ -51,6 +51,10 @@ struct BrowserFeatureHost: View {
                 if let request = geolocation.request, request.tabID != newID {
                     geolocation.answer(.dismissed)
                 }
+                // A Website Dark Mode change made while this tab was in the background reaches it now.
+                if let tab = tabManager.tabs.first(where: { $0.id == newID }) {
+                    WebsiteDarkMode.shared.applyPendingLiveUpdate(to: tab)
+                }
                 BrowserChromeState.shared.expandBars()
             }
             // Re-subscribed for whichever tab is active. A sleeping tab swaps its web view on wake, so the scroll
@@ -78,12 +82,14 @@ struct BrowserFeatureHost: View {
         }
     }
 
-    /// Future pages get the new user script; pages already open change at once, without a reload.
+    /// Future pages get the new user script; the visible page changes at once, without a reload. Background tabs
+    /// are only marked and change when they're shown (see the `$activeTabID` handler), so a change doesn't run
+    /// Dark Reader in every open tab at the same time.
     private func applyDarkModeChange() {
         contentBlocker.invalidateAll()
         contentBlocker.onSettingsChanged?()
-        for tab in tabManager.tabs {
-            WebsiteDarkMode.shared.applyLive(to: tab.webView)
-        }
+        let active = tabManager.activeTab
+        WebsiteDarkMode.shared.applyLive(to: active.webView)
+        WebsiteDarkMode.shared.markNeedsLiveUpdate(tabManager.tabs.filter { $0.id != active.id }.map(\.id))
     }
 }

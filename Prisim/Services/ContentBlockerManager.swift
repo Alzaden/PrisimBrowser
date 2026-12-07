@@ -173,11 +173,55 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Cookie-banner auto-reject, wired like Z-Browser's `consentScriptSource`: the bundled build initialises
     /// itself with `isMainWorld: true`, so it runs in the `.page` world (its eval rules need page globals such
-    /// as `__tcfapi`) in every frame, since many consent managers live in iframes. No native bridge is needed.
-    private lazy var autoconsentUserScript: WKUserScript? = {
-        guard let source = Self.autoconsentScriptSource else { return nil }
-        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    /// as `__tcfapi`). The ~480 KB bundle is injected at document start in the main frame only; frames get the
+    /// tiny `AutoconsentFrames.stubScript`, which asks for the bundle only when the frame comes from a known
+    /// consent-manager host, and `AutoconsentFrames.Handler` then evaluates it in that frame's `.page` world.
+    /// The bundle is wrapped with the sites whose Ad & Tracker Blocker is off (`SiteContentBlocking`), so it does
+    /// nothing there; the cached script is rebuilt whenever that list changes.
+    private var autoconsentCache: (skip: Set<String>, source: String, script: WKUserScript)?
+
+    /// The wrapped autoconsent source and its main-frame user script for the current per-site exceptions.
+    private func autoconsentMainFrame() -> (source: String, script: WKUserScript)? {
+        guard let bundle = Self.autoconsentBundle else { return nil }
+        let skip = SiteContentBlocking.shared.disabledSites
+        if let cache = autoconsentCache, cache.skip == skip { return (cache.source, cache.script) }
+        let source = Self.consentScriptSource(bundle: bundle, skip: skip)
+        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+        autoconsentCache = (skip, source, script)
+        return (source, script)
+    }
+
+    private lazy var autoconsentFrameStubScript: WKUserScript = {
+        WKUserScript(
+            source: AutoconsentFrames.stubScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: AutoconsentFrames.world
+        )
     }()
+
+    /// Holds this manager weakly, so content controllers (which retain their handlers) never keep it alive.
+    private lazy var autoconsentFrameHandler = AutoconsentFrames.Handler(manager: self)
+
+    /// Userscripts last attached, reused when scripts must be re-attached outside an apply pass.
+    private var lastUserscripts: [WKUserScript] = []
+
+    /// Cached anti-fingerprinting script (rebuilt only when its options change).
+    private var fingerprintScriptCache: (maskScreen: Bool, maskTimezone: Bool, script: WKUserScript)?
+
+    private func fingerprintUserScript() -> WKUserScript {
+        if let cache = fingerprintScriptCache,
+           cache.maskScreen == maskScreenSize, cache.maskTimezone == maskTimezone {
+            return cache.script
+        }
+        let script = WKUserScript(
+            source: Self.antiFingerprintingScript(maskScreen: maskScreenSize, maskTimezone: maskTimezone),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        fingerprintScriptCache = (maskScreenSize, maskTimezone, script)
+        return script
+    }
 
     /// Keeps media playing while the page is hidden (Z-Browser's `BackgroundPlayback`).
     private lazy var backgroundPlaybackUserScript: WKUserScript = {
@@ -253,8 +297,8 @@ final class ContentBlockerManager: ObservableObject {
     }
 
     func prepareAndApply(to tabs: [BrowserTab], userscripts: [WKUserScript] = []) async {
-        // Host list behind the per-tab "trackers blocked" count (parsed once, off the main thread).
-        TrackerHostList.loadIfNeeded()
+        // The host list behind the per-tab "trackers blocked" count loads lazily on the first report
+        // (`BrowserTab.recordUnloadedResources`), so launch doesn't pay for it.
         if ubolEnabled && compiledUBOLList == nil {
             if let pending = compileTask {
                 compiledUBOLList = await pending.value
@@ -275,7 +319,8 @@ final class ContentBlockerManager: ObservableObject {
 
         // Drop identifiers of controllers that belonged to closed tabs. ObjectIdentifiers can be reused
         // after deallocation, so a stale entry could make a brand-new tab look "already configured".
-        let liveKeys = Set(tabs.map { ObjectIdentifier($0.webView.configuration.userContentController) })
+        // `webViewConfiguration` shares the content controller with the tab's web view without creating one.
+        let liveKeys = Set(tabs.map { ObjectIdentifier($0.webViewConfiguration.userContentController) })
         configuredControllers.formIntersection(liveKeys)
         configuredWithoutRuleList.formIntersection(liveKeys)
         rulesDisabledControllers.formIntersection(liveKeys)
@@ -283,22 +328,24 @@ final class ContentBlockerManager: ObservableObject {
         for tab in tabs {
             configure(tab, userscripts: userscripts)
             // WKPreferences is shared with the live page, so this takes effect without recreating the web view.
-            tab.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = !blockPopups
+            tab.webViewConfiguration.preferences.javaScriptCanOpenWindowsAutomatically = !blockPopups
         }
 
         // WebRTC / media scripts run at document start, so loaded pages need a reload to pick up the change.
         if reloadAfterNextApply {
             reloadAfterNextApply = false
-            for tab in tabs where tab.webView.url != nil {
-                tab.webView.reload()
+            // Sleeping tabs have no web view; they load with the new scripts when woken.
+            for tab in tabs {
+                if let webView = tab.liveWebView, webView.url != nil { webView.reload() }
             }
         }
     }
 
     /// Synchronously attaches the current rules/scripts to a tab if it hasn't been configured yet.
     func configure(_ tab: BrowserTab, userscripts: [WKUserScript]) {
-        let controller = tab.webView.configuration.userContentController
+        let controller = tab.webViewConfiguration.userContentController
         let key = ObjectIdentifier(controller)
+        lastUserscripts = userscripts
         tab.contentBlocker = self
         SiteContentBlocking.shared.register(tab)
         guard !configuredControllers.contains(key) else { return }
@@ -317,8 +364,11 @@ final class ContentBlockerManager: ObservableObject {
         controller.removeAllContentRuleLists()
         controller.removeAllUserScripts()
 
-        if autoconsentEnabled, let script = autoconsentUserScript {
-            controller.addUserScript(script)
+        controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
+        if autoconsentEnabled, let consent = autoconsentMainFrame() {
+            controller.addUserScript(consent.script)
+            controller.addUserScript(autoconsentFrameStubScript)
+            controller.add(autoconsentFrameHandler, contentWorld: AutoconsentFrames.world, name: AutoconsentFrames.handlerName)
         }
         if backgroundPlayback {
             controller.addUserScript(backgroundPlaybackUserScript)
@@ -339,12 +389,7 @@ final class ContentBlockerManager: ObservableObject {
             }
         }
         if antiFingerprintingEnabled {
-            let fpScript = WKUserScript(
-                source: Self.antiFingerprintingScript(maskScreen: maskScreenSize, maskTimezone: maskTimezone),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            )
-            controller.addUserScript(fpScript)
+            controller.addUserScript(fingerprintUserScript())
         }
         if blockWebRTC {
             controller.addUserScript(webRTCUserScript)
@@ -360,6 +405,26 @@ final class ContentBlockerManager: ObservableObject {
             controller.addUserScript(darkMode)
         }
         GeolocationPrePrompt.install(on: controller)
+    }
+
+    /// The per-site exceptions (`SiteContentBlocking.disabledSites`) changed. Their list is baked into the autoconsent
+    /// main-frame script, so every content controller needs its scripts re-attached: `reloading` tabs (about to
+    /// reload) right away, the rest on the next apply pass.
+    func siteExceptionsDidChange(reloading tabs: [BrowserTab]) {
+        guard autoconsentEnabled, Self.autoconsentBundle != nil else { return }
+        configuredControllers.removeAll()
+        let userscripts = lastUserscripts
+        for tab in tabs { configure(tab, userscripts: userscripts) }
+        onSettingsChanged?()
+    }
+
+    /// Called by `AutoconsentFrames.Handler` when a frame from a consent-manager host asks for the autoconsent
+    /// bundle: evaluates it in that frame's `.page` world (where the full script used to run at document start).
+    func injectAutoconsent(into frame: WKFrameInfo, of webView: WKWebView) {
+        guard autoconsentEnabled, !frame.isMainFrame,
+              SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
+              let consent = autoconsentMainFrame() else { return }
+        webView.evaluateJavaScript(consent.source, in: frame, in: .page, completionHandler: nil)
     }
 
     /// Per-site Ad & Tracker Blocker switch (`SiteContentBlocking`): detaches the filter rule list from a tab's
@@ -385,8 +450,12 @@ final class ContentBlockerManager: ObservableObject {
         if let cached = await lookupRuleList(identifier: identifier) {
             return cached
         }
-        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "json"),
-              let json = try? String(contentsOf: url, encoding: .utf8) else {
+        // The bundled list is large: read it off the main thread.
+        let json: String? = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let url = Bundle.main.url(forResource: resourceName, withExtension: "json") else { return nil }
+            return try? String(contentsOf: url, encoding: .utf8)
+        }.value
+        guard let json else {
             print("[ContentBlockerManager] Missing bundled resource: \(resourceName).json")
             return nil
         }
@@ -543,17 +612,19 @@ final class ContentBlockerManager: ObservableObject {
     /// The bundled DuckDuckGo autoconsent build (Z-Browser's `autoconsent-entry.js`). It constructs and
     /// initialises AutoConsent itself (`autoAction: 'optOut'`, `isMainWorld: true`, heuristic detection on) and
     /// sends no messages anywhere, so nothing leaves the device.
-    nonisolated private static let autoconsentScriptSource: String? = {
+    /// The raw bundle; `autoconsentMainFrame()` wraps it with the current per-site exceptions.
+    nonisolated private static let autoconsentBundle: String? = {
         guard let url = Bundle.main.url(forResource: "autoconsent", withExtension: "js"),
               let bundle = try? String(contentsOf: url, encoding: .utf8) else {
             print("[ContentBlockerManager] Missing bundled resource: autoconsent.js")
             return nil
         }
-        return consentScriptSource(bundle: bundle, skip: [])
+        return bundle
     }()
 
     /// Wraps the autoconsent bundle so it does nothing on the sites in `skip` (ported from Z-Browser's
     /// `consentScriptSource`). The check uses the top page's host, which frames read from `ancestorOrigins`.
+    /// A skipped site covers its subdomains too (`SiteContentBlocking` stores registrable domains).
     nonisolated static func consentScriptSource(bundle: String, skip: Set<String>) -> String {
         let sites = skip.sorted()
             .map { "\"" + $0.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "") + "\"" }
@@ -567,7 +638,9 @@ final class ContentBlockerManager: ObservableObject {
             if (a && a.length) host = new URL(a[a.length - 1]).hostname;
           } catch (e) {}
           host = host.toLowerCase().replace(/^www\\./, '');
-          if (skip.indexOf(host) !== -1) return;
+          for (var i = 0; i < skip.length; i++) {
+            if (host === skip[i] || host.slice(-(skip[i].length + 1)) === '.' + skip[i]) return;
+          }
         \(bundle)
         })();
         """
@@ -671,10 +744,14 @@ final class ContentBlockerManager: ObservableObject {
             try {
                 if (typeof AudioBuffer !== 'undefined') {
                     const origGetChannelData = AudioBuffer.prototype.getChannelData;
+                    // Each channel's array is noised once: repeated reads return the same data instead of
+                    // piling more jitter on top (which would also be a tell when read twice).
+                    const noisedChannels = typeof WeakSet === 'function' ? new WeakSet() : null;
                     AudioBuffer.prototype.getChannelData = function() {
                         const arr = origGetChannelData.apply(this, arguments);
                         try {
-                            if (arr && arr.length > 0) {
+                            if (arr && arr.length > 0 && !(noisedChannels && noisedChannels.has(arr))) {
+                                if (noisedChannels) noisedChannels.add(arr);
                                 const step = Math.max(1, Math.floor(arr.length / 64));
                                 for (let i = 0; i < arr.length; i += step) {
                                     arr[i] += (Math.random() - 0.5) * 1e-4;
@@ -814,6 +891,53 @@ final class ContentBlockerManager: ObservableObject {
     }
 }
 
+// MARK: - Autoconsent in frames
+
+/// Frames get the autoconsent bundle only when they come from a known consent-manager host (most cookie dialogs
+/// that live in an iframe are served by one of these). A tiny stub, in an isolated world so pages can neither see
+/// nor call its message handler, checks the frame's host at document start and asks for the bundle; the native
+/// handler then evaluates the bundle in that frame's `.page` world, as the full script did before.
+enum AutoconsentFrames {
+    static let handlerName = "prisimConsentFrame"
+
+    @MainActor static var world: WKContentWorld { WKContentWorld.world(name: "PrisimConsent") }
+
+    static let stubScript = """
+    (function () {
+      try { if (window.top === window) return; } catch (e) {}
+      var host = String(location.hostname || '').toLowerCase();
+      if (!host) return;
+      var known = ['onetrust', 'cookielaw.org', 'didomi', 'privacy-mgmt.com', 'sourcepoint', 'trustarc',
+                   'consensu.org', 'cookiebot', 'quantcast'];
+      for (var i = 0; i < known.length; i++) {
+        if (host.indexOf(known[i]) !== -1) {
+          try { window.webkit.messageHandlers.\(handlerName).postMessage(1); } catch (e) {}
+          return;
+        }
+      }
+    })();
+    """
+
+    /// Forwards a frame's request to the manager, held weakly (content controllers retain their handlers).
+    final class Handler: NSObject, WKScriptMessageHandler {
+        private weak var manager: ContentBlockerManager?
+
+        init(manager: ContentBlockerManager) {
+            self.manager = manager
+            super.init()
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated {
+                guard message.world == AutoconsentFrames.world,
+                      !message.frameInfo.isMainFrame,
+                      let webView = message.webView else { return }
+                manager?.injectAutoconsent(into: message.frameInfo, of: webView)
+            }
+        }
+    }
+}
+
 // MARK: - Background media playback (ported from Z-Browser's BackgroundPlayback.swift)
 
 /// Videos and streams keep playing with the tab switched, the app closed or the phone locked, as audio
@@ -905,13 +1029,83 @@ final class BackgroundKeepAlive {
     static let shared = BackgroundKeepAlive()
     static let minutes = 20
 
+    /// While running, how often the open pages are asked whether anything still plays.
+    private static let recheckSeconds: UInt64 = 15
+
     private var player: AVAudioPlayer?
     private var stopTask: Task<Void, Never>?
+    /// Watches media playback while the app is in the background (see `startIfMediaPlaying(in:)`).
+    private var monitorTask: Task<Void, Never>?
+    /// Web views of the live tabs, held weakly, whose media decides whether the keep-alive runs.
+    private let mediaWebViews = NSHashTable<WKWebView>.weakObjects()
+    private var powerObserver: NSObjectProtocol?
 
-    private init() {}
+    private init() {
+        // Low Power Mode: no silent audio at all; stop it at once if the mode turns on in the background.
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in
+                if ProcessInfo.processInfo.isLowPowerModeEnabled { BackgroundKeepAlive.shared.stop() }
+            }
+        }
+    }
+
+    /// True while the silent keep-alive player is running (shown in the Task Manager).
+    var isRunning: Bool { player != nil }
+
+    /// The app went to the background: keeps it alive only while one of `webViews` is actually playing media,
+    /// and lets iOS suspend it once that media pauses or ends. Skipped entirely in Low Power Mode.
+    func startIfMediaPlaying(in webViews: [WKWebView]) {
+        stop()
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !webViews.isEmpty else { return }
+        webViews.forEach { mediaWebViews.add($0) }
+        monitorTask = Task { [weak self] in
+            var quietChecks = 0
+            var waited: UInt64 = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let playing = await self.isAnyMediaPlaying()
+                if Task.isCancelled { return }
+                if playing {
+                    quietChecks = 0
+                    self.start()
+                } else if self.isRunning {
+                    // Two quiet checks in a row (paused, ended): stop and let iOS suspend the app.
+                    quietChecks += 1
+                    if quietChecks >= 2 {
+                        self.stop()
+                        return
+                    }
+                } else if waited >= 4 {
+                    // Nothing was playing as the app left (WebKit's own pause is undone within ~1.5 s).
+                    self.mediaWebViews.removeAllObjects()
+                    self.monitorTask = nil
+                    return
+                }
+                let step: UInt64 = self.isRunning ? Self.recheckSeconds : 2
+                try? await Task.sleep(nanoseconds: step * 1_000_000_000)
+                waited += step
+            }
+        }
+    }
+
+    /// True when any watched web view reports playing media. A web content process that doesn't answer
+    /// within 3 s (suspended: nothing plays there) counts as not playing.
+    private func isAnyMediaPlaying() async -> Bool {
+        for webView in mediaWebViews.allObjects {
+            let state: WKMediaPlaybackState = await withCheckedContinuation { continuation in
+                let once = MediaStateReply(continuation)
+                webView.requestMediaPlaybackState { once.resume($0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { once.resume(.none) }
+            }
+            if state == .playing { return true }
+        }
+        return false
+    }
 
     func start() {
-        guard player == nil else { return }
+        guard player == nil, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         let session = AVAudioSession.sharedInstance()
         // Mixed: music from another app keeps playing, and the browser doesn't take over the lock screen.
         // A page already playing has set its own category.
@@ -932,9 +1126,12 @@ final class BackgroundKeepAlive {
         }
     }
 
-    /// Back in the app, or the time is up. The audio session stays as it is: a video playing in the
-    /// background must not stop with it.
+    /// Back in the app, the media stopped, Low Power Mode, or the time is up. The audio session stays as it
+    /// is: a video playing in the background must not stop with it.
     func stop() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        mediaWebViews.removeAllObjects()
         stopTask?.cancel()
         stopTask = nil
         player?.stop()
@@ -962,6 +1159,24 @@ final class BackgroundKeepAlive {
         data.append(samples)
         return data
     }()
+}
+
+/// Resumes a media-state query exactly once: with WebKit's answer, or with `.none` when the timeout fires first.
+private final class MediaStateReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<WKMediaPlaybackState, Never>?
+
+    init(_ continuation: CheckedContinuation<WKMediaPlaybackState, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ state: WKMediaPlaybackState) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: state)
+    }
 }
 
 // MARK: - Desktop viewport (ported from Z-Browser's DesktopViewportScript.swift)

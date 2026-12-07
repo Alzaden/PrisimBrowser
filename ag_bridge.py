@@ -2,7 +2,15 @@
 """
 Zero-dependency Mac bridge server for AGBrowser.
 Receives DOM snapshots from the iOS app on POST /step,
-queries the local `antigravity` / `agy` CLI, and returns a single-line JSON action.
+queries a local AI CLI, and returns a single-line JSON action.
+
+Backends (select with AG_BRIDGE_BACKEND=agy|claude|codex|opencode|commandcode|cmd|auto):
+  agy          Antigravity CLI (`antigravity` / `agy`)        -- default when installed
+  claude       Claude Code (`claude -p`)
+  codex        OpenAI Codex CLI (`codex exec`)
+  opencode     OpenCode (`opencode run`)
+  commandcode  Command Code CLI (`cmd -p`, alias: cmd)
+  auto         first installed of agy -> claude -> codex -> opencode -> cmd (the default)
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,12 +20,57 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 HOST = os.environ.get("AG_BRIDGE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", os.environ.get("AG_BRIDGE_PORT", "8765")))
 BRIDGE_TOKEN = os.environ.get("AG_BRIDGE_TOKEN", "").strip()
 CLI_TIMEOUT_SECONDS = 45
+
+# --- Backend selection -------------------------------------------------------
+
+BACKEND_ALIASES = {
+    "": "auto",
+    "auto": "auto",
+    "agy": "agy",
+    "antigravity": "agy",
+    "claude": "claude",
+    "claude-code": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "commandcode": "cmd",
+    "command-code": "cmd",
+    "cmd": "cmd",
+}
+AUTO_BACKEND_ORDER = ("agy", "claude", "codex", "opencode", "cmd")
+BACKEND_BINARIES: Dict[str, Tuple[str, ...]] = {
+    "agy": ("antigravity", "agy"),
+    "claude": ("claude",),
+    "codex": ("codex",),
+    "opencode": ("opencode",),
+    "cmd": ("cmd",),
+}
+BACKEND_LABELS = {
+    "agy": "Antigravity CLI",
+    "claude": "Claude Code CLI",
+    "codex": "Codex CLI",
+    "opencode": "OpenCode CLI",
+    "cmd": "Command Code CLI",
+}
+
+# Model used for /translate per backend (None = the CLI's own default).
+TRANSLATE_MODELS: Dict[str, Optional[str]] = {
+    "agy": "gemini-4-hydrogen-low",
+    "claude": "haiku",
+    "codex": None,
+    "opencode": None,
+    "cmd": None,
+}
+
+# Model IDs are passed to the CLI as a separate argv entry (never through a shell),
+# but must still not look like a flag. Allow only plain identifiers such as
+# "sonnet", "gpt-5.4", "claude-opus-5-5-medium" or "anthropic/claude-sonnet-5-5".
+MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
 
 DEFAULT_MODELS = [
     {"id": "auto", "name": "Auto (Default)"},
@@ -51,16 +104,147 @@ Rules:
 """
 
 
-def resolve_cli_bin() -> str:
-    return (
-        shutil.which("antigravity")
-        or shutil.which("agy")
-        or (shutil.which("agy") or "antigravity")
+CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
+    "claude": [
+        {"id": "auto", "name": "Auto (Claude Code Default)"},
+        {"id": "sonnet", "name": "Claude Sonnet (Latest)"},
+        {"id": "opus", "name": "Claude Opus (Latest)"},
+        {"id": "haiku", "name": "Claude Haiku (Latest)"},
+    ],
+    "codex": [
+        {"id": "auto", "name": "Auto (Codex Default)"},
+        {"id": "gpt-5.3-codex", "name": "GPT-5.3 Codex"},
+        {"id": "gpt-5.4", "name": "GPT-5.4"},
+        {"id": "o3", "name": "o3"},
+    ],
+    "opencode": [
+        {"id": "auto", "name": "Auto (OpenCode Default)"},
+    ],
+    "cmd": [
+        {"id": "auto", "name": "Auto (Command Code Default)"},
+    ],
+}
+
+
+def _find_backend_bin(backend: str) -> Optional[str]:
+    for name in BACKEND_BINARIES.get(backend, ()):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def resolve_backend() -> str:
+    """Return the active backend: agy, claude, codex, opencode or cmd."""
+    requested = os.environ.get("AG_BRIDGE_BACKEND", "auto").strip().lower()
+    backend = BACKEND_ALIASES.get(requested)
+    if backend is None:
+        sys.stderr.write(f"[ag_bridge] Unknown AG_BRIDGE_BACKEND={requested!r}; falling back to auto.\n")
+        backend = "auto"
+    if backend != "auto":
+        return backend
+    for candidate in AUTO_BACKEND_ORDER:
+        if _find_backend_bin(candidate):
+            return candidate
+    return "agy"
+
+
+def resolve_cli_bin(backend: Optional[str] = None) -> str:
+    backend = backend or resolve_backend()
+    found = _find_backend_bin(backend)
+    if found:
+        return found
+    # Not on PATH: return the canonical name so subprocess raises FileNotFoundError.
+    return BACKEND_BINARIES.get(backend, ("antigravity",))[0]
+
+
+def normalize_model(raw: Any) -> Tuple[Optional[str], bool]:
+    """Return (model_or_None, is_valid). Empty / "auto" means the CLI default."""
+    model = str(raw or "").strip()
+    if not model or model.lower() == "auto":
+        return None, True
+    if not MODEL_ID_PATTERN.match(model):
+        return None, False
+    return model, True
+
+
+def build_backend_command(
+    backend: str, cli_bin: str, prompt: str, model: Optional[str]
+) -> Tuple[List[str], Optional[str]]:
+    """Build argv (no shell) and optional stdin text for one prompt on the given backend."""
+    if backend == "claude":
+        # Prompt goes over stdin, so it is never parsed as arguments.
+        cmd = [cli_bin, "-p", "--output-format", "text"]
+        if model:
+            cmd.extend(["--model", model])
+        return cmd, prompt
+    if backend == "codex":
+        # "-" tells `codex exec` to read the prompt from stdin.
+        cmd = [cli_bin, "exec", "--skip-git-repo-check"]
+        if model:
+            cmd.extend(["-m", model])
+        cmd.append("-")
+        return cmd, prompt
+    if backend == "opencode":
+        cmd = [cli_bin, "run"]
+        if model:
+            cmd.extend(["-m", model])
+        cmd.append(prompt)
+        # Empty stdin so `opencode run` never blocks waiting for piped input.
+        return cmd, ""
+    if backend == "cmd":
+        # Command Code headless mode; the prompt goes over stdin, so it is never parsed as arguments.
+        cmd = [cli_bin, "-p"]
+        if model:
+            cmd.extend(["--model", model])
+        return cmd, prompt
+    # agy / antigravity: existing behavior.
+    cmd = [cli_bin]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.extend(["-p", prompt])
+    return cmd, None
+
+
+def run_backend(prompt: str, model: Optional[str], backend: Optional[str] = None) -> subprocess.CompletedProcess:
+    """Run a prompt through the active backend. Raises FileNotFoundError / TimeoutExpired."""
+    backend = backend or resolve_backend()
+    cmd, stdin_text = build_backend_command(backend, resolve_cli_bin(backend), prompt, model)
+    return subprocess.run(
+        cmd,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        timeout=CLI_TIMEOUT_SECONDS,
     )
 
 
+def _fetch_opencode_models(cli_bin: str) -> List[Dict[str, str]]:
+    models = list(CURATED_MODELS["opencode"])
+    try:
+        res = subprocess.run([cli_bin, "models"], capture_output=True, text=True, timeout=10, input="")
+        if res.returncode == 0:
+            seen = set()
+            for line in res.stdout.splitlines():
+                mid = line.strip()
+                if "/" in mid and MODEL_ID_PATTERN.match(mid) and mid not in seen:
+                    seen.add(mid)
+                    models.append({"id": mid, "name": mid})
+                if len(models) > 60:
+                    break
+    except Exception:
+        pass
+    return models
+
+
 def fetch_models() -> List[Dict[str, str]]:
-    cli_bin = resolve_cli_bin()
+    backend = resolve_backend()
+    if backend == "opencode":
+        return _fetch_opencode_models(resolve_cli_bin(backend))
+    if backend in CURATED_MODELS:
+        return list(CURATED_MODELS[backend])
+
+    cli_bin = resolve_cli_bin(backend)
     try:
         res = subprocess.run([cli_bin, "models"], capture_output=True, text=True, timeout=10)
         if res.returncode == 0:
@@ -78,7 +262,12 @@ def fetch_models() -> List[Dict[str, str]]:
 
 
 def fetch_usage() -> Dict[str, Any]:
-    cli_bin = resolve_cli_bin()
+    backend = resolve_backend()
+    if backend != "agy":
+        # Quota reporting is only available from the Antigravity CLI.
+        return {"backend": backend, "supported": False, "quotas": [], "ok": True}
+
+    cli_bin = resolve_cli_bin(backend)
     try:
         res = subprocess.run([cli_bin, "usage"], capture_output=True, text=True, timeout=15)
         raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", (res.stdout or "") + "\n" + (res.stderr or ""))
@@ -96,9 +285,9 @@ def fetch_usage() -> Dict[str, Any]:
                     "remaining": int(m.group(3)),
                     "resets_at": m.group(4).strip(),
                 })
-        return {"quotas": quotas, "ok": res.returncode == 0}
+        return {"backend": backend, "supported": True, "quotas": quotas, "ok": res.returncode == 0}
     except Exception as exc:
-        return {"quotas": [], "ok": False, "error": str(exc)}
+        return {"backend": backend, "supported": True, "quotas": [], "ok": False, "error": str(exc)}
 
 
 def build_prompt(payload: Dict[str, Any]) -> str:
@@ -217,7 +406,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.rstrip("/")
         if path in ("", "/health"):
-            self._send_json(200, {"status": "ok", "service": "ag_bridge", "auth_required": bool(BRIDGE_TOKEN)})
+            self._send_json(200, {"status": "ok", "service": "ag_bridge", "backend": resolve_backend(), "auth_required": bool(BRIDGE_TOKEN)})
             return
         if not self._is_authorized():
             self._send_json(401, {"error": "Unauthorized: invalid or missing bridge token"})
@@ -260,29 +449,24 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Missing 'goal' field"})
             return
 
+        model, model_ok = normalize_model(payload.get("model"))
+        if not model_ok:
+            self._send_json(400, {"error": "Invalid model name", "action": "done", "message": "Error: invalid model name."})
+            return
+
         prompt = build_prompt(payload)
-        cli_bin = resolve_cli_bin()
-        cmd = [cli_bin]
-
-        requested_model = str(payload.get("model", "")).strip()
-        if requested_model and requested_model.lower() != "auto":
-            cmd.extend(["--model", requested_model])
-
-        cmd.extend(["-p", prompt])
+        backend = resolve_backend()
+        label = BACKEND_LABELS.get(backend, "CLI")
 
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=CLI_TIMEOUT_SECONDS,
-            )
+            result = run_backend(prompt, model, backend)
         except FileNotFoundError:
+            bins = " / ".join(f"'{b}'" for b in BACKEND_BINARIES.get(backend, ()))
             self._send_json(
                 500,
                 {
                     "action": "done",
-                    "message": "Error: 'antigravity' / 'agy' CLI not found in PATH on Mac.",
+                    "message": f"Error: {label} ({bins}) not found in PATH on the bridge host.",
                 },
             )
             return
@@ -291,7 +475,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 504,
                 {
                     "action": "done",
-                    "message": f"Antigravity CLI timed out after {CLI_TIMEOUT_SECONDS}s.",
+                    "message": f"{label} timed out after {CLI_TIMEOUT_SECONDS}s.",
                 },
             )
             return
@@ -305,7 +489,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 502,
                 {
                     "action": "done",
-                    "message": f"Antigravity CLI error (exit {result.returncode}): {err_msg[:300]}",
+                    "message": f"{label} error (exit {result.returncode}): {err_msg[:300]}",
                 },
             )
             return
@@ -350,14 +534,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
             f"(no markdown, no code fences, no explanation):\n{texts_json}"
         )
 
-        cli_bin = resolve_cli_bin()
+        backend = resolve_backend()
         try:
-            result = subprocess.run(
-                [cli_bin, "--model", "gemini-4-hydrogen-low", "-p", prompt],
-                capture_output=True,
-                text=True,
-                timeout=CLI_TIMEOUT_SECONDS,
-            )
+            result = run_backend(prompt, TRANSLATE_MODELS.get(backend), backend)
+        except FileNotFoundError:
+            self._send_json(500, {"error": f"{BACKEND_LABELS.get(backend, 'CLI')} not found in PATH"})
+            return
+        except subprocess.TimeoutExpired:
+            self._send_json(504, {"error": f"Translation timed out after {CLI_TIMEOUT_SECONDS}s"})
+            return
         except Exception as exc:
             self._send_json(500, {"error": f"Translation CLI failed: {exc}"})
             return
@@ -380,7 +565,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
-    print(f"AGBridge listening on http://{HOST}:{PORT} (POST /step, GET /models, GET /health)")
+    backend = resolve_backend()
+    print(
+        f"AGBridge listening on http://{HOST}:{PORT} (POST /step, GET /models, GET /health) "
+        f"using backend '{backend}' ({resolve_cli_bin(backend)})"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

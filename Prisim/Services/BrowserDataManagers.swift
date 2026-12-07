@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import UIKit
 import WebKit
 
 // MARK: - Bookmarks
@@ -117,9 +118,16 @@ enum HistoryRetention: Int, CaseIterable, Identifiable {
 
 @MainActor
 final class HistoryManager: ObservableObject {
+    /// Every change is written to disk after a short quiet period (`saveDelay`), so a burst of visits / title
+    /// updates while browsing costs one JSON encode + write instead of one per change. User deletions and the app
+    /// going to the background (or terminating) write immediately.
     @Published var entries: [HistoryEntry] = [] {
-        didSet { save() }
+        didSet { scheduleSave() }
     }
+
+    private static let saveDelay: UInt64 = 2_000_000_000 // 2 s
+    private var pendingSave: Task<Void, Never>?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     /// Sites whose visits leave the history once no tab shows them (Z-Browser's `HistoryAutoDelete`): when their
     /// last tab closes, when the app goes to the background, and at launch. A site covers its subdomains.
@@ -137,6 +145,37 @@ final class HistoryManager: ObservableObject {
         // At launch no tab shows anything yet (an app ended from the app switcher is never told).
         cleanForgottenSites()
         pruneExpired()
+        // Never lose a pending (debounced) save when the app leaves the foreground or is terminated.
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushPendingSave() }
+            })
+        }
+    }
+
+    // MARK: Persistence (debounced)
+
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        pendingSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.saveDelay)
+            guard !Task.isCancelled else { return }
+            self?.saveNow()
+        }
+    }
+
+    /// Writes any change still waiting on the debounce right away.
+    func flushPendingSave() {
+        guard pendingSave != nil else { return }
+        saveNow()
+    }
+
+    private func saveNow() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        save()
     }
 
     // MARK: Auto-delete
@@ -179,6 +218,7 @@ final class HistoryManager: ObservableObject {
         }
         if entries.contains(where: matches) {
             entries.removeAll(where: matches)
+            flushPendingSave()
         }
     }
 
@@ -211,16 +251,22 @@ final class HistoryManager: ObservableObject {
         }
     }
 
+    // Deletions are privacy actions: they reach disk right away instead of waiting for the debounce.
+
     func delete(at offsets: IndexSet) {
         entries.remove(atOffsets: offsets)
+        flushPendingSave()
     }
 
     func delete(ids: Set<UUID>) {
         entries.removeAll { ids.contains($0.id) }
+        flushPendingSave()
     }
 
     func clearAll() {
         entries.removeAll()
+        pendingSave?.cancel()
+        pendingSave = nil
         UserDefaults.standard.removeObject(forKey: Self.storageKey)
     }
 
@@ -228,6 +274,7 @@ final class HistoryManager: ObservableObject {
     func removeEntries(since cutoff: Date) {
         if entries.contains(where: { $0.visitedAt >= cutoff }) {
             entries.removeAll { $0.visitedAt >= cutoff }
+            flushPendingSave()
         }
     }
 
@@ -240,6 +287,7 @@ final class HistoryManager: ObservableObject {
         }
         if entries.contains(where: matches) {
             entries.removeAll(where: matches)
+            flushPendingSave()
         }
     }
 
@@ -386,6 +434,14 @@ final class BiometricAuthManager: ObservableObject {
     /// The user just turned "Lock Prisim" on from inside the unlocked app: don't lock them out mid-session.
     func markAppUnlocked() {
         isAppUnlocked = true
+    }
+
+    /// Both lock settings were turned off: drop any stale locked state and error so no lock screen can linger.
+    /// Re-arming happens through `lock()` / `lockApp()` once a setting is back on.
+    func clearLockState() {
+        isAppUnlocked = true
+        isPrivateUnlocked = true
+        lastError = nil
     }
 }
 

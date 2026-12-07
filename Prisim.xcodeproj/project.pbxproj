@@ -22,6 +22,7 @@
 		AA10000D2C00000100000001 /* ContentBlockerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000E2C00000100000001 /* ContentBlockerManager.swift */; };
 		AA10000E2C00000100000001 /* BrowserSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000F2C00000100000001 /* BrowserSettingsView.swift */; };
 		AA10000F2C00000100000001 /* ubol_rules.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1000102C00000100000001 /* ubol_rules.json */; };
+		AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */ = {isa = PBXBuildFile; fileRef = BB1000F12C00000100000001 /* tracker_hosts.txt */; };
 		AA1000112C00000100000001 /* CookieManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000122C00000100000001 /* CookieManagerView.swift */; };
 		AA1000122C00000100000001 /* UserscriptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000132C00000100000001 /* UserscriptManager.swift */; };
 		AA1000132C00000100000001 /* UserscriptsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000142C00000100000001 /* UserscriptsView.swift */; };
@@ -44,6 +45,10 @@
 		AA1000272C00000100000001 /* BrowserErrorPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000272C00000100000001 /* BrowserErrorPanelView.swift */; };
 		AA1000282C00000100000001 /* BrowserFeatureHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000282C00000100000001 /* BrowserFeatureHost.swift */; };
 		AA1000292C00000100000001 /* SparkleAIGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000292C00000100000001 /* SparkleAIGuideView.swift */; };
+		AA10002A2C00000100000001 /* WebExtensionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002A2C00000100000001 /* WebExtensionManager.swift */; };
+		AA10002B2C00000100000001 /* ExtensionsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */; };
+		AA10002C2C00000100000001 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BB10002C2C00000100000001 /* Localizable.xcstrings */; };
+		AA10002D2C00000100000001 /* TaskManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002D2C00000100000001 /* TaskManagerView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -64,6 +69,7 @@
 		BB10000E2C00000100000001 /* ContentBlockerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentBlockerManager.swift; sourceTree = "<group>"; };
 		BB10000F2C00000100000001 /* BrowserSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSettingsView.swift; sourceTree = "<group>"; };
 		BB1000102C00000100000001 /* ubol_rules.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ubol_rules.json; sourceTree = "<group>"; };
+		BB1000F12C00000100000001 /* tracker_hosts.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = tracker_hosts.txt; sourceTree = "<group>"; };
 		BB1000122C00000100000001 /* CookieManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieManagerView.swift; sourceTree = "<group>"; };
 		BB1000132C00000100000001 /* UserscriptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptManager.swift; sourceTree = "<group>"; };
 		BB1000142C00000100000001 /* UserscriptsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptsView.swift; sourceTree = "<group>"; };
@@ -86,6 +92,10 @@
 		BB1000272C00000100000001 /* BrowserErrorPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserErrorPanelView.swift; sourceTree = "<group>"; };
 		BB1000282C00000100000001 /* BrowserFeatureHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserFeatureHost.swift; sourceTree = "<group>"; };
 		BB1000292C00000100000001 /* SparkleAIGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparkleAIGuideView.swift; sourceTree = "<group>"; };
+		BB10002A2C00000100000001 /* WebExtensionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebExtensionManager.swift; sourceTree = "<group>"; };
+		BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionsSettingsView.swift; sourceTree = "<group>"; };
+		BB10002C2C00000100000001 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		BB10002D2C00000100000001 /* TaskManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskManagerView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,6 +123,7 @@
 				BB1000012C00000100000001 /* PrisimApp.swift */,
 				BB10000C2C00000100000001 /* Assets.xcassets */,
 				BB10000D2C00000100000001 /* Info.plist */,
+				BB10002C2C00000100000001 /* Localizable.xcstrings */,
 				DD1000042C00000100000001 /* Models */,
 				DD1000052C00000100000001 /* Services */,
 				DD1000062C00000100000001 /* Views */,
@@ -155,6 +166,7 @@
 				BB1000232C00000100000001 /* WebsiteDarkMode.swift */,
 				BB1000242C00000100000001 /* GeolocationPrePrompt.swift */,
 				BB1000252C00000100000001 /* BrowserConnectivity.swift */,
+				BB10002A2C00000100000001 /* WebExtensionManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -178,6 +190,8 @@
 				BB1000272C00000100000001 /* BrowserErrorPanelView.swift */,
 				BB1000282C00000100000001 /* BrowserFeatureHost.swift */,
 				BB1000292C00000100000001 /* SparkleAIGuideView.swift */,
+				BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */,
+				BB10002D2C00000100000001 /* TaskManagerView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -186,6 +200,7 @@
 			isa = PBXGroup;
 			children = (
 				BB1000102C00000100000001 /* ubol_rules.json */,
+				BB1000F12C00000100000001 /* tracker_hosts.txt */,
 				BB10001D2C00000100000001 /* autoconsent.js */,
 				BB10001E2C00000100000001 /* darkreader.js */,
 			);
@@ -234,6 +249,15 @@
 			knownRegions = (
 				en,
 				Base,
+				ar,
+				es,
+				"zh-Hans",
+				hi,
+				fr,
+				"pt-BR",
+				ru,
+				ja,
+				de,
 			);
 			mainGroup = DD1000012C00000100000001;
 			productRefGroup = DD1000032C00000100000001 /* Products */;
@@ -252,8 +276,10 @@
 			files = (
 				AA10000C2C00000100000001 /* Assets.xcassets in Resources */,
 				AA10000F2C00000100000001 /* ubol_rules.json in Resources */,
+				AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */,
 				AA10001D2C00000100000001 /* autoconsent.js in Resources */,
 				AA10001E2C00000100000001 /* darkreader.js in Resources */,
+				AA10002C2C00000100000001 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -297,6 +323,9 @@
 				AA1000272C00000100000001 /* BrowserErrorPanelView.swift in Sources */,
 				AA1000282C00000100000001 /* BrowserFeatureHost.swift in Sources */,
 				AA1000292C00000100000001 /* SparkleAIGuideView.swift in Sources */,
+				AA10002A2C00000100000001 /* WebExtensionManager.swift in Sources */,
+				AA10002B2C00000100000001 /* ExtensionsSettingsView.swift in Sources */,
+				AA10002D2C00000100000001 /* TaskManagerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -350,14 +379,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",
@@ -380,14 +409,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",

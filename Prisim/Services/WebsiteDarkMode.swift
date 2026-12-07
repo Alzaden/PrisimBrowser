@@ -158,6 +158,22 @@ final class WebsiteDarkMode: ObservableObject {
     private var cachedScript: WKUserScript?
     private var cachedScriptKey: String?
 
+    /// Open background tabs whose loaded page still shows the previous choice. A live change runs Dark Reader only in
+    /// the visible tab; these catch up when they're shown (`applyPendingLiveUpdate`).
+    private var tabsNeedingLiveUpdate = Set<UUID>()
+
+    /// Marks every tab in `ids` as needing the current choice applied once shown (replaces the previous set: every
+    /// background tab is passed on each change).
+    func markNeedsLiveUpdate(_ ids: [UUID]) {
+        tabsNeedingLiveUpdate = Set(ids)
+    }
+
+    /// Applies the current choice to `tab` if a live change happened while it was in the background.
+    func applyPendingLiveUpdate(to tab: BrowserTab) {
+        guard tabsNeedingLiveUpdate.remove(tab.id) != nil else { return }
+        applyLive(to: tab.webView)
+    }
+
     /// Applies the current choice to a loaded page without reloading it.
     func applyLive(to webView: WKWebView) {
         guard Self.isAvailable,

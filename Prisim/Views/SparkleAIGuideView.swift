@@ -52,7 +52,7 @@ struct SparkleAIGuideView: View {
             )
 
             GuideItem(
-                title: "Ollama / Local",
+                title: "Local / Custom OpenAI",
                 icon: "server.rack",
                 tint: .teal,
                 badge: "Free",
@@ -60,8 +60,22 @@ struct SparkleAIGuideView: View {
                     "Install Ollama on your Mac or PC (ollama.com) and download a model, e.g. ollama pull llama3.2.",
                     "Let it accept connections from your network: start it with OLLAMA_HOST=0.0.0.0 ollama serve.",
                     "Find your computer's IP address (e.g. System Settings → Wi-Fi → Details on a Mac).",
-                    "In Prisim, choose Provider → Ollama / Local and set Server Base URL to http://<your-mac-ip>:11434/v1, then type the model name.",
-                    "Your iPhone and computer must be on the same Wi-Fi. LM Studio and llama.cpp work too (any OpenAI-compatible server)."
+                    "In Prisim, choose Provider → Local / Custom OpenAI and set Server Base URL to http://<your-mac-ip>:11434/v1, then type the model name.",
+                    "Your iPhone and computer must be on the same Wi-Fi. LM Studio and llama.cpp work too (any OpenAI-compatible server).",
+                    "You can also run opencode serve (or any other OpenAI-compatible local server) and point Server Base URL to it."
+                ]
+            )
+
+            GuideItem(
+                title: "OpenCode or Command Code (No Computer)",
+                icon: "key.horizontal",
+                tint: .mint,
+                badge: nil,
+                steps: [
+                    "Use them right on your phone: choose Provider → Local / Custom OpenAI.",
+                    "For OpenCode Zen, set Server Base URL to https://opencode.ai/zen/v1. For Command Code, use its OpenAI-compatible base URL.",
+                    "Paste your OpenCode or Command Code key into API Key (Optional) and type a model ID they offer.",
+                    "Prefer your computer's CLI? Start the Local / Cloud Bridge with AG_BRIDGE_BACKEND=opencode or AG_BRIDGE_BACKEND=cmd (see below)."
                 ]
             )
         } header: {
@@ -134,6 +148,18 @@ struct SparkleAIGuideView: View {
                     "ag_bridge.py is a small, zero-dependency Python server that comes with Prisim.",
                     "Prisim sends it the current page; the bridge asks the Antigravity CLI (antigravity or agy) on that computer and returns Sparkle's next step.",
                     "It uses your Antigravity models and quota, so there's no API key to add in Prisim. Your quota shows in Settings → AI."
+                ]
+            )
+
+            GuideItem(
+                title: "Use Claude Code, Codex, OpenCode, or Command Code",
+                icon: "terminal",
+                tint: .purple,
+                badge: nil,
+                steps: [
+                    "The bridge can also run Claude Code, Codex, OpenCode, or Command Code instead of Antigravity. Install and sign in to that CLI on the same computer.",
+                    "Pick it when you start the bridge: AG_BRIDGE_BACKEND=claude python3 ag_bridge.py (or codex, opencode, cmd, agy).",
+                    "Without AG_BRIDGE_BACKEND, the bridge uses Antigravity if it's installed, otherwise the first CLI it finds: Claude Code, then Codex, then OpenCode, then Command Code. Quota display works only with Antigravity."
                 ]
             )
 

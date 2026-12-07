@@ -12,7 +12,8 @@ struct BrowserView: View {
     @StateObject private var bookmarksManager = BookmarksManager()
     @StateObject private var historyManager = HistoryManager()
     @StateObject private var macroManager = PromptMacroManager()
-    @StateObject private var downloadManager = DownloadManager()
+    /// Shared with the app delegate, which hands it background-download events from iOS.
+    @ObservedObject private var downloadManager = DownloadManager.shared
     @StateObject private var biometricAuth = BiometricAuthManager()
     @StateObject private var siteSettingsManager = SiteSettingsManager()
     @Environment(\.scenePhase) private var scenePhase
@@ -56,6 +57,7 @@ struct BrowserView: View {
         AgentRunConfig(
             provider: aiProvider,
             model: selectedAgentModel,
+            // Includes the optional `ollamaAPIKey` for Local / Custom OpenAI (empty for keyless local servers).
             apiKey: secrets.apiKey(for: aiProvider),
             bridgeBaseURL: activeBridgeURL,
             bridgeToken: activeBridgeToken,
@@ -70,6 +72,8 @@ struct BrowserView: View {
     @State private var showBrowserSettings: Bool = false
     @State private var settingsInitialTab: BrowserSettingsView.SettingsTab = .customization
     @State private var showUserscripts: Bool = false
+    @State private var showExtensions: Bool = false
+    @State private var showTaskManager: Bool = false
     @State private var showBookmarks: Bool = false
     @State private var showHistory: Bool = false
     @State private var showDownloads: Bool = false
@@ -91,8 +95,11 @@ struct BrowserView: View {
     /// External-app URL (tel:, mailto:, app links) awaiting the user's confirmation.
     @State private var externalAppURL: URL?
 
+    /// "Private Browsing Locked" screen: only with "Lock Private Tabs" on, a Private tab showing and no unlock yet.
+    /// (With "Lock Prisim" on, the app lock screen covers everything instead.) Never shown with both settings off.
     private var isPrivateLocked: Bool {
-        lockPrivateTabs && tabManager.activeTab.isPrivate && !biometricAuth.isPrivateUnlocked
+        guard lockPrivateTabs, tabManager.activeTab.isPrivate else { return false }
+        return !biometricAuth.isPrivateUnlocked
     }
 
     /// "Lock Prisim": every tab, the tab overview and the chrome stay hidden until Face ID / passcode succeeds.
@@ -106,9 +113,9 @@ struct BrowserView: View {
     @State private var appLockPromptPending: Bool = true
 
     /// Hide page content from the app switcher snapshot / screen while the app isn't active and the app lock is on,
-    /// a Private tab is showing, or Private Browsing is locked.
+    /// or "Lock Private Tabs" is on and a Private tab is showing. With both lock settings off it never appears.
     private var showsPrivacyCover: Bool {
-        scenePhase != .active && (lockApp || tabManager.activeTab.isPrivate || isPrivateLocked)
+        scenePhase != .active && (lockApp || (lockPrivateTabs && tabManager.activeTab.isPrivate))
     }
 
     private func promptAppUnlockIfNeeded() {
@@ -205,6 +212,8 @@ struct BrowserView: View {
                 }
             },
             onOpenTabSwitcher: {
+                // Previews dropped on a memory warning come back from disk for the overview.
+                tabManager.reloadMissingSnapshots()
                 // Grab a fresh preview of the current page before the overview covers it.
                 tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
             },
@@ -244,6 +253,8 @@ struct BrowserView: View {
             onTranslateOnDevice: { code, name in
                 tabManager.activeTab.startOnDeviceTranslation(targetCode: code, targetName: name)
             },
+            onOpenExtensions: { showExtensions = true },
+            onOpenTaskManager: { showTaskManager = true },
             // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
             isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
         )
@@ -260,9 +271,24 @@ struct BrowserView: View {
         )
     }
 
+    /// Tabs whose web view is in the window: only the visible one, so WebKit throttles every background page
+    /// (timers, animation frames, rendering). The web views themselves live on in their tabs, so switching back keeps
+    /// the page and its scroll position. A tab Sparkle's Browser Use is driving stays mounted (hidden) until the
+    /// run ends, so the run isn't throttled when the user switches away.
+    private var mountedTabs: [BrowserTab] {
+        let activeID = tabManager.activeTab.id
+        let driven = agentController.isRunning ? agentController.drivenWebView : nil
+        return tabManager.tabs.filter { tab in
+            if tab.id == activeID { return true }
+            guard let driven, let live = tab.liveWebView else { return false }
+            return live === driven
+        }
+    }
+
     private func webViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
-        ZStack {
-            ForEach(tabManager.tabs) { tab in
+        let activeID = tabManager.activeTab.id
+        return ZStack {
+            ForEach(mountedTabs) { tab in
                 WebViewContainer(
                     webView: tab.webView,
                     topInset: topInset,
@@ -271,13 +297,13 @@ struct BrowserView: View {
                         guard let tab else { return }
                         if tab.pageError != nil {
                             tab.retryFailedLoad()
-                        } else if tab.webView.url != nil {
-                            tab.webView.reload()
+                        } else if let webView = tab.liveWebView, webView.url != nil {
+                            webView.reload()
                         }
                     }
                 )
-                    .opacity(tab.id == tabManager.activeTabID ? 1 : 0)
-                    .allowsHitTesting(tab.id == tabManager.activeTabID)
+                    .opacity(tab.id == activeID ? 1 : 0)
+                    .allowsHitTesting(tab.id == activeID)
             }
             // Offline / failed-load panel for the visible tab, inside the area the chrome doesn't cover.
             BrowserErrorPanelView(tab: tabManager.activeTab)
@@ -563,7 +589,7 @@ struct BrowserView: View {
             )
             // The overview is a separate presentation, so it needs its own app lock and cover for private previews.
             .overlay { appLockOverlay }
-            .overlay { privacyCover(scenePhase != .active && (lockApp || tabManager.tabs.contains(where: \.isPrivate))) }
+            .overlay { privacyCover(scenePhase != .active && (lockApp || (lockPrivateTabs && tabManager.tabs.contains(where: \.isPrivate)))) }
         }
         // Sheets are separate presentations too: each gets the app lock so returning to Prisim never shows them unlocked.
         .sheet(isPresented: $showBookmarks) {
@@ -595,6 +621,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showBrowserSettings) {
             BrowserSettingsView(
+                tabManager: tabManager,
                 contentBlocker: contentBlocker,
                 agentController: agentController,
                 userscriptManager: userscriptManager,
@@ -602,7 +629,8 @@ struct BrowserView: View {
                 historyManager: historyManager,
                 downloadManager: downloadManager,
                 initialTab: settingsInitialTab,
-                agentConfig: agentConfig
+                agentConfig: agentConfig,
+                hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked
             )
             .overlay { appLockOverlay }
         }
@@ -620,6 +648,18 @@ struct BrowserView: View {
             UserscriptsView(userscriptManager: userscriptManager)
                 .overlay { appLockOverlay }
         }
+        .sheet(isPresented: $showExtensions) {
+            NavigationStack {
+                ExtensionsSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showExtensions = false }
+                        }
+                    }
+            }
+            .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showTaskManager) { taskManagerSheet }
         .onChange(of: aiEnabled) { enabled in
             // Turning Sparkle off closes the drawer and halts any in-flight run (its status pill is hidden too).
             guard !enabled else { return }
@@ -631,7 +671,13 @@ struct BrowserView: View {
         }
         .onChange(of: lockApp) { enabled in
             // Turning the lock on from Settings keeps this session open; it takes effect on the next return.
-            if enabled { biometricAuth.markAppUnlocked() }
+            // Turning it off clears any stale locked state so no lock screen lingers.
+            biometricAuth.markAppUnlocked()
+            if !enabled && !lockPrivateTabs { biometricAuth.clearLockState() }
+        }
+        .onChange(of: lockPrivateTabs) { enabled in
+            // "Lock Private Tabs" turned off: drop the stale lock (and its error) so Private tabs show right away.
+            if !enabled && !lockApp { biometricAuth.clearLockState() }
         }
         .onChange(of: disableAIInPrivateTabs) { disabled in
             // Turning the switch on while a Private tab is showing halts Sparkle right away.
@@ -656,8 +702,11 @@ struct BrowserView: View {
             }
             switch phase {
             case .background:
-                // Keep media (and the open page) alive for a while under the audio background mode.
-                if contentBlocker.backgroundPlayback { BackgroundKeepAlive.shared.start() }
+                // Keep the app alive under the audio background mode, but only while a page is actually playing
+                // media (never in Low Power Mode); it stops once the media pauses or ends (20-minute cap as a backstop).
+                if contentBlocker.backgroundPlayback {
+                    BackgroundKeepAlive.shared.startIfMediaPlaying(in: tabManager.tabs.compactMap(\.liveWebView))
+                }
                 // "Forget in History" sites that no tab shows any more leave the history now.
                 historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
             case .active:
@@ -695,6 +744,12 @@ struct BrowserView: View {
             promptAppUnlockIfNeeded()
             if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudBridgeURL = AgentDefaults.cloudBridgeURL
+            }
+            // The tab Sparkle's Browser Use is driving is never put to sleep mid-run.
+            tabManager.keepsTabAwake = { [weak agentController] tab in
+                guard let agentController, agentController.isRunning,
+                      let driven = agentController.drivenWebView, let live = tab.liveWebView else { return false }
+                return live === driven
             }
             // Wipe everything tied to Private Browsing once its last tab is gone.
             tabManager.onPrivateBrowsingEnded = {
@@ -743,7 +798,7 @@ struct BrowserView: View {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
             }
-            // Launch arguments `-AGOpenAgentDrawer YES` / `-AGOpenSettingsTab <customization|ai|privacy>`
+            // Launch arguments `-AGOpenAgentDrawer YES` / `-AGOpenSettingsTab <customization|ai|privacy|extensions>`
             // (used by scripts/build_and_verify.sh for screenshots).
             if aiEnabled, UserDefaults.standard.bool(forKey: "AGOpenAgentDrawer") {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -861,6 +916,17 @@ struct BrowserView: View {
         guard externalAppURL != nil else { return }
         externalAppURL = nil
         tabManager.activeTab.pendingExternalURL = nil
+    }
+
+    private var taskManagerSheet: some View {
+        TaskManagerView(
+            tabManager: tabManager,
+            downloadManager: downloadManager,
+            contentBlocker: contentBlocker,
+            agentController: agentController,
+            hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked
+        )
+        .overlay { appLockOverlay }
     }
 
     private func openSettings(_ tab: BrowserSettingsView.SettingsTab) {

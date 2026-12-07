@@ -46,8 +46,8 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 - **OpenRouter `:free`** — Curated free cloud models built right into the model picker.
 
 ### Everything Else in Sparkle AI
-- **Cloud Providers (keys stored in iOS Keychain):** DeepSeek, OpenAI (GPT), Anthropic (Claude), Google (Gemini), and OpenRouter.
-- **Local & Cloud Bridge (`ag_bridge.py`):** Connect Sparkle to your Mac's `antigravity` CLI over HTTPS with Tailscale.
+- **Cloud Providers (keys stored in iOS Keychain):** DeepSeek, OpenAI (GPT), Anthropic (Claude), Google (Gemini), OpenRouter, plus **Local / Custom OpenAI** (with optional Keychain API key for OpenCode Zen, Command Code, or any OpenAI-compatible endpoint).
+- **Multi-CLI Local & Cloud Bridge (`ag_bridge.py`):** Connect Sparkle to `agy`, `claude`, `codex`, `opencode`, or `commandcode` (`AG_BRIDGE_BACKEND` / `auto`) over HTTPS with Tailscale.
 - **Customizable Sparkle AI Drawer:** **Midnight** (default), **Iridescent**, **Winter Snowflakes**, **Forest**, **Sunset**, and **Advanced** (custom colors, opacity, and background image).
 - **Prompt Macros, Voice Input & Chat History:** Save reusable prompts, dictate with the mic, search/pin past chats (Private tabs are never saved), and run all AI requests over an ephemeral `URLSession` (no cache, cookies, or credentials).
 
@@ -63,15 +63,20 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 - **Hide Toolbar on Scroll** — Bars shrink while you scroll down and come back when you scroll up or tap the address.
 - **Pull to Refresh** — Optional pull-down-to-reload toggle.
 - **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, and **Request Desktop Website**.
+- **WebExtensions (iOS 18.4+)** — `WKWebExtensionController` support for regular tabs (Private tabs stay isolated) with `.zip`/`.xpi`/`.crx`/folder import, **Install from Link** (Chrome Web Store, Firefox Add-ons, or direct URL), permission prompts, and **Site & Privacy → Extensions**.
+- **Browser Task Manager** — Live app memory (`phys_footprint`), open/sleeping tabs (Sleep, Wake, Switch, Reload, Close, Sleep All Inactive), loaded WebExtensions, active downloads, and background services.
+- **Tab Switcher & Launch Options** — Choose **Tab Layout** (`Stacked`, `2-Column Grid`, `4-Column Grid`), horizontal swipe-to-close, and **On App Launch** (`Last Page`, `Last Tab`, or `New Tab`).
 - **Userscripts (Mods)** — Full `@match`, `@include`, and `@exclude` userscript support per site.
 - **Essentials & Sleeping Tabs** — Pin favorite tabs to the top of the tab switcher, drag to reorder, and automatically sleep inactive tabs to save memory.
-- **On-Device Translation (iOS 18+)**, **Reader Mode**, **Find on Page**, **Bookmarks**, **History**, and **Downloads Manager**.
+- **10-Language Localization** — English, Arabic (RTL), Spanish, Simplified Chinese, Hindi, French, Portuguese (BR), Russian, Japanese, and German.
+- **On-Device Translation (iOS 18+)**, **Reader Mode**, **Find on Page**, **Bookmarks**, **History**, and **Background Downloads Manager**.
 
 ---
 
-## 🗺️ Roadmap / In Progress
+## 🗺️ Roadmap & Releases
 
-- **🧩 Browser Extension Support** — Actively working on bringing extension support to Prisim (on top of the existing Userscripts/Mods engine). Have an extension or feature you want prioritized? Drop it in [Discord](https://discord.gg/8jyZ5fVtjF).
+- ✅ **Browser Extension Support (`v1.0.1`)** — Shipped! `WKWebExtensionController` (iOS 18.4+), link & file installer, Task Manager, Multi-CLI AI backends, Tab Switcher layouts + swipe-to-close, and 10-language localization.
+- 💡 **Have a feature or extension request?** Open an issue on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** or drop it in [Discord](https://discord.gg/8jyZ5fVtjF).
 
 ---
 
@@ -93,7 +98,7 @@ Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://githu
 
 ### Option 2: Build from Source
 1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.
-2. Select the `Prisim` / `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
+2. Select the `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
 
 ---
 

@@ -3,7 +3,7 @@ import UIKit
 import WebKit
 
 struct DownloadItem: Identifiable {
-    let id = UUID()
+    var id = UUID()
     var filename: String
     let sourceURL: URL?
     var destinationURL: URL?
@@ -14,10 +14,171 @@ struct DownloadItem: Identifiable {
     var isPrivate: Bool = false
 }
 
-/// Handles WKDownloadDelegate callbacks. Regular downloads go to Documents/Downloads (visible in the Files app);
-/// Private-tab downloads go to a temporary folder that's deleted when the last Private tab closes or the app exits.
+// MARK: - Collision-safe naming
+
+/// Picks free file names in a downloads folder. Shared by WebKit downloads (main actor) and URLSession delegate
+/// callbacks (session delegate queue), so two downloads finishing together never claim the same name.
+final class DownloadFileNamer: @unchecked Sendable {
+    static let shared = DownloadFileNamer()
+
+    private let lock = NSLock()
+    /// Destinations promised to in-flight WebKit downloads (their files don't exist yet).
+    private var reserved = Set<String>()
+
+    /// Reserves a free destination that WebKit will write to later.
+    func reserve(_ filename: String, in dir: URL) -> URL {
+        lock.lock(); defer { lock.unlock() }
+        let url = uniqueURL(for: filename, in: dir)
+        reserved.insert(url.path)
+        return url
+    }
+
+    /// Moves a finished file into `dir` under a free name and returns where it landed.
+    func move(_ source: URL, named filename: String, into dir: URL) throws -> URL {
+        lock.lock(); defer { lock.unlock() }
+        let url = uniqueURL(for: filename, in: dir)
+        try FileManager.default.moveItem(at: source, to: url)
+        return url
+    }
+
+    func release(_ path: String) {
+        lock.lock(); defer { lock.unlock() }
+        reserved.remove(path)
+    }
+
+    func release<S: Sequence>(_ paths: S) where S.Element == String {
+        lock.lock(); defer { lock.unlock() }
+        reserved.subtract(paths)
+    }
+
+    func releaseAll() {
+        lock.lock(); defer { lock.unlock() }
+        reserved.removeAll()
+    }
+
+    /// `name.ext`, then `name (2).ext`, `name (3).ext`, ... skipping existing files and reserved destinations.
+    private func uniqueURL(for filename: String, in dir: URL) -> URL {
+        let base = (filename as NSString).deletingPathExtension
+        let ext = (filename as NSString).pathExtension
+        var candidate = dir.appendingPathComponent(filename)
+        var n = 1
+        while FileManager.default.fileExists(atPath: candidate.path) || reserved.contains(candidate.path) {
+            n += 1
+            let name = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+            candidate = dir.appendingPathComponent(name)
+        }
+        return candidate
+    }
+}
+
+// MARK: - URLSession task metadata
+
+/// What a URLSession download needs to land in the right place once its file arrives.
+struct SessionDownloadRecord: Codable {
+    let itemID: UUID
+    /// Name WebKit suggested (Content-Disposition), or nil to use the server's name when the file arrives.
+    let suggestedFilename: String?
+    let sourceURL: URL?
+    let isPrivate: Bool
+    /// Destination folder relative to Documents (regular downloads; Private ones always use the temporary folder).
+    let directory: String
+    let createdAt: Date
+}
+
+/// URLSession download metadata by task identifier. Background-session entries are persisted, so a transfer that
+/// finishes after iOS suspended or relaunched Prisim still lands in Documents/Downloads. Private (ephemeral)
+/// entries only ever live in memory.
+final class SessionDownloadRegistry: @unchecked Sendable {
+    enum Kind { case background, ephemeral }
+
+    private static let defaultsKey = "prisim.backgroundDownloadTasks"
+    /// Entries this old belong to transfers iOS gave up on without telling us; dropped at launch.
+    private static let maxAge: TimeInterval = 7 * 24 * 60 * 60
+
+    private let lock = NSLock()
+    private var background: [Int: SessionDownloadRecord]
+    private var ephemeral: [Int: SessionDownloadRecord] = [:]
+
+    init() {
+        var stored: [Int: SessionDownloadRecord] = [:]
+        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder().decode([Int: SessionDownloadRecord].self, from: data) {
+            let cutoff = Date().addingTimeInterval(-Self.maxAge)
+            stored = decoded.filter { $0.value.createdAt > cutoff }
+        }
+        background = stored
+    }
+
+    func insert(_ record: SessionDownloadRecord, taskID: Int, kind: Kind) {
+        lock.lock(); defer { lock.unlock() }
+        switch kind {
+        case .background:
+            background[taskID] = record
+            persistLocked()
+        case .ephemeral:
+            ephemeral[taskID] = record
+        }
+    }
+
+    func record(taskID: Int, kind: Kind) -> SessionDownloadRecord? {
+        lock.lock(); defer { lock.unlock() }
+        return kind == .background ? background[taskID] : ephemeral[taskID]
+    }
+
+    @discardableResult
+    func remove(taskID: Int, kind: Kind) -> SessionDownloadRecord? {
+        lock.lock(); defer { lock.unlock() }
+        switch kind {
+        case .background:
+            let removed = background.removeValue(forKey: taskID)
+            if removed != nil { persistLocked() }
+            return removed
+        case .ephemeral:
+            return ephemeral.removeValue(forKey: taskID)
+        }
+    }
+
+    func removeAll(kind: Kind) -> [Int: SessionDownloadRecord] {
+        lock.lock(); defer { lock.unlock() }
+        switch kind {
+        case .background:
+            let removed = background
+            background.removeAll()
+            persistLocked()
+            return removed
+        case .ephemeral:
+            let removed = ephemeral
+            ephemeral.removeAll()
+            return removed
+        }
+    }
+
+    private func persistLocked() {
+        if background.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
+        } else if let data = try? JSONEncoder().encode(background) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+// MARK: - DownloadManager
+
+/// Regular downloads go to Documents/Downloads (visible in the Files app); Private-tab downloads go to a temporary
+/// folder that's deleted when the last Private tab closes or the app exits.
+///
+/// Transfers that can be replayed (http/https GET without a body) run on URLSession:
+/// - regular tabs use a background session, so they continue while Prisim is in the background, the screen is
+///   locked or the app is suspended (iOS relaunches Prisim to deliver the file);
+/// - Private tabs use an ephemeral session plus a short background-task grace window, so nothing about them is
+///   handed to `nsurlsessiond` or written to its on-disk state.
+/// Everything else (blob:, data:, POST results) is downloaded by WebKit through `WKDownloadDelegate`.
 @MainActor
 final class DownloadManager: NSObject, ObservableObject {
+    static let shared = DownloadManager()
+    nonisolated static let backgroundSessionIdentifier = "com.fares.prisim.downloads"
+    nonisolated private static let regularDownloadsFolderName = "Downloads"
+
     @Published var downloads: [DownloadItem] = []
 
     private struct ActiveDownload {
@@ -33,10 +194,54 @@ final class DownloadManager: NSObject, ObservableObject {
     private var cancelledDownloads: [WKDownload] = []
     private var terminationObserver: NSObjectProtocol?
 
+    // URLSession transfers
+    private let registry = SessionDownloadRegistry()
+    /// In-flight URLSession tasks by download item, so removing an item can cancel its transfer.
+    private var sessionTasks: [UUID: URLSessionDownloadTask] = [:]
+    /// Background-execution grants that keep Private (ephemeral) or WebKit transfers running briefly after leaving the app.
+    private var privateGraceTasks: [Int: UIBackgroundTaskIdentifier] = [:]
+    private var webKitGraceTasks: [ObjectIdentifier: UIBackgroundTaskIdentifier] = [:]
+    /// Completion handler from `application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
+    private var backgroundEventsCompletionHandler: (() -> Void)?
+    private var isBackgroundSessionCreated = false
+
+    /// Serial queue for both sessions' delegate callbacks.
+    private let sessionDelegateQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.fares.prisim.downloads.delegate"
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    /// Created once per launch; only the shared instance should touch it (one session per identifier).
+    private lazy var backgroundSession: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: Self.backgroundSessionIdentifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.allowsCellularAccess = true
+        config.waitsForConnectivity = true
+        // Cookies are copied from the tab's website data store per request; nothing goes into the app's jar.
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        isBackgroundSessionCreated = true
+        return URLSession(configuration: config, delegate: self, delegateQueue: sessionDelegateQueue)
+    }()
+
+    /// In-memory only: no cache, cookie or credential storage.
+    private lazy var privateSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config, delegate: self, delegateQueue: sessionDelegateQueue)
+    }()
+
     override init() {
         super.init()
         // Anything left over from a previous run (crash / force quit) is removed at launch.
         Self.removePrivateDownloadsDirectory()
+        loadExistingDownloads()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
@@ -44,9 +249,44 @@ final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
-    var downloadsDirectory: URL {
+    /// Populates `downloads` with files already saved in `Documents/Downloads` so transfers that completed
+    /// while Prisim was suspended or terminated remain visible in Downloads and Task Manager across launches.
+    private func loadExistingDownloads() {
+        let dir = downloadsDirectory
+        let keys: [URLResourceKey] = [.isRegularFileKey, .creationDateKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let dated: [(url: URL, date: Date)] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { return nil }
+            let date = values.contentModificationDate ?? values.creationDate ?? .distantPast
+            return (url, date)
+        }
+        .sorted { $0.date > $1.date }
+
+        let existingPaths = Set(downloads.compactMap { $0.destinationURL?.path })
+        for entry in dated where !existingPaths.contains(entry.url.path) {
+            downloads.append(DownloadItem(
+                filename: entry.url.lastPathComponent,
+                sourceURL: nil,
+                destinationURL: entry.url,
+                progress: 1.0,
+                isCompleted: true,
+                errorMessage: nil,
+                isPrivate: false
+            ))
+        }
+    }
+
+    var downloadsDirectory: URL { Self.regularDownloadsDirectory }
+
+    nonisolated static var regularDownloadsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        let dir = docs.appendingPathComponent(regularDownloadsFolderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -55,8 +295,9 @@ final class DownloadManager: NSObject, ObservableObject {
         FileManager.default.temporaryDirectory.appendingPathComponent("PrivateDownloads", isDirectory: true)
     }
 
-    private var privateDirectory: URL {
-        let dir = Self.privateDownloadsDirectory
+    /// The Private downloads folder, created (with complete file protection) if needed.
+    nonisolated private static var ensuredPrivateDirectory: URL {
+        let dir = privateDownloadsDirectory
         try? FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]
@@ -72,6 +313,238 @@ final class DownloadManager: NSObject, ObservableObject {
     private static func isFromPrivateTab(_ download: WKDownload) -> Bool {
         download.webView.map { !$0.configuration.websiteDataStore.isPersistent } ?? false
     }
+
+    // MARK: Background session lifecycle
+
+    /// Recreates the background session at launch so transfers that finished while Prisim was suspended or
+    /// terminated are delivered, and lists the ones still running.
+    func reconnectBackgroundSession() {
+        let session = backgroundSession
+        Task { @MainActor in
+            for case let task as URLSessionDownloadTask in await session.allTasks {
+                guard task.state == .running || task.state == .suspended,
+                      let record = registry.record(taskID: task.taskIdentifier, kind: .background),
+                      !downloads.contains(where: { $0.id == record.itemID }) else { continue }
+                let expected = task.countOfBytesExpectedToReceive
+                let progress = expected > 0 ? min(1, Double(task.countOfBytesReceived) / Double(expected)) : 0
+                let fallbackName = Self.sanitizedFilename(task.originalRequest?.url?.lastPathComponent ?? "download")
+                downloads.append(DownloadItem(
+                    id: record.itemID,
+                    filename: record.suggestedFilename ?? fallbackName,
+                    sourceURL: record.sourceURL,
+                    destinationURL: nil,
+                    progress: progress,
+                    isCompleted: false,
+                    errorMessage: nil,
+                    isPrivate: false
+                ))
+                sessionTasks[record.itemID] = task
+            }
+        }
+    }
+
+    /// Called from the app delegate when iOS relaunches / wakes Prisim for background download events. The handler
+    /// is invoked once the session has delivered them all (`urlSessionDidFinishEvents(forBackgroundURLSession:)`).
+    func handleEventsForBackgroundURLSession(identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == Self.backgroundSessionIdentifier else {
+            completionHandler()
+            return
+        }
+        backgroundEventsCompletionHandler = completionHandler
+        // Recreating the session reconnects it to nsurlsessiond, which then delivers the pending events.
+        _ = backgroundSession
+    }
+
+    // MARK: URLSession downloads
+
+    /// Downloads `request` through URLSession instead of WebKit: background session for regular tabs, ephemeral
+    /// session for Private tabs. The tab's cookies, user agent and referrer origin are copied onto the request.
+    /// Returns false (the caller should let WebKit download it) for anything that can't be replayed faithfully:
+    /// schemes other than http/https (blob:, data:), non-GET requests and requests with a body.
+    func startSessionDownload(
+        request original: URLRequest,
+        suggestedFilename: String?,
+        from webView: WKWebView,
+        isPrivate: Bool
+    ) -> Bool {
+        guard let url = original.url,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              (original.httpMethod ?? "GET").uppercased() == "GET",
+              original.httpBody == nil, original.httpBodyStream == nil else { return false }
+
+        let cleanName = suggestedFilename.map(Self.sanitizedFilename)
+        let item = DownloadItem(
+            filename: cleanName ?? Self.sanitizedFilename(url.lastPathComponent),
+            sourceURL: url,
+            destinationURL: nil,
+            progress: 0.0,
+            isCompleted: false,
+            errorMessage: nil,
+            isPrivate: isPrivate
+        )
+        downloads.insert(item, at: 0)
+
+        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+        let referrer = webView.url
+        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "Start download") {
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
+        Task { @MainActor [weak self, weak webView] in
+            defer {
+                if bgTaskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                    bgTaskID = .invalid
+                }
+            }
+            let cookies = await cookieStore.allCookies()
+            let userAgent = try? await webView?.evaluateJavaScript("navigator.userAgent") as? String
+            // Removed (or Private Browsing ended) while the cookies were being read.
+            guard let self, self.downloads.contains(where: { $0.id == item.id }) else { return }
+            let request = Self.replayRequest(for: url, cookies: cookies, userAgent: userAgent, referrer: referrer)
+            self.resumeSessionTask(request, for: item, suggestedFilename: cleanName)
+        }
+        return true
+    }
+
+    private func resumeSessionTask(_ request: URLRequest, for item: DownloadItem, suggestedFilename: String?) {
+        let record = SessionDownloadRecord(
+            itemID: item.id,
+            suggestedFilename: suggestedFilename,
+            sourceURL: item.sourceURL,
+            isPrivate: item.isPrivate,
+            directory: item.isPrivate ? "" : Self.regularDownloadsFolderName,
+            createdAt: Date()
+        )
+        let session = item.isPrivate ? privateSession : backgroundSession
+        let task = session.downloadTask(with: request)
+        // Recorded before `resume()`, so even an instant completion finds its destination.
+        registry.insert(record, taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
+        sessionTasks[item.id] = task
+        if item.isPrivate { beginPrivateGrace(for: task.taskIdentifier) }
+        task.resume()
+    }
+
+    /// GET request equivalent to the tab's own: its cookies for `url`, its user agent and (unless downgrading
+    /// from HTTPS to HTTP) the referring page's origin.
+    private static func replayRequest(for url: URL, cookies: [HTTPCookie], userAgent: String?, referrer: URL?) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        for (field, value) in HTTPCookie.requestHeaderFields(with: matchingCookies(for: url, in: cookies)) {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
+        if let userAgent, !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if let referrer, let refScheme = referrer.scheme?.lowercased(), let host = referrer.host,
+           !(refScheme == "https" && url.scheme?.lowercased() == "http") {
+            let port = referrer.port.map { ":\($0)" } ?? ""
+            request.setValue("\(refScheme)://\(host)\(port)/", forHTTPHeaderField: "Referer")
+        }
+        return request
+    }
+
+    /// Cookies a browser would send to `url` (domain, path, Secure and expiry rules).
+    private static func matchingCookies(for url: URL, in cookies: [HTTPCookie]) -> [HTTPCookie] {
+        guard let host = url.host?.lowercased() else { return [] }
+        let path = url.path.isEmpty ? "/" : url.path
+        let isSecure = url.scheme?.lowercased() == "https"
+        let now = Date()
+        return cookies.filter { cookie in
+            if let expires = cookie.expiresDate, expires < now { return false }
+            if cookie.isSecure && !isSecure { return false }
+            var domain = cookie.domain.lowercased()
+            let isHostOnly = !domain.hasPrefix(".")
+            if !isHostOnly { domain.removeFirst() }
+            let domainMatches = isHostOnly ? host == domain : (host == domain || host.hasSuffix("." + domain))
+            guard domainMatches else { return false }
+            let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
+            return path == cookiePath || path.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/")
+        }
+    }
+
+    /// When each in-flight download last published progress (`systemUptime`), for throttling.
+    private var lastProgressPublish: [UUID: TimeInterval] = [:]
+    private static let progressPublishInterval: TimeInterval = 0.25
+    private static let progressPublishStep: Double = 0.01
+
+    /// Publishes a progress tick only if >= 250 ms passed since the last one for this item or it moved by >= 1%,
+    /// so fast transfers don't re-render the downloads list on every chunk. Completion is published separately
+    /// (`finish` / `completeSessionDownload`) and is never throttled.
+    private func updateProgress(_ itemID: UUID, _ fraction: Double) {
+        guard let idx = downloads.firstIndex(where: { $0.id == itemID }), !downloads[idx].isCompleted else { return }
+        let current = downloads[idx].progress
+        guard fraction != current else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - (lastProgressPublish[itemID] ?? 0)
+        guard fraction >= 1
+                || abs(fraction - current) >= Self.progressPublishStep
+                || elapsed >= Self.progressPublishInterval else { return }
+        lastProgressPublish[itemID] = now
+        downloads[idx].progress = fraction
+    }
+
+    /// Records a URLSession download's result (the file is already in place when `destination` is set).
+    private func completeSessionDownload(_ record: SessionDownloadRecord, destination: URL?, errorMessage: String?) {
+        sessionTasks.removeValue(forKey: record.itemID)
+        lastProgressPublish.removeValue(forKey: record.itemID)
+        if let idx = downloads.firstIndex(where: { $0.id == record.itemID }) {
+            if let destination {
+                downloads[idx].destinationURL = destination
+                downloads[idx].filename = destination.lastPathComponent
+                downloads[idx].progress = 1.0
+                downloads[idx].isCompleted = true
+                downloads[idx].errorMessage = nil
+            } else {
+                downloads[idx].errorMessage = errorMessage
+            }
+        } else if let destination {
+            if record.isPrivate {
+                // Private Browsing ended while the file was arriving.
+                try? FileManager.default.removeItem(at: destination)
+            } else {
+                // Finished after iOS relaunched Prisim: list it.
+                downloads.insert(DownloadItem(
+                    id: record.itemID,
+                    filename: destination.lastPathComponent,
+                    sourceURL: record.sourceURL,
+                    destinationURL: destination,
+                    progress: 1.0,
+                    isCompleted: true,
+                    errorMessage: nil,
+                    isPrivate: false
+                ), at: 0)
+            }
+        }
+    }
+
+    private func beginPrivateGrace(for taskID: Int) {
+        let id = UIApplication.shared.beginBackgroundTask(withName: "Private download") { [weak self] in
+            MainActor.assumeIsolated { self?.endPrivateGrace(for: taskID) }
+        }
+        if id != .invalid { privateGraceTasks[taskID] = id }
+    }
+
+    private func endPrivateGrace(for taskID: Int) {
+        guard let id = privateGraceTasks.removeValue(forKey: taskID) else { return }
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    /// Cancels and forgets every URLSession transfer of one kind.
+    private func cancelSessionTasks(_ kind: SessionDownloadRegistry.Kind) {
+        for record in registry.removeAll(kind: kind).values {
+            sessionTasks.removeValue(forKey: record.itemID)?.cancel()
+        }
+        if kind == .ephemeral {
+            for taskID in Array(privateGraceTasks.keys) { endPrivateGrace(for: taskID) }
+        }
+    }
+
+    // MARK: WebKit downloads
 
     /// Starts tracking a WKDownload (called when a navigation becomes a download). The destination is chosen later,
     /// in `decideDestinationUsing`, so each download is registered exactly once.
@@ -95,11 +568,19 @@ final class DownloadManager: NSObject, ObservableObject {
         let obs = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
             let fraction = prog.fractionCompleted
             Task { @MainActor in
-                guard let self, let idx = self.downloads.firstIndex(where: { $0.id == itemID }) else { return }
-                self.downloads[idx].progress = fraction
+                // Throttled (see `updateProgress`); completion is published by `finish`.
+                self?.updateProgress(itemID, fraction)
             }
         }
         activeDownloads[key] = ActiveDownload(id: itemID, observation: obs, download: download, isPrivate: isPrivate)
+        let bgID = UIApplication.shared.beginBackgroundTask(withName: "WebKit download") { [weak self] in
+            MainActor.assumeIsolated {
+                if let id = self?.webKitGraceTasks.removeValue(forKey: key) {
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+            }
+        }
+        if bgID != .invalid { webKitGraceTasks[key] = bgID }
         download.delegate = self
     }
 
@@ -112,9 +593,10 @@ final class DownloadManager: NSObject, ObservableObject {
             track(download, suggestedFilename: suggestedFilename)
         }
         let isPrivate = activeDownloads[key]?.isPrivate ?? Self.isFromPrivateTab(download)
-        let dest = uniqueDestination(for: Self.sanitizedFilename(suggestedFilename),
-                                     in: isPrivate ? privateDirectory : downloadsDirectory)
-        reservedPaths.insert(dest.path)
+        let dest = DownloadFileNamer.shared.reserve(
+            Self.sanitizedFilename(suggestedFilename),
+            in: isPrivate ? Self.ensuredPrivateDirectory : downloadsDirectory
+        )
         if let entry = activeDownloads[key], let idx = downloads.firstIndex(where: { $0.id == entry.id }) {
             downloads[idx].destinationURL = dest
             downloads[idx].filename = dest.lastPathComponent
@@ -122,23 +604,8 @@ final class DownloadManager: NSObject, ObservableObject {
         return dest
     }
 
-    private var reservedPaths = Set<String>()
-
-    private func uniqueDestination(for filename: String, in dir: URL) -> URL {
-        let base = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
-        var candidate = dir.appendingPathComponent(filename)
-        var n = 1
-        while FileManager.default.fileExists(atPath: candidate.path) || reservedPaths.contains(candidate.path) {
-            n += 1
-            let name = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
-            candidate = dir.appendingPathComponent(name)
-        }
-        return candidate
-    }
-
     /// Strips path separators and control characters so a server-suggested name can't escape the Downloads folder.
-    static func sanitizedFilename(_ raw: String) -> String {
+    nonisolated static func sanitizedFilename(_ raw: String) -> String {
         let lastComponent = (raw as NSString).lastPathComponent
         let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.controlCharacters).union(.newlines)
         var cleaned = lastComponent.components(separatedBy: invalid).joined(separator: "_")
@@ -151,11 +618,15 @@ final class DownloadManager: NSObject, ObservableObject {
     private func finish(_ download: WKDownload, error: Error?) {
         cancelledDownloads.removeAll { $0 === download }
         let key = ObjectIdentifier(download)
+        if let bgID = webKitGraceTasks.removeValue(forKey: key) {
+            UIApplication.shared.endBackgroundTask(bgID)
+        }
         guard let entry = activeDownloads.removeValue(forKey: key),
               let idx = downloads.firstIndex(where: { $0.id == entry.id }) else { return }
         entry.observation?.invalidate()
+        lastProgressPublish.removeValue(forKey: entry.id)
         if let path = downloads[idx].destinationURL?.path {
-            reservedPaths.remove(path)
+            DownloadFileNamer.shared.release(path)
         }
         if let error {
             downloads[idx].errorMessage = error.localizedDescription
@@ -166,17 +637,35 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func removeDownload(_ item: DownloadItem) {
+        if let task = sessionTasks.removeValue(forKey: item.id) {
+            registry.remove(taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
+            task.cancel()
+        }
         if let url = item.destinationURL {
             try? FileManager.default.removeItem(at: url)
         }
+        lastProgressPublish.removeValue(forKey: item.id)
         downloads.removeAll { $0.id == item.id }
     }
 
-    /// Cancels in-flight downloads matching `filter` and forgets them.
+    /// Stops an in-flight download (URLSession or WebKit) and removes it from the list, deleting any partial file.
+    /// `removeDownload` alone only cancels URLSession transfers; a WebKit download would keep writing to disk.
+    func cancelDownload(_ item: DownloadItem) {
+        cancelActive { $0.id == item.id }
+        if let path = item.destinationURL?.path {
+            DownloadFileNamer.shared.release(path)
+        }
+        removeDownload(item)
+    }
+
+    /// Cancels in-flight WebKit downloads matching `filter` and forgets them.
     private func cancelActive(where filter: (ActiveDownload) -> Bool) {
         for (key, entry) in activeDownloads where filter(entry) {
             entry.observation?.invalidate()
             activeDownloads.removeValue(forKey: key)
+            if let bgID = webKitGraceTasks.removeValue(forKey: key) {
+                UIApplication.shared.endBackgroundTask(bgID)
+            }
             cancelledDownloads.append(entry.download)
             entry.download.cancel { _ in }
         }
@@ -187,8 +676,9 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Ends Private Browsing for downloads: cancels private transfers and deletes their files and list entries.
     func purgePrivateDownloads() {
         cancelActive { $0.isPrivate }
+        cancelSessionTasks(.ephemeral)
         let privatePaths = downloads.filter(\.isPrivate).compactMap { $0.destinationURL?.path }
-        reservedPaths.subtract(privatePaths)
+        DownloadFileNamer.shared.release(privatePaths)
         downloads.removeAll { $0.isPrivate }
         Self.removePrivateDownloadsDirectory()
     }
@@ -196,7 +686,14 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Clear Data: cancels every download and deletes all downloaded files.
     func removeAllDownloads() {
         cancelActive { _ in true }
-        reservedPaths.removeAll()
+        cancelSessionTasks(.background)
+        cancelSessionTasks(.ephemeral)
+        if isBackgroundSessionCreated {
+            // Also stops transfers that weren't listed yet (still being restored after a relaunch).
+            let session = backgroundSession
+            Task { for task in await session.allTasks { task.cancel() } }
+        }
+        DownloadFileNamer.shared.releaseAll()
         downloads.removeAll()
         let fm = FileManager.default
         if let files = try? fm.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
@@ -205,6 +702,8 @@ final class DownloadManager: NSObject, ObservableObject {
         Self.removePrivateDownloadsDirectory()
     }
 }
+
+// MARK: - WKDownloadDelegate
 
 extension DownloadManager: WKDownloadDelegate {
     nonisolated func download(
@@ -227,6 +726,116 @@ extension DownloadManager: WKDownloadDelegate {
     nonisolated func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         Task { @MainActor in
             finish(download, error: error)
+        }
+    }
+}
+
+// MARK: - URLSessionDownloadDelegate (called on `sessionDelegateQueue`)
+
+extension DownloadManager: URLSessionDownloadDelegate {
+    nonisolated private static func kind(of session: URLSession) -> SessionDownloadRegistry.Kind {
+        session.configuration.identifier == backgroundSessionIdentifier ? .background : .ephemeral
+    }
+
+    nonisolated func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0,
+              let record = registry.record(taskID: downloadTask.taskIdentifier, kind: Self.kind(of: session)) else { return }
+        let fraction = min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        Task { @MainActor in
+            self.updateProgress(record.itemID, fraction)
+        }
+    }
+
+    /// `location` is deleted as soon as this returns, so the file is moved into place synchronously, here. This also
+    /// runs when iOS relaunches Prisim for a finished background transfer: the persisted record supplies the name.
+    nonisolated func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        // No record: removed, cleared or purged while in flight.
+        guard let record = registry.record(taskID: downloadTask.taskIdentifier, kind: Self.kind(of: session)) else { return }
+
+        var destination: URL?
+        var errorMessage: String?
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            // The body is the server's error page, not the file.
+            errorMessage = "Server error (HTTP \(http.statusCode))."
+        } else {
+            let rawName = record.suggestedFilename
+                ?? downloadTask.response?.suggestedFilename
+                ?? downloadTask.originalRequest?.url?.lastPathComponent
+                ?? "download"
+            let directory: URL
+            if record.isPrivate {
+                directory = Self.ensuredPrivateDirectory
+            } else {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                directory = docs.appendingPathComponent(
+                    record.directory.isEmpty ? Self.regularDownloadsFolderName : record.directory,
+                    isDirectory: true
+                )
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            do {
+                destination = try DownloadFileNamer.shared.move(location, named: Self.sanitizedFilename(rawName), into: directory)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+
+        Task { @MainActor in
+            self.completeSessionDownload(record, destination: destination, errorMessage: errorMessage)
+        }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let kind = Self.kind(of: session)
+        let taskID = task.taskIdentifier
+        let record = registry.remove(taskID: taskID, kind: kind)
+        var errorMessage: String?
+        if let error = error as NSError?, error.code != NSURLErrorCancelled {
+            errorMessage = error.localizedDescription
+        }
+        Task { @MainActor in
+            if kind == .ephemeral { self.endPrivateGrace(for: taskID) }
+            guard let record else { return }
+            if let errorMessage {
+                self.completeSessionDownload(record, destination: nil, errorMessage: errorMessage)
+            } else {
+                self.sessionTasks.removeValue(forKey: record.itemID)
+            }
+        }
+    }
+
+    /// Only called for the ephemeral session (background sessions follow redirects on their own): the copied
+    /// Cookie header belongs to the original host, so it's dropped when a redirect leaves it.
+    nonisolated func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if task.originalRequest?.url?.host?.lowercased() != request.url?.host?.lowercased() {
+            redirected.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+        completionHandler(redirected)
+    }
+
+    /// Every pending background event has been delivered (and every file moved): let iOS snapshot and suspend.
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor in
+            let handler = self.backgroundEventsCompletionHandler
+            self.backgroundEventsCompletionHandler = nil
+            handler?()
         }
     }
 }

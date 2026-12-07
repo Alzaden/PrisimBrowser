@@ -235,7 +235,8 @@ struct MayoThemeResolved {
                 userBubbleColor: bubble.opacity(0.78),
                 showSnowflakes: customSnowflakes,
                 usesCustomColors: true,
-                backgroundImage: MayoDrawerBackgroundImageStore.load(),
+                // Decoded once per saved image (keyed by `imageVersion`), not on every drawer re-render.
+                backgroundImage: MayoDrawerBackgroundImageStore.cachedImage(version: imageVersion),
                 imageDimming: imageDimming
             )
         }
@@ -262,7 +263,39 @@ enum MayoDrawerBackgroundImageStore {
 
     static func load() -> UIImage? {
         guard let data = (try? Data(contentsOf: fileURL)) ?? (try? Data(contentsOf: legacyFileURL)) else { return nil }
-        return UIImage(data: data)
+        // Force-decode now so drawing the image later doesn't decode the JPEG on the render path.
+        guard let image = UIImage(data: data) else { return nil }
+        return image.preparingForDisplay() ?? image
+    }
+
+    /// Decoded image cache keyed by `imageVersion` (bumped by Settings whenever the image is saved or removed).
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var version: Int?
+        private var image: UIImage?
+
+        func image(for version: Int, loader: () -> UIImage?) -> UIImage? {
+            lock.lock()
+            defer { lock.unlock() }
+            if self.version == version { return image }
+            image = loader()
+            self.version = version
+            return image
+        }
+
+        func invalidate() {
+            lock.lock()
+            version = nil
+            image = nil
+            lock.unlock()
+        }
+    }
+
+    private static let cache = Cache()
+
+    /// The saved image, decoded from disk only when `version` changes.
+    static func cachedImage(version: Int) -> UIImage? {
+        cache.image(for: version) { load() }
     }
 
     static func save(imageData: Data) -> Bool {
@@ -272,6 +305,7 @@ enum MayoDrawerBackgroundImageStore {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try jpeg.write(to: fileURL, options: [.atomic])
+            cache.invalidate()
             return true
         } catch {
             return false
@@ -281,6 +315,7 @@ enum MayoDrawerBackgroundImageStore {
     static func remove() {
         try? FileManager.default.removeItem(at: fileURL)
         try? FileManager.default.removeItem(at: legacyFileURL)
+        cache.invalidate()
     }
 
     private static func downscale(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
@@ -297,7 +332,20 @@ enum MayoDrawerBackgroundImageStore {
 }
 
 /// Gentle animated snowflakes overlay for the Winter Snowflakes theme (or Advanced + Snowflakes).
+/// Runs at ~20fps and freezes (still drawn, not animating) under Low Power Mode, Reduce Motion, while the app
+/// isn't active, or when the caller asks (e.g. while the prompt field is focused and the keyboard animates).
 struct MayoSnowflakeOverlay: View {
+    /// Extra pause condition from the host view (the Sparkle prompt field being focused).
+    var isPaused: Bool = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private var animationPaused: Bool {
+        isPaused || reduceMotion || isLowPowerMode || scenePhase != .active
+    }
+
     private struct Flake {
         let xFraction: Double
         let speed: Double
@@ -328,7 +376,7 @@ struct MayoSnowflakeOverlay: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: animationPaused)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 guard size.width > 0, size.height > 0 else { return }
@@ -347,6 +395,9 @@ struct MayoSnowflakeOverlay: View {
             }
         }
         .allowsHitTesting(false)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 }
 

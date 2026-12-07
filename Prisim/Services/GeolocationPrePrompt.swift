@@ -14,7 +14,8 @@ enum BrowserTabRegistry {
 
     static func tab(for webView: WKWebView?) -> BrowserTab? {
         guard let webView else { return nil }
-        return tabs.allObjects.first { $0.webView === webView }
+        // `liveWebView`: a message only ever comes from an existing web view, and tabs without one aren't created.
+        return tabs.allObjects.first { $0.liveWebView === webView }
     }
 }
 

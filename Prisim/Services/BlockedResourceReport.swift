@@ -40,6 +40,12 @@ enum BlockedResourceReport {
       window.__prisimBlockReport = true;
       var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
       if (!handler) return;
+      // The default buffer (250 entries) fills up on heavy pages, after which loaded resources would look blocked.
+      try {
+        if (typeof performance !== 'undefined' && typeof performance.setResourceTimingBufferSize === 'function') {
+          performance.setResourceTimingBufferSize(3000);
+        }
+      } catch (e) {}
       var selector = 'script[src],img[src],iframe[src],source[src],video[src],audio[src],embed[src],object[data],' +
         'link[rel~="stylesheet"][href],link[rel~="preload"][href],link[rel~="modulepreload"][href],link[rel~="icon"][href]';
       var seen = Object.create(null), queue = [], timer = null, count = 0;
@@ -109,22 +115,61 @@ enum BlockedResourceReport {
 
 // MARK: - Known ad / tracker hosts
 
-/// Hosts the Ad & Tracker Blocker blocks outright. Seeded with a compact built-in list and extended (once, off the
-/// main thread) with the host-anchored `block` rules of the bundled `ubol_rules.json`.
+/// Hosts the Ad & Tracker Blocker blocks outright. Seeded with a compact built-in list and extended (once, lazily on
+/// the first report, off the main thread) with the bundled `tracker_hosts.txt` (one host per line, pre-extracted from
+/// the filter list). Falls back to parsing the host-anchored `block` rules of `ubol_rules.json` if that file is missing.
+/// All state is main-actor isolated; only the file parsing runs in the background.
 @MainActor
 enum TrackerHostList {
     private(set) static var hosts: Set<String> = builtIn
     private static var loadStarted = false
+    /// True once the bundled host list has been merged into `hosts`.
+    private(set) static var isLoaded = false
+    /// Work waiting for the bundled list (run on the main actor once it has loaded).
+    private static var waiters: [@MainActor () -> Void] = []
 
     static func loadIfNeeded() {
         guard !loadStarted else { return }
         loadStarted = true
         Task.detached(priority: .utility) {
-            guard let url = Bundle.main.url(forResource: "ubol_rules", withExtension: "json"),
-                  let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
-            let parsed = TrackerHostList.parseRuleHosts(data)
-            await MainActor.run { TrackerHostList.hosts.formUnion(parsed) }
+            let parsed = TrackerHostList.loadBundledHosts()
+            await MainActor.run { TrackerHostList.finishLoading(parsed) }
         }
+    }
+
+    /// Runs `action` once the bundled host list is available (right away if it already is), starting the load.
+    static func whenLoaded(_ action: @escaping @MainActor () -> Void) {
+        if isLoaded {
+            action()
+            return
+        }
+        waiters.append(action)
+        loadIfNeeded()
+    }
+
+    private static func finishLoading(_ parsed: Set<String>) {
+        hosts.formUnion(parsed)
+        isLoaded = true
+        let pending = waiters
+        waiters = []
+        pending.forEach { $0() }
+    }
+
+    /// Reads `tracker_hosts.txt`, or (if it isn't bundled) extracts the hosts from `ubol_rules.json`.
+    nonisolated static func loadBundledHosts() -> Set<String> {
+        if let url = Bundle.main.url(forResource: "tracker_hosts", withExtension: "txt"),
+           let text = try? String(contentsOf: url, encoding: .utf8) {
+            var result = Set<String>()
+            for line in text.split(whereSeparator: \.isNewline) {
+                let host = line.trimmingCharacters(in: .whitespaces).lowercased()
+                guard !host.isEmpty, !host.hasPrefix("#") else { continue }
+                result.insert(host)
+            }
+            return result
+        }
+        guard let url = Bundle.main.url(forResource: "ubol_rules", withExtension: "json"),
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
+        return parseRuleHosts(data)
     }
 
     /// True when `host` or one of its parent domains is a known tracker host.
@@ -236,7 +281,11 @@ final class SiteContentBlocking: ObservableObject {
     func setBlockingEnabled(_ enabled: Bool, forHost host: String?) {
         guard let site = Self.site(of: host), isBlockingEnabled(forHost: host) != enabled else { return }
         if enabled { disabledSites.remove(site) } else { disabledSites.insert(site) }
-        for tab in tabs.allObjects where Self.site(of: tab.webView.url?.host) == site {
+        // Tabs without a web view (asleep) pick the change up when they load again.
+        let showing = tabs.allObjects.filter { Self.site(of: $0.liveWebView?.url?.host) == site }
+        // The exceptions are baked into the autoconsent script: re-attach it before the reloads below.
+        contentBlocker?.siteExceptionsDidChange(reloading: showing)
+        for tab in showing {
             tab.applySiteContentBlocking(for: tab.webView.url)
             tab.resetBlockedResources()
             if tab.webView.url != nil { tab.webView.reload() }
@@ -245,13 +294,21 @@ final class SiteContentBlocking: ObservableObject {
 
     /// Forget This Site: drops the exception without reloading anything.
     func removeSite(forHost host: String?) {
-        guard let site = Self.site(of: host) else { return }
+        guard let site = Self.site(of: host), disabledSites.contains(site) else { return }
         disabledSites.remove(site)
+        contentBlocker?.siteExceptionsDidChange(reloading: [])
     }
 
     /// Clear All Browsing Data: drops every exception.
     func removeAll() {
+        guard !disabledSites.isEmpty else { return }
         disabledSites.removeAll()
+        contentBlocker?.siteExceptionsDidChange(reloading: [])
+    }
+
+    /// The app's (single) content blocker, found through any registered tab.
+    private var contentBlocker: ContentBlockerManager? {
+        tabs.allObjects.lazy.compactMap { $0.contentBlocker }.first
     }
 
     var sortedSites: [String] { disabledSites.sorted() }
@@ -262,7 +319,7 @@ final class SiteContentBlocking: ObservableObject {
 extension BrowserTab {
     /// The host of the page currently shown (or being shown) in the tab.
     var currentPageHost: String? {
-        if let host = webView.url?.host, !host.isEmpty { return host }
+        if let host = liveWebView?.url?.host, !host.isEmpty { return host }
         if let host = URL(string: urlString)?.host, !host.isEmpty { return host }
         return nil
     }
@@ -280,7 +337,7 @@ extension BrowserTab {
     func applySiteContentBlocking(for url: URL?) {
         guard let contentBlocker else { return }
         let enabled = SiteContentBlocking.shared.isBlockingEnabled(forHost: url?.host)
-        contentBlocker.setRuleListsEnabled(enabled, on: webView.configuration.userContentController)
+        contentBlocker.setRuleListsEnabled(enabled, on: webViewConfiguration.userContentController)
     }
 
     /// Toggle used by the page menu and Site Settings; reloads the page.
@@ -298,7 +355,16 @@ extension BrowserTab {
     /// Called by `BlockedResourceReport.Handler` with resources the page referenced but never loaded.
     func recordUnloadedResources(_ urls: [String]) {
         guard isContentBlockingActive else { return }
-        TrackerHostList.loadIfNeeded()
+        // The full host list is read lazily (off the main thread) on the first report; reports that arrive
+        // meanwhile are counted once it's ready, if the tab still shows the same page.
+        guard TrackerHostList.isLoaded else {
+            let pageURL = webView.url
+            TrackerHostList.whenLoaded { [weak self] in
+                guard let self, self.webView.url == pageURL else { return }
+                self.recordUnloadedResources(urls)
+            }
+            return
+        }
         let pageHost = webView.url?.host?.lowercased()
         var newHosts: [String] = []
         var changed = false

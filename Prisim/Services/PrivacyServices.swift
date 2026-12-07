@@ -64,14 +64,14 @@ final class SecretStore: ObservableObject {
     static let shared = SecretStore()
 
     enum Key: String, CaseIterable {
-        case deepseekAPIKey, openaiAPIKey, anthropicAPIKey, googleAPIKey, openrouterAPIKey, cloudBridgeToken
+        case deepseekAPIKey, openaiAPIKey, anthropicAPIKey, googleAPIKey, openrouterAPIKey, ollamaAPIKey, cloudBridgeToken
 
         /// Built-in fallback used when nothing (or an empty value) is stored.
         var defaultValue: String {
             switch self {
             case .deepseekAPIKey: return AgentDefaults.deepseekAPIKey
             case .cloudBridgeToken: return AgentDefaults.cloudBridgeToken
-            case .openaiAPIKey, .anthropicAPIKey, .googleAPIKey, .openrouterAPIKey: return ""
+            case .openaiAPIKey, .anthropicAPIKey, .googleAPIKey, .openrouterAPIKey, .ollamaAPIKey: return ""
             }
         }
     }
@@ -128,7 +128,8 @@ final class SecretStore: ObservableObject {
         case .anthropic: return value(.anthropicAPIKey)
         case .google: return value(.googleAPIKey)
         case .openrouter: return value(.openrouterAPIKey)
-        case .ollama, .appleOnDevice, .mac, .server: return ""
+        case .ollama: return value(.ollamaAPIKey) // Optional; empty for keyless local servers.
+        case .appleOnDevice, .mac, .server: return ""
         }
     }
 
@@ -139,7 +140,8 @@ final class SecretStore: ObservableObject {
         case .anthropic: return .anthropicAPIKey
         case .google: return .googleAPIKey
         case .openrouter: return .openrouterAPIKey
-        case .ollama, .appleOnDevice, .mac, .server: return nil
+        case .ollama: return .ollamaAPIKey
+        case .appleOnDevice, .mac, .server: return nil
         }
     }
 }

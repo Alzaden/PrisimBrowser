@@ -17,6 +17,32 @@ struct PersistedTabSession: Codable, Equatable {
     var tabs: [PersistedTab]
 }
 
+/// Settings > Customization > On App Launch (`ag_startupBehavior`). Applied only when tabs are restored at launch.
+enum StartupBehavior: String, CaseIterable, Identifiable {
+    /// Restore the saved regular tabs and reopen the active tab's page.
+    case lastPage
+    /// Restore the saved regular tabs and focus the last active one, but show the start page in it.
+    case lastTab
+    /// Restore the saved regular tabs (asleep) and open and focus a fresh new tab.
+    case newTab
+
+    static let storageKey = "ag_startupBehavior"
+
+    static var current: StartupBehavior {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(StartupBehavior.init(rawValue:)) ?? .lastPage
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .lastPage: return "Open to Last Page / Tabs"
+        case .lastTab: return "Open to Same Tab, Home"
+        case .newTab: return "Open to a New Tab"
+        }
+    }
+}
+
 /// Saves the open regular tabs to `Application Support/Prisim/open_tabs.json` (plus a small JPEG preview per tab
 /// in `tab_snapshots/`) and restores them at launch. Writes are debounced and atomic, on a background queue.
 @MainActor
@@ -39,26 +65,45 @@ final class TabSessionStore {
     private var saveTask: Task<Void, Never>?
     private var observers: [UUID: AnyCancellable] = [:]
     private var lastSaved: PersistedTabSession?
-    /// Preview image last written per tab, so unchanged previews aren't encoded again.
-    private var writtenSnapshots: [UUID: UIImage] = [:]
+    /// `BrowserTab.snapshotVersion` of the preview last written (or restored) per tab, so unchanged previews aren't
+    /// encoded again. A version number instead of the image itself, so no second reference keeps a decoded image alive.
+    private var writtenSnapshots: [UUID: Int] = [:]
 
     nonisolated init() {}
 
     // MARK: Restore
 
     /// The saved regular tabs, every one asleep except the selected one; nil when there's no usable saved session.
-    static func restoreTabs() -> (tabs: [BrowserTab], activeID: UUID)? {
+    /// With `.lastTab`, the selected tab keeps its place but opens the start page instead of its saved page.
+    /// (`.newTab` is applied by `BrowserTabManager`, which adds the fresh tab.)
+    static func restoreTabs(behavior: StartupBehavior = .lastPage) -> (tabs: [BrowserTab], activeID: UUID)? {
         guard let file = fileURL,
               let data = try? Data(contentsOf: file),
               let session = try? JSONDecoder().decode(PersistedTabSession.self, from: data)
         else { return nil }
 
         var seen = Set<UUID>()
-        var tabs: [BrowserTab] = []
+        var valid: [(saved: PersistedTab, url: URL)] = []
         for saved in session.tabs {
             guard seen.insert(saved.id).inserted,
                   let url = URL(string: saved.url), isRestorable(url)
             else { continue }
+            valid.append((saved, url))
+        }
+        guard let last = valid.last else { return nil }
+
+        // A selection that no longer exists (or was never a saved regular tab) falls back to the last regular tab.
+        let activeID = session.selectedID.flatMap { id in valid.first(where: { $0.saved.id == id })?.saved.id } ?? last.saved.id
+
+        var tabs: [BrowserTab] = []
+        for (saved, url) in valid {
+            if behavior == .lastTab && saved.id == activeID {
+                // Same tab, but on the start page (the app's new-tab page), not the saved page.
+                let tab = BrowserTab(isPrivate: false, deferInitialLoad: true, id: saved.id)
+                tab.isEssential = saved.isEssential
+                tabs.append(tab)
+                continue
+            }
             let tab = BrowserTab(initialURL: url, isPrivate: false, deferInitialLoad: true, id: saved.id)
             let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { tab.title = title }
@@ -66,9 +111,7 @@ final class TabSessionStore {
             tab.snapshot = loadSnapshot(for: saved.id)
             tabs.append(tab)
         }
-        guard let last = tabs.last else { return nil }
 
-        let activeID = session.selectedID.flatMap { id in tabs.first(where: { $0.id == id })?.id } ?? last.id
         let now = Date()
         for (offset, tab) in tabs.enumerated() {
             if tab.id == activeID {
@@ -83,14 +126,38 @@ final class TabSessionStore {
 
     /// Remembers the previews that came from disk, so they aren't written back unchanged.
     func noteRestored(_ tabs: [BrowserTab]) {
-        for tab in tabs {
-            if let image = tab.snapshot { writtenSnapshots[tab.id] = image }
+        for tab in tabs where tab.snapshot != nil {
+            writtenSnapshots[tab.id] = tab.snapshotVersion
         }
     }
 
-    private static func loadSnapshot(for id: UUID) -> UIImage? {
+    private nonisolated static func loadSnapshot(for id: UUID) -> UIImage? {
         guard let dir = snapshotDirectory else { return nil }
         return UIImage(contentsOfFile: dir.appendingPathComponent("\(id.uuidString).jpg").path)
+    }
+
+    /// Reads (and decodes, off the main thread) the saved previews of `ids`, then hands the ones found to
+    /// `completion` on the main actor. Runs on the write queue, so a preview still being written is read after it.
+    nonisolated static func loadSnapshots(for ids: [UUID], completion: @escaping @MainActor ([UUID: UIImage]) -> Void) {
+        ioQueue.async {
+            var images: [UUID: UIImage] = [:]
+            for id in ids {
+                guard let image = loadSnapshot(for: id) else { continue }
+                images[id] = image.preparingForDisplay() ?? image
+            }
+            Task { @MainActor in completion(images) }
+        }
+    }
+
+    /// Memory warning: drops the decoded previews of `tabs` that are safely on disk (written now if needed), so
+    /// `BrowserTabManager.reloadMissingSnapshots()` can read them back. Private tabs' previews are never written,
+    /// so they're kept.
+    func dropPersistedSnapshots(of tabs: [BrowserTab], manager: BrowserTabManager) {
+        saveNow(for: manager)
+        for tab in tabs where !tab.isPrivate && tab.snapshot != nil {
+            guard writtenSnapshots[tab.id] == tab.snapshotVersion else { continue }
+            tab.snapshot = nil
+        }
     }
 
     private nonisolated static func isRestorable(_ url: URL) -> Bool {
@@ -151,13 +218,12 @@ final class TabSessionStore {
             selectedID = regular.filter { keep.contains($0.id) }.max(by: { $0.lastSelectedAt < $1.lastSelectedAt })?.id
         }
 
-        var snapshotWrites: [(UUID, Data)] = []
+        // Only new previews are written; the JPEG encoding happens on `ioQueue`, off the main thread.
+        var snapshotWrites: [(UUID, UIImage)] = []
         for tab in regular where keep.contains(tab.id) {
-            guard let image = tab.snapshot, writtenSnapshots[tab.id] !== image,
-                  let jpeg = image.jpegData(compressionQuality: 0.6)
-            else { continue }
-            writtenSnapshots[tab.id] = image
-            snapshotWrites.append((tab.id, jpeg))
+            guard let image = tab.snapshot, writtenSnapshots[tab.id] != tab.snapshotVersion else { continue }
+            writtenSnapshots[tab.id] = tab.snapshotVersion
+            snapshotWrites.append((tab.id, image))
         }
         writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
 
@@ -172,7 +238,7 @@ final class TabSessionStore {
         }
     }
 
-    private nonisolated static func write(sessionData: Data?, snapshots: [(UUID, Data)], keeping keep: Set<UUID>) {
+    private nonisolated static func write(sessionData: Data?, snapshots: [(UUID, UIImage)], keeping keep: Set<UUID>) {
         let fm = FileManager.default
         guard let dir = directory else { return }
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -181,7 +247,8 @@ final class TabSessionStore {
         }
         guard let snapDir = snapshotDirectory else { return }
         try? fm.createDirectory(at: snapDir, withIntermediateDirectories: true)
-        for (id, data) in snapshots {
+        for (id, image) in snapshots {
+            guard let data = image.jpegData(compressionQuality: 0.6) else { continue }
             try? data.write(to: snapDir.appendingPathComponent("\(id.uuidString).jpg"), options: [.atomic])
         }
         // Previews of tabs that are gone (closed, or never saved) are deleted.

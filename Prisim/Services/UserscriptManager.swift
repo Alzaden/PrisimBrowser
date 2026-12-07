@@ -17,10 +17,14 @@ struct UserscriptItem: Identifiable, Codable, Equatable {
 final class UserscriptManager: ObservableObject {
     @Published var scripts: [UserscriptItem] = [] {
         didSet {
+            cachedWKUserScripts = nil
             saveScripts()
             scheduleChangeNotification()
         }
     }
+
+    /// `buildWKUserScripts()` result, reused until the script list changes (wrapping parses every header).
+    private var cachedWKUserScripts: [WKUserScript]?
 
     /// Fired (debounced) after the script list changes so open tabs can re-inject.
     var onScriptsChanged: (() -> Void)?
@@ -43,12 +47,15 @@ final class UserscriptManager: ObservableObject {
     }
 
     func buildWKUserScripts() -> [WKUserScript] {
-        scripts.filter(\.isEnabled).map { item in
+        if let cachedWKUserScripts { return cachedWKUserScripts }
+        let built: [WKUserScript] = scripts.filter(\.isEnabled).map { item in
             let wrappedSource = Self.wrapUserscript(item)
             let injectionTime: WKUserScriptInjectionTime =
                 (item.runAt.lowercased() == "document-start") ? .atDocumentStart : .atDocumentEnd
             return WKUserScript(source: wrappedSource, injectionTime: injectionTime, forMainFrameOnly: false)
         }
+        cachedWKUserScripts = built
+        return built
     }
 
     func installFromURL(_ rawURL: String) async throws -> UserscriptItem {

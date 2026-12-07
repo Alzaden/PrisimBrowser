@@ -35,22 +35,46 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Browser settings sheet, organised into Customization, AI (Sparkle) and Privacy tabs.
+/// Browser settings sheet: an iOS Settings-style root list (Customization, Sparkle AI, Privacy, Extensions,
+/// Task Manager) that pushes into a detail page per section.
 struct BrowserSettingsView: View {
-    enum SettingsTab: String, CaseIterable, Identifiable {
-        case customization, ai, privacy
+    enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
+        case customization, ai, privacy, extensions, taskManager
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
-            case .customization: return "Customization"
-            case .ai: return "AI"
-            case .privacy: return "Privacy"
+            case .customization: return String(localized: "Customization")
+            case .ai: return String(localized: "Sparkle AI")
+            case .privacy: return String(localized: "Privacy")
+            case .extensions: return String(localized: "Extensions")
+            case .taskManager: return String(localized: "Task Manager")
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .customization: return "paintbrush.fill"
+            case .ai: return "sparkles"
+            case .privacy: return "hand.raised.fill"
+            case .extensions: return "puzzlepiece.extension.fill"
+            case .taskManager: return "cpu"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .customization: return .blue
+            case .ai: return .purple
+            case .privacy: return .teal
+            case .extensions: return .orange
+            case .taskManager: return .green
             }
         }
     }
 
+    @ObservedObject var tabManager: BrowserTabManager
     @ObservedObject var contentBlocker: ContentBlockerManager
     @ObservedObject var agentController: AgentTakeoverController
     @ObservedObject var userscriptManager: UserscriptManager
@@ -61,9 +85,16 @@ struct BrowserSettingsView: View {
     @ObservedObject private var secrets = SecretStore.shared
     /// The current provider configuration, used to refresh the model list and quota.
     let agentConfig: AgentRunConfig
+    /// Masks Private tab titles in the Task Manager while Private Browsing is locked.
+    let hidePrivateContent: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
-    @State private var selectedTab: SettingsTab
+    /// Section to open straight into on first appear (`.customization` just shows the root list).
+    private let initialTab: SettingsTab
+    /// Navigation path of the settings stack (root list -> section detail).
+    @State private var path: [SettingsTab] = []
+    @State private var didApplyInitialTab = false
     @State private var showClearConfirmation = false
     @State private var clearedBanner = false
     /// Time range of the last Clear Browsing Data run (drives the confirmation banner).
@@ -73,7 +104,9 @@ struct BrowserSettingsView: View {
     // Customization
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled = AppDefaults.bottomBarEnabled
     @AppStorage(AppDefaults.appearanceKey) private var appearance = AppDefaults.appearance.rawValue
+    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.defaultLayout.rawValue
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.defaultEngine.rawValue
+    @AppStorage("ag_startupBehavior") private var startupBehavior: String = "lastPage"
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
     @AppStorage(BrowserChromeState.hideOnScrollKey) private var hideBarOnScroll = true
     @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = false
@@ -111,6 +144,7 @@ struct BrowserSettingsView: View {
     @State private var newCustomThinkingLevel = ""
 
     init(
+        tabManager: BrowserTabManager,
         contentBlocker: ContentBlockerManager,
         agentController: AgentTakeoverController,
         userscriptManager: UserscriptManager,
@@ -118,8 +152,11 @@ struct BrowserSettingsView: View {
         historyManager: HistoryManager,
         downloadManager: DownloadManager,
         initialTab: SettingsTab = .customization,
-        agentConfig: AgentRunConfig
+        agentConfig: AgentRunConfig,
+        hidePrivateContent: Bool = false
     ) {
+        self.tabManager = tabManager
+        self.hidePrivateContent = hidePrivateContent
         self.contentBlocker = contentBlocker
         self.agentController = agentController
         self.userscriptManager = userscriptManager
@@ -127,103 +164,176 @@ struct BrowserSettingsView: View {
         self.historyManager = historyManager
         self.downloadManager = downloadManager
         self.agentConfig = agentConfig
-        _selectedTab = State(initialValue: initialTab)
+        self.initialTab = initialTab
+        _path = State(initialValue: initialTab == .customization ? [] : [initialTab])
     }
-
-    /// Row id of the section picker, the very first row of the list.
-    private static let topRowID = "settings-top"
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { scrollProxy in
-                settingsForm
-                    // With the address bar at the bottom, the sheet could open scrolled to the end of the list.
-                    // Always start at the very top: right away, then again once the sheet's presentation animation
-                    // has given the list its final size (a scroll requested mid-presentation can be lost).
-                    .task {
-                        scrollToTop(scrollProxy)
-                        try? await Task.sleep(nanoseconds: 60_000_000)
-                        scrollToTop(scrollProxy)
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        scrollToTop(scrollProxy)
-                    }
-                    // Switching Customization / AI / Privacy starts the new tab at its top too.
-                    .onChange(of: selectedTab) { _ in
-                        scrollToTop(scrollProxy)
-                    }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+        NavigationStack(path: $path) {
+            rootList
+                .navigationTitle(Text("Settings"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { doneToolbarItem }
+                .navigationDestination(for: SettingsTab.self) { tab in
+                    destination(for: tab)
                 }
-            }
-            // Re-runs when the tab, provider or key presence changes (the parent passes an updated config).
-            .task(id: "\(selectedTab.rawValue)|\(aiEnabled)|\(agentConfig.provider.rawValue)|\(agentConfig.apiKey.isEmpty)") {
-                guard selectedTab == .ai, aiEnabled else { return }
-                await agentController.refreshModels(config: agentConfig)
-                // The quota endpoint only exists on the Antigravity bridge.
-                if provider.isBridge {
-                    await agentController.refreshUsage(bridgeBaseURL: agentConfig.bridgeBaseURL, bridgeToken: agentConfig.bridgeToken)
-                }
-            }
-            .onChange(of: appearance) { newValue in
-                AppAppearance.apply(newValue)
-            }
-            .confirmationDialog(
-                "Clear Browsing Data",
-                isPresented: $showClearConfirmation,
-                titleVisibility: .visible
-            ) {
-                ForEach(BrowsingDataTimeRange.allCases) { range in
-                    Button("Clear \(range.title)", role: .destructive) {
-                        Task { await clearBrowsingData(range) }
+                .onAppear(perform: applyInitialTabOnce)
+                .task(id: initialTab) {
+                    if initialTab != .customization && path.isEmpty {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        path = [initialTab]
                     }
                 }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Last Hour and Today remove website data, cookies, caches and history from that period. All Time also removes Sparkle chat history, downloaded files and site settings. Bookmarks, userscripts and API keys are kept.")
-            }
-            .confirmationDialog(
-                "Reset the system prompt to Sparkle's default?",
-                isPresented: $showResetPromptConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Reset to Default", role: .destructive) {
-                    systemPrompt = AgentDefaults.systemPrompt
-                }
-                Button("Cancel", role: .cancel) {}
-            }
+        }
+        .onChange(of: appearance) { newValue in
+            AppAppearance.apply(newValue)
         }
     }
 
-    private var settingsForm: some View {
-        Form {
+    /// Native iOS Settings-style root: one row per section, each with a coloured icon tile.
+    private var rootList: some View {
+        List {
             Section {
-                Picker("Settings Section", selection: $selectedTab) {
-                    ForEach(SettingsTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
+                ForEach(SettingsTab.allCases) { tab in
+                    NavigationLink(value: tab) {
+                        HStack(spacing: 12) {
+                            SettingsIconTile(systemName: tab.icon, color: tab.tint)
+                            Text(tab.title)
+                                .foregroundColor(.primary)
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .id(Self.topRowID)
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
-            switch selectedTab {
-            case .customization: customizationSections
-            case .ai: aiSections
-            case .privacy: privacySections
+            Section {
+                ForEach(CommunityLink.allCases) { link in
+                    Button {
+                        openURL(link.url)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconTile(systemName: link.icon, color: link.tint)
+                            Text(link.title)
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                Text("Community & Support")
+            } footer: {
+                Text(versionFooter)
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 12)
             }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    /// "Prisim 1.2 · Open Source", or "Prisim · Open Source" when the bundle has no version.
+    private var versionFooter: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        if let version, !version.isEmpty {
+            return String(localized: "Prisim \(version) · Open Source")
+        }
+        return String(localized: "Prisim · Open Source")
+    }
+
+    @ToolbarContentBuilder
+    private var doneToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                dismiss()
+            } label: {
+                Text("Done")
+            }
+            .fontWeight(.semibold)
         }
     }
 
-    private func scrollToTop(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo(Self.topRowID, anchor: .top)
+    @ViewBuilder
+    private func destination(for tab: SettingsTab) -> some View {
+        switch tab {
+        case .customization:
+            Form { customizationSections }
+                .navigationTitle(tab.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { doneToolbarItem }
+        case .ai:
+            Form { aiSections }
+                .navigationTitle(tab.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { doneToolbarItem }
+                // Re-runs when the provider or key presence changes (the parent passes an updated config).
+                .task(id: "\(aiEnabled)|\(agentConfig.provider.rawValue)|\(agentConfig.apiKey.isEmpty)") {
+                    guard aiEnabled else { return }
+                    await agentController.refreshModels(config: agentConfig)
+                    // The quota endpoint only exists on the Antigravity bridge.
+                    if provider.isBridge {
+                        await agentController.refreshUsage(bridgeBaseURL: agentConfig.bridgeBaseURL, bridgeToken: agentConfig.bridgeToken)
+                    }
+                }
+                .confirmationDialog(
+                    "Reset the system prompt to Sparkle's default?",
+                    isPresented: $showResetPromptConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button("Reset to Default", role: .destructive) {
+                        systemPrompt = AgentDefaults.systemPrompt
+                    }
+                    Button("Cancel", role: .cancel) {}
+                }
+        case .privacy:
+            Form { privacySections }
+                .navigationTitle(tab.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { doneToolbarItem }
+                .confirmationDialog(
+                    "Clear Browsing Data",
+                    isPresented: $showClearConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    ForEach(BrowsingDataTimeRange.allCases) { range in
+                        Button("Clear \(range.title)", role: .destructive) {
+                            Task { await clearBrowsingData(range) }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Last Hour and Today remove website data, cookies, caches and history from that period. All Time also removes Sparkle chat history, downloaded files and site settings. Bookmarks, userscripts and API keys are kept.")
+                }
+        case .extensions:
+            ExtensionsSettingsView()
+        case .taskManager:
+            // Pushed onto this stack; Done / switching tabs closes the whole Settings sheet.
+            TaskManagerView(
+                tabManager: tabManager,
+                downloadManager: downloadManager,
+                contentBlocker: contentBlocker,
+                agentController: agentController,
+                hidePrivateContent: hidePrivateContent,
+                embedded: true,
+                onClose: { dismiss() }
+            )
+        }
+    }
+
+    /// Opens straight into the requested section the first time the sheet appears; `< Settings` still goes back.
+    private func applyInitialTabOnce() {
+        guard !didApplyInitialTab else { return }
+        didApplyInitialTab = true
+        guard initialTab != .customization else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            path = [initialTab]
+        }
     }
 
     // MARK: - Customization
@@ -236,6 +346,15 @@ struct BrowserSettingsView: View {
                 Text("Bottom (Recommended)").tag(true)
             } label: {
                 settingLabel("Address Bar", icon: "dock.rectangle", tint: .blue)
+            }
+            .pickerStyle(.menu)
+
+            Picker(selection: $tabLayout) {
+                ForEach(TabLayout.allCases) { layout in
+                    Label(layout.title, systemImage: layout.systemImage).tag(layout.rawValue)
+                }
+            } label: {
+                settingLabel("Tab Layout", icon: "square.grid.2x2", tint: .orange)
             }
             .pickerStyle(.menu)
         } header: {
@@ -259,6 +378,21 @@ struct BrowserSettingsView: View {
             Text("Search")
         } footer: {
             Text("Used when you type a search into the address bar instead of a web address.")
+        }
+
+        Section {
+            Picker(selection: $startupBehavior) {
+                ForEach(StartupBehavior.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            } label: {
+                settingLabel("On App Launch", icon: "arrow.up.forward.app", tint: .teal)
+            }
+            .pickerStyle(.menu)
+        } header: {
+            Text("Startup")
+        } footer: {
+            Text("Private tabs are never saved. If you close the app while in a Private tab, those tabs are discarded and you'll return to your normal tabs next time.")
         }
 
         Section {
@@ -598,6 +732,9 @@ struct BrowserSettingsView: View {
                         selectedAgentModel = AgentDefaults.currentOllamaModel
                     }
             }
+            labeledField("API Key (Optional — OpenCode, Command Code, etc.)") {
+                SecureField(provider.apiKeyPlaceholder, text: secrets.binding(.ollamaAPIKey))
+            }
         case .appleOnDevice:
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: AppleOnDeviceModel.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -620,7 +757,8 @@ struct BrowserSettingsView: View {
         case .mac, .server:
             Text("Requests go through your Antigravity bridge, which uses its own prompt and quota.")
         case .ollama:
-            Text("Works with Ollama, LM Studio, llama.cpp server or any OpenAI-compatible endpoint. No API key needed. "
+            Text("Works with Ollama, LM Studio, llama.cpp server or any OpenAI-compatible endpoint. Local servers need no API key; "
+                 + "for hosted ones like OpenCode Zen (https://opencode.ai/zen/v1) or Command Code, add your key above. "
                  + "On iPhone or iPad, use your computer's network address (e.g. http://192.168.1.10:11434/v1) "
                  + "and make the server listen on your network (OLLAMA_HOST=0.0.0.0).")
         case .appleOnDevice:
@@ -1065,5 +1203,62 @@ struct BrowserSettingsView: View {
                 .autocorrectionDisabled(true)
                 .font(.system(size: 14, design: .monospaced))
         }
+    }
+}
+
+/// External community / help links shown at the bottom of the Settings root list.
+private enum CommunityLink: String, CaseIterable, Identifiable {
+    case discord, github, help
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .discord: return String(localized: "Join our Discord Server")
+        case .github: return String(localized: "GitHub Repository")
+        case .help: return String(localized: "Contact / Get Help")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .discord: return "bubble.left.and.bubble.right.fill"
+        case .github: return "chevron.left.forwardslash.chevron.right"
+        case .help: return "lifepreserver.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .discord: return .indigo
+        case .github: return .gray
+        case .help: return .teal
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .discord: return URL(string: "https://discord.gg/8jyZ5fVtjF")!
+        case .github: return URL(string: "https://github.com/Alzaden/PrisimBrowser")!
+        case .help: return URL(string: "https://github.com/Alzaden/PrisimBrowser/issues")!
+        }
+    }
+}
+
+/// iOS Settings-style icon: a white SF Symbol on a coloured rounded square.
+private struct SettingsIconTile: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(color)
+            .frame(width: 29, height: 29)
+            .overlay(
+                Image(systemName: systemName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+            )
+            .accessibilityHidden(true)
     }
 }

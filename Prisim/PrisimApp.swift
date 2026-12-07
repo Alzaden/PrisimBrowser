@@ -58,7 +58,22 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         AppDefaults.register()
+        // Reattach to the background download session so transfers that ran (or finished) while Prisim was
+        // suspended or terminated are listed again and their files moved into Documents/Downloads.
+        DownloadManager.shared.reconnectBackgroundSession()
         return true
+    }
+
+    /// iOS woke or relaunched Prisim because background downloads finished or need attention. `DownloadManager`
+    /// keeps the handler and calls it on the main queue from `urlSessionDidFinishEvents(forBackgroundURLSession:)`
+    /// once every event has been delivered and every file is in place.
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        DownloadManager.shared.handleEventsForBackgroundURLSession(
+            identifier: identifier,
+            completionHandler: completionHandler
+        )
     }
 
     func application(_ application: UIApplication,

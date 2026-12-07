@@ -19,11 +19,17 @@ struct TabSwitcherView: View {
     @State private var showCloseAllConfirmation = false
     /// The tab card being dragged to a new position.
     @State private var draggingTabID: UUID?
+    /// Where the dragged card currently sits while hovering other cards. Shown immediately but only committed to
+    /// `BrowserTabManager` once, on drop (instead of reordering — and re-saving — the real tabs on every hover).
+    @State private var pendingReorder: PendingTabReorder?
+    /// Stacked (full-width list), 2 Columns (default) or 4 Columns; shared with Settings → Customization.
+    @AppStorage(TabLayout.storageKey) private var tabLayoutRaw = TabLayout.defaultLayout.rawValue
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 16),
-        GridItem(.flexible(), spacing: 16)
-    ]
+    private var tabLayout: TabLayout { TabLayout(rawValue: tabLayoutRaw) ?? .defaultLayout }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: tabLayout.spacing), count: tabLayout.columnCount)
+    }
 
     init(tabManager: BrowserTabManager, hidePrivateContent: Bool = false) {
         self.tabManager = tabManager
@@ -45,8 +51,54 @@ struct TabSwitcherView: View {
         mode == .regular ? visibleTabs.filter(\.isEssential) : []
     }
 
-    private var gridTabs: [BrowserTab] {
+    /// Grid cards in committed order (no pending drag preview applied).
+    private var committedGridTabs: [BrowserTab] {
         mode == .regular ? visibleTabs.filter { !$0.isEssential } : visibleTabs
+    }
+
+    /// Grid cards as shown: the committed order, or the drag-preview order while a reorder is pending.
+    private var gridTabs: [BrowserTab] {
+        let base = committedGridTabs
+        guard let order = pendingReorder?.order else { return base }
+        var rank: [UUID: Int] = [:]
+        for (index, id) in order.enumerated() { rank[id] = index }
+        // Tabs missing from the preview (opened mid-drag) keep their relative order after the previewed ones.
+        let indexed = base.enumerated().map { (offset: $0.offset, tab: $0.element) }
+        return indexed.sorted { a, b in
+            let ra = rank[a.tab.id] ?? (order.count + a.offset)
+            let rb = rank[b.tab.id] ?? (order.count + b.offset)
+            return ra < rb
+        }.map(\.tab)
+    }
+
+    /// Applies a pending drag-to-reorder to `BrowserTabManager` in a single move.
+    private func commitPendingReorder() {
+        guard let pending = pendingReorder else { return }
+        pendingReorder = nil
+        let order = pending.order
+        guard let index = order.firstIndex(of: pending.draggedID) else { return }
+        let beforeID: UUID?
+        if index + 1 < order.count {
+            beforeID = order[index + 1]
+        } else if index > 0 {
+            // Last card in the grid: place it right after the card now before it.
+            let previous = order[index - 1]
+            let others = tabManager.tabs.map(\.id).filter { $0 != pending.draggedID }
+            if let p = others.firstIndex(of: previous), p + 1 < others.count {
+                beforeID = others[p + 1]
+            } else {
+                beforeID = nil
+            }
+        } else {
+            return
+        }
+        tabManager.moveTab(id: pending.draggedID, before: beforeID)
+    }
+
+    /// Ends a drag: commits the previewed position and clears the drag state.
+    private func finishDrag() {
+        commitPendingReorder()
+        draggingTabID = nil
     }
 
     /// Pin / unpin action for a card; Private tabs can't be pinned (they're never saved).
@@ -98,7 +150,7 @@ struct TabSwitcherView: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
+            Self.backgroundColor.ignoresSafeArea()
 
             if visibleTabs.isEmpty {
                 emptyState
@@ -109,10 +161,11 @@ struct TabSwitcherView: View {
                             essentialsBar
                                 .padding(.top, 12)
                         }
-                        LazyVGrid(columns: columns, spacing: 20) {
-                            ForEach(gridTabs) { tab in
+                        LazyVGrid(columns: columns, spacing: tabLayout.rowSpacing) {
+                            ForEach(gridTabs, id: \.id) { tab in
                                 TabCardView(
                                     tab: tab,
+                                    layout: tabLayout,
                                     isActive: tab.id == tabManager.activeTabID,
                                     hideContent: tab.isPrivate && hidePrivateContent,
                                     onSelect: {
@@ -128,6 +181,8 @@ struct TabSwitcherView: View {
                                 )
                                 .id(tab.id)
                                 .onDrag {
+                                    // A previous drag that ended outside the grid still has its preview: keep it.
+                                    commitPendingReorder()
                                     draggingTabID = tab.id
                                     return NSItemProvider(object: tab.id.uuidString as NSString)
                                 }
@@ -135,25 +190,29 @@ struct TabSwitcherView: View {
                                     of: [UTType.text],
                                     delegate: TabReorderDropDelegate(
                                         targetID: tab.id,
-                                        tabManager: tabManager,
-                                        draggingTabID: $draggingTabID
+                                        committedOrder: committedGridTabs.map(\.id),
+                                        draggingTabID: $draggingTabID,
+                                        pendingReorder: $pendingReorder,
+                                        onDrop: finishDrag
                                     )
                                 )
                                 .transition(.scale(scale: 0.85).combined(with: .opacity))
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabLayoutRaw)
+                        .padding(.horizontal, tabLayout == .grid4 ? 10 : 16)
                         .padding(.top, essentialTabs.isEmpty ? 16 : 8)
                         .padding(.bottom, 24)
                     }
                     // Dropping between cards still ends the drag.
                     .onDrop(of: [UTType.text], isTargeted: nil) { _ in
-                        draggingTabID = nil
+                        finishDrag()
                         return false
                     }
                     .onAppear {
                         scroller.scrollTo(tabManager.activeTabID, anchor: .center)
                     }
+                    .onDisappear { finishDrag() }
                 }
             }
         }
@@ -174,6 +233,12 @@ struct TabSwitcherView: View {
     }
 
     @Environment(\.colorScheme) private var systemColorScheme
+
+    /// Clean dark grey in Dark Mode (and Private, which forces dark) instead of pure black;
+    /// the standard grouped background in Light Mode.
+    private static let backgroundColor = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : .systemGroupedBackground
+    })
 
     // MARK: - Empty State
 
@@ -210,10 +275,24 @@ struct TabSwitcherView: View {
             }
             .accessibilityLabel(mode == .privateTabs ? "New Private Tab" : "New Tab")
 
+            Menu {
+                Picker("Tab Layout", selection: $tabLayoutRaw) {
+                    ForEach(TabLayout.allCases) { layout in
+                        Label(layout.title, systemImage: layout.systemImage).tag(layout.rawValue)
+                    }
+                }
+            } label: {
+                Image(systemName: tabLayout.systemImage)
+                    .font(.system(size: 18, weight: .regular))
+                    .frame(width: 36, height: 44)
+            }
+            .accessibilityLabel("Tab Layout")
+
             Spacer(minLength: 0)
 
+            // Private first, then Normal ("N Tabs"); only the visual order differs from `Mode.allCases`.
             Picker("Tab Group", selection: $mode.animation(.easeInOut(duration: 0.2))) {
-                ForEach(Mode.allCases) { m in
+                ForEach([Mode.privateTabs, Mode.regular]) { m in
                     Text(m == .regular ? regularTabsLabel : "Private")
                         .tag(m)
                 }
@@ -259,6 +338,7 @@ struct TabSwitcherView: View {
 /// A single Safari-style tab card: header (icon, title, close) above a page preview.
 private struct TabCardView: View {
     @ObservedObject var tab: BrowserTab
+    var layout: TabLayout = .defaultLayout
     let isActive: Bool
     let hideContent: Bool
     let onSelect: () -> Void
@@ -266,25 +346,49 @@ private struct TabCardView: View {
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
 
+    /// Live horizontal swipe; resets with a spring when the finger lifts or the gesture is cancelled
+    /// (e.g. when a long-press drag-to-reorder takes over the touch).
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.8)))
+    private var swipe = SwipeState()
+    /// Where the card flies to once a swipe (or the X) commits to closing it.
+    @State private var dismissOffset: CGFloat = 0
+    @State private var isClosing = false
+
+    private struct SwipeState {
+        var isHorizontal: Bool?
+        var dx: CGFloat = 0
+    }
+
+    private var cornerRadius: CGFloat { layout == .grid4 ? 10 : 14 }
+    private var headerHeight: CGFloat { layout == .grid4 ? 26 : 34 }
+    private var closeHitSize: CGFloat { layout == .grid4 ? 30 : 44 }
+
     private var hostLabel: String {
         guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else { return "" }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
+
+    private var totalOffset: CGFloat { swipe.dx + dismissOffset }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             preview
         }
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isActive ? Color.accentColor : Color(.separator).opacity(0.5),
-                              lineWidth: isActive ? 3 : 0.5)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        // The shadow is drawn from the plain card shape (cheap, cacheable) instead of from the whole rendered
+        // card after clipping, which forced an offscreen pass of the preview image. Same silhouette.
+        .background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
         )
-        .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(isActive ? Color.accentColor : Color(.separator).opacity(0.5),
+                              lineWidth: isActive ? (layout == .grid4 ? 2 : 3) : 0.5)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .onTapGesture(perform: onSelect)
         .contextMenu {
             if let onToggleEssential {
@@ -305,40 +409,102 @@ private struct TabCardView: View {
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Close Tab", onClose)
         .modifier(EssentialAccessibilityAction(isEssential: tab.isEssential, action: onToggleEssential))
+        // The X sits on top of the card, outside its tap / context-menu gestures, so one tap always closes.
+        .overlay(alignment: .topTrailing) { closeButton }
+        .offset(x: totalOffset)
+        .opacity(isClosing ? 0 : 1 - min(abs(totalOffset) / 320, 0.75))
+        .allowsHitTesting(!isClosing)
+        // Simultaneous so vertical scrolling, tap-to-select and long-press reordering keep working.
+        .simultaneousGesture(swipeGesture)
+    }
+
+    private var closeButton: some View {
+        Button {
+            guard !isClosing else { return }
+            onClose()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
+                .foregroundColor(.secondary)
+                .frame(width: layout == .grid4 ? 18 : 24, height: layout == .grid4 ? 18 : 24)
+                .background(Circle().fill(Color(.tertiarySystemFill)))
+                // Generous hit area: the whole top-right corner of the header.
+                .frame(width: closeHitSize, height: headerHeight, alignment: .center)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, layout == .grid4 ? 0 : 1)
+        .accessibilityLabel("Close \(hideContent ? "Private Tab" : tab.title)")
+    }
+
+    /// Horizontal swipe-to-close. Mostly-vertical drags (scrolling) are ignored.
+    private var swipeGesture: some Gesture {
+        // Global space: the card moves with the finger, so local translations would feed back and jitter.
+        DragGesture(minimumDistance: 20, coordinateSpace: .global)
+            .updating($swipe) { value, state, _ in
+                if state.isHorizontal == nil {
+                    let w = abs(value.translation.width), h = abs(value.translation.height)
+                    state.isHorizontal = w > h * 1.4
+                }
+                state.dx = state.isHorizontal == true ? value.translation.width : 0
+            }
+            .onEnded { value in
+                let w = value.translation.width, h = value.translation.height
+                guard !isClosing, abs(w) > abs(h) * 1.4 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let commits = abs(w) > 100 || (abs(predicted) > 220 && predicted.sign == w.sign)
+                guard commits else { return } // the gesture state springs back on its own
+                swipeClose(direction: w < 0 ? -1 : 1)
+            }
+    }
+
+    private func swipeClose(direction: CGFloat) {
+        isClosing = true
+        // The live swipe offset resets to 0 as the finger lifts, so the card animates
+        // from where it was released straight off-screen.
+        withAnimation(.easeOut(duration: 0.2)) {
+            dismissOffset = direction * 700
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            onClose()
+            // If the card is still on screen (e.g. the tab manager kept it), bring it back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                var reset = Transaction()
+                reset.disablesAnimations = true
+                withTransaction(reset) {
+                    dismissOffset = 0
+                    isClosing = false
+                }
+            }
+        }
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: tab.isPrivate ? "hand.raised.fill" : (tab.isSleeping ? "moon.zzz" : "globe"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.secondary)
-                .frame(width: 16)
+        HStack(spacing: layout == .grid4 ? 3 : 6) {
+            if layout != .grid4 {
+                Image(systemName: tab.isPrivate ? "hand.raised.fill" : (tab.isSleeping ? "moon.zzz" : "globe"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 16)
+            }
 
             Text(hideContent ? "Private Tab" : tab.title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: layout == .grid4 ? 10 : 13, weight: .semibold))
                 .foregroundColor(.primary)
                 .lineLimit(1)
 
             Spacer(minLength: 2)
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(Color(.tertiarySystemFill)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close \(tab.title)")
+            // Room for the X, which is drawn as an overlay above the card's gestures.
+            Color.clear.frame(width: closeHitSize - (layout == .grid4 ? 6 : 8), height: 1)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .frame(height: 34)
+        .padding(.leading, layout == .grid4 ? 6 : 10)
+        .frame(height: headerHeight)
     }
 
     private var preview: some View {
         Color(.systemBackground)
-            .aspectRatio(0.72, contentMode: .fit)
+            .aspectRatio(layout.previewAspectRatio, contentMode: .fit)
             .overlay { previewContent }
             .clipped()
     }
@@ -355,13 +521,13 @@ private struct TabCardView: View {
                 .scaledToFill()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
-            VStack(spacing: 8) {
+            VStack(spacing: layout == .grid4 ? 4 : 8) {
                 Text(String((hostLabel.isEmpty ? tab.title : hostLabel).prefix(1)).uppercased())
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .font(.system(size: layout == .grid4 ? 16 : 30, weight: .bold, design: .rounded))
                     .foregroundColor(.accentColor)
-                    .frame(width: 56, height: 56)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.secondarySystemFill)))
-                if !hostLabel.isEmpty {
+                    .frame(width: layout == .grid4 ? 30 : 56, height: layout == .grid4 ? 30 : 56)
+                    .background(RoundedRectangle(cornerRadius: layout == .grid4 ? 7 : 12, style: .continuous).fill(Color(.secondarySystemFill)))
+                if !hostLabel.isEmpty && layout != .grid4 {
                     Text(hostLabel)
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -371,6 +537,55 @@ private struct TabCardView: View {
             }
         }
     }
+}
+
+/// Tab switcher layout, persisted as `ag_tabLayout` (picked in Settings → Customization or the switcher's toolbar).
+enum TabLayout: String, CaseIterable, Identifiable {
+    case stacked, grid2, grid4
+
+    static let storageKey = "ag_tabLayout"
+    static let defaultLayout: TabLayout = .grid2
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .stacked: return "Stacked"
+        case .grid2: return "2 Columns"
+        case .grid4: return "4 Columns"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .stacked: return "rectangle.grid.1x2"
+        case .grid2: return "square.grid.2x2"
+        case .grid4: return "square.grid.4x3.fill"
+        }
+    }
+
+    var columnCount: Int {
+        switch self {
+        case .stacked: return 1
+        case .grid2: return 2
+        case .grid4: return 4
+        }
+    }
+
+    /// Horizontal spacing between columns.
+    var spacing: CGFloat { self == .grid4 ? 8 : 16 }
+
+    /// Vertical spacing between rows.
+    var rowSpacing: CGFloat {
+        switch self {
+        case .stacked: return 14
+        case .grid2: return 20
+        case .grid4: return 10
+        }
+    }
+
+    /// Width / height of the page preview: wide for full-width stacked cards, tall for grid cards.
+    var previewAspectRatio: CGFloat { self == .stacked ? 1.7 : 0.72 }
 }
 
 /// VoiceOver equivalent of the card's Pin / Unpin context-menu item.
@@ -440,11 +655,21 @@ private struct EssentialChipView: View {
     }
 }
 
-/// Live drag-to-reorder for tab cards: as a dragged card passes over another, it moves into that card's place.
+/// A drag-to-reorder in progress: the dragged tab and the grid order currently previewed on screen.
+private struct PendingTabReorder: Equatable {
+    var draggedID: UUID
+    var order: [UUID]
+}
+
+/// Live drag-to-reorder for tab cards: as a dragged card passes over another, it moves into that card's place in
+/// a local preview; the new position is committed to `BrowserTabManager` once, when the card is dropped.
 private struct TabReorderDropDelegate: DropDelegate {
     let targetID: UUID
-    let tabManager: BrowserTabManager
+    /// The grid's committed order, used when no preview exists yet.
+    let committedOrder: [UUID]
     @Binding var draggingTabID: UUID?
+    @Binding var pendingReorder: PendingTabReorder?
+    let onDrop: @MainActor () -> Void
 
     func validateDrop(info: DropInfo) -> Bool {
         MainActor.assumeIsolated { draggingTabID != nil }
@@ -453,12 +678,13 @@ private struct TabReorderDropDelegate: DropDelegate {
     func dropEntered(info: DropInfo) {
         MainActor.assumeIsolated {
             guard let dragged = draggingTabID, dragged != targetID else { return }
-            let ids = tabManager.tabs.map(\.id)
+            var ids = pendingReorder?.draggedID == dragged ? (pendingReorder?.order ?? committedOrder) : committedOrder
             guard let from = ids.firstIndex(of: dragged), let to = ids.firstIndex(of: targetID) else { return }
             // Moving forward lands just after the target, moving back just before it.
-            let beforeID: UUID? = from < to ? (to + 1 < ids.count ? ids[to + 1] : nil) : targetID
+            ids.remove(at: from)
+            ids.insert(dragged, at: to)
             withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                tabManager.moveTab(id: dragged, before: beforeID)
+                pendingReorder = PendingTabReorder(draggedID: dragged, order: ids)
             }
         }
     }
@@ -468,7 +694,7 @@ private struct TabReorderDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        MainActor.assumeIsolated { draggingTabID = nil }
+        MainActor.assumeIsolated { onDrop() }
         return true
     }
 }

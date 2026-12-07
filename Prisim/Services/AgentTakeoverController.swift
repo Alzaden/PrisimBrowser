@@ -231,7 +231,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .anthropic: return "Anthropic"
         case .google: return "Google Gemini"
         case .openrouter: return "OpenRouter"
-        case .ollama: return "Ollama / Local"
+        // Raw value stays `ollama` so saved settings keep working.
+        case .ollama: return "Local / Custom OpenAI"
         case .appleOnDevice: return "Apple On-Device"
         case .mac: return "Local Bridge"
         case .server: return "Cloud Bridge"
@@ -285,7 +286,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .anthropic: return "anthropicAPIKey"
         case .google: return "googleAPIKey"
         case .openrouter: return "openrouterAPIKey"
-        case .ollama, .appleOnDevice, .mac, .server: return nil
+        case .ollama: return "ollamaAPIKey" // Optional for this provider.
+        case .appleOnDevice, .mac, .server: return nil
         }
     }
 
@@ -295,7 +297,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .anthropic: return "sk-ant-..."
         case .google: return "AIza..."
         case .openrouter: return "sk-or-..."
-        case .ollama, .appleOnDevice, .mac, .server: return ""
+        case .ollama: return "Leave empty for Ollama / LM Studio"
+        case .appleOnDevice, .mac, .server: return ""
         }
     }
 }
@@ -627,6 +630,9 @@ final class AgentTakeoverController: ObservableObject {
     @Published var usageError: String?
 
     private var loopTask: Task<Void, Never>?
+    /// The web view the current run is driving (nil when idle). `BrowserView` keeps its tab mounted (in the window,
+    /// so WebKit doesn't throttle it) and awake even if the user switches tabs meanwhile.
+    private(set) weak var drivenWebView: WKWebView?
     /// Identifies the current run so a cancelled run's cleanup can't clobber a newer run's state.
     private var runID = UUID()
     private let settleDelayNanoseconds: UInt64 = 1_200_000_000
@@ -1001,6 +1007,8 @@ final class AgentTakeoverController: ObservableObject {
         currentReasoning = ""
         stepCount = 0
         stepLogs = []
+        // Set before `isRunning` publishes, so the view that keeps the driven tab mounted sees both together.
+        drivenWebView = webView
         isRunning = true
         statusText = config.browserUseEnabled ? "Analyzing page..." : "Sparkle is thinking..."
 
@@ -1016,6 +1024,7 @@ final class AgentTakeoverController: ObservableObject {
         loopTask?.cancel()
         loopTask = nil
         runID = UUID()
+        drivenWebView = nil
         if isRunning {
             isRunning = false
             statusText = "Stopped"
@@ -1036,6 +1045,7 @@ final class AgentTakeoverController: ObservableObject {
         defer {
             // Only the run that is still current may flip the shared state back to idle.
             if runID == thisRun {
+                drivenWebView = nil
                 isRunning = false
                 if let index = activeReplyIndex {
                     if chatMessages[index].text.isEmpty { chatMessages[index].text = "Stopped." }
@@ -1337,8 +1347,10 @@ final class AgentTakeoverController: ObservableObject {
             }
             var headers: [String: String] = [:]
             if config.provider == .ollama {
-                // Local servers need no key; ask for a complete (non-streamed) reply.
+                // Ask for a complete (non-streamed) reply. Local servers need no key, but hosted
+                // OpenAI-compatible endpoints (OpenCode Zen, Command Code, ...) take an optional one.
                 body["stream"] = false
+                if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
             } else {
                 headers["Authorization"] = "Bearer \(key)"
             }
@@ -1346,7 +1358,7 @@ final class AgentTakeoverController: ObservableObject {
                 headers["X-Title"] = "Prisim"
             }
             guard URL(string: endpoint)?.host != nil else {
-                throw agentError(-4, "Invalid Ollama / Local base URL: \(AgentDefaults.currentOllamaBaseURL)")
+                throw agentError(-4, "Invalid \(AIProvider.ollama.displayName) base URL: \(AgentDefaults.currentOllamaBaseURL)")
             }
             request = try makeJSONRequest(endpoint, headers: headers, body: body)
             if config.provider == .ollama {
