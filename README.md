@@ -103,11 +103,10 @@ To connect Sparkle AI to your local `antigravity` CLI over HTTPS with Tailscale,
 
 ---
 
-## 💬 Support & Community
+## 💬 Bugs, Support & Community
 
-Join the official **Prisim Discord** for sideloading help, Sparkle AI & Local Bridge support, bug reports, feature requests, and new `.ipa` update drops:
-
-👉 **[https://discord.gg/8jyZ5fVtjF](https://discord.gg/8jyZ5fVtjF)**
+- **Bug Reports & Feature Requests:** Open an issue directly on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** (fastest way to report bugs—no extra account needed).
+- **Update Drops & Chat (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** if you want `.ipa` release pings or casual chat.
 
 ---
 
