@@ -1,0 +1,170 @@
+name: Update AltStore Source & Landing Page
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-source:
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.draft == false && github.event.release.prerelease == false)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sync source.json and docs from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import plistlib
+          import re
+          import urllib.request
+
+          repo = os.environ["REPO"]
+          tag = os.environ.get("EVENT_TAG", "").strip()
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "User-Agent": "PrisimBrowser-SourceUpdater",
+          }
+
+          endpoint = (
+              f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+              if tag
+              else f"https://api.github.com/repos/{repo}/releases/latest"
+          )
+          req = urllib.request.Request(endpoint, headers=headers)
+          with urllib.request.urlopen(req) as resp:
+              release = json.load(resp)
+
+          tag_name = release["tag_name"]
+          version = tag_name.lstrip("v")
+          date = release.get("published_at") or release.get("created_at")
+          body = (release.get("body") or "").strip()
+
+          ipa_asset = next(
+              (a for a in release.get("assets", []) if a["name"].endswith(".ipa")),
+              None,
+          )
+          if not ipa_asset:
+              raise SystemExit(f"No .ipa asset found on release {tag_name}; skipping.")
+
+          # Clean markdown bullets for AltStore/SideStore display
+          lines = []
+          for raw in body.splitlines():
+              s = raw.strip()
+              if not s or s.startswith("## "):
+                  continue
+              s = re.sub(r"^[-*]\s+", "• ", s)
+              s = re.sub(r"\*\*(.*?)\*\*", r"\1", s)
+              s = re.sub(r"`(.*?)`", r"\1", s)
+              lines.append(s)
+          localized_desc = "\n".join(lines) if lines else f"Prisim {tag_name} release."
+
+          # Read buildVersion from Info.plist if it matches this version
+          build_version = None
+          plist_path = "Prisim/Info.plist"
+          if os.path.exists(plist_path):
+              with open(plist_path, "rb") as f:
+                  plist = plistlib.load(f)
+              if plist.get("CFBundleShortVersionString") == version:
+                  build_version = str(plist.get("CFBundleVersion", ""))
+
+          with open("source.json", "r", encoding="utf-8") as f:
+              source = json.load(f)
+
+          app = source["apps"][0]
+          versions = app.setdefault("versions", [])
+
+          if not build_version:
+              existing_builds = [int(v["buildVersion"]) for v in versions if str(v.get("buildVersion", "")).isdigit()]
+              build_version = str((max(existing_builds) + 1) if existing_builds else 1)
+
+          new_entry = {
+              "version": version,
+              "buildVersion": build_version,
+              "date": date,
+              "localizedDescription": localized_desc,
+              "downloadURL": ipa_asset["browser_download_url"],
+              "size": ipa_asset["size"],
+              "minOSVersion": "16.0",
+          }
+
+          versions = [v for v in versions if v.get("version") != version]
+          versions.insert(0, new_entry)
+          app["versions"] = versions
+
+          news_id = f"prisim-v{version.replace('.', '-')}"
+          first_line = lines[0].lstrip("• ").strip() if lines else f"Prisim {tag_name} is now available."
+          news_entry = {
+              "title": f"Prisim {tag_name} Released",
+              "identifier": news_id,
+              "caption": first_line[:140],
+              "date": date,
+              "tintColor": "#0A84FF",
+              "imageURL": f"https://raw.githubusercontent.com/{repo}/main/docs/screenshots/browser-dark-google.png",
+              "appID": app["bundleIdentifier"],
+              "url": release["html_url"],
+              "notify": True,
+          }
+          news = [n for n in source.get("news", []) if n.get("identifier") != news_id]
+          news.insert(0, news_entry)
+          source["news"] = news
+
+          with open("source.json", "w", encoding="utf-8") as f:
+              json.dump(source, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+
+          # Update docs/index.html version badge & JSON-LD
+          if os.path.exists("docs/index.html"):
+              with open("docs/index.html", "r", encoding="utf-8") as f:
+                  html = f.read()
+              html = re.sub(
+                  r'("softwareVersion":\s*")[^"]+(")',
+                  rf"\g<1>{version}\g<2>",
+                  html,
+              )
+              html = re.sub(
+                  r'(<div class="badge">)v[0-9.]+',
+                  rf"\g<1>v{version}",
+                  html,
+              )
+              with open("docs/index.html", "w", encoding="utf-8") as f:
+                  f.write(html)
+
+          # Update docs/sitemap.xml lastmod
+          if os.path.exists("docs/sitemap.xml"):
+              with open("docs/sitemap.xml", "r", encoding="utf-8") as f:
+                  sitemap = f.read()
+              lastmod = date[:10]
+              sitemap = re.sub(
+                  r"(<lastmod>)[^<]+(</lastmod>)",
+                  rf"\g<1>{lastmod}\g<2>",
+                  sitemap,
+              )
+              with open("docs/sitemap.xml", "w", encoding="utf-8") as f:
+                  f.write(sitemap)
+          PY
+
+      - name: Commit and push updates
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git add source.json docs/index.html docs/sitemap.xml
+          git commit -m "chore: update source.json for ${{ github.event.release.tag_name || 'latest release' }}"
+          git push origin main
