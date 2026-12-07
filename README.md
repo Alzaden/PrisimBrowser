@@ -11,7 +11,7 @@
 
 ## 🎬 Launch Video
 
-https://github.com/user-attachments/assets/c92c133d-5849-48cd-b511-d16e9f88c831
+https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
 
 ---
 
