@@ -12,6 +12,29 @@ struct DownloadItem: Identifiable {
     var errorMessage: String?
     /// Started from a Private tab: saved to a temporary folder that is wiped when Private Browsing ends.
     var isPrivate: Bool = false
+    /// Runs on URLSession (pausable / resumable); false for WebKit downloads (blob:, data:, POST results).
+    var isSessionDownload: Bool = false
+    /// Paused by the user (URLSession only); `resumeData` holds where it stopped, if the server allows resuming.
+    var isPaused: Bool = false
+    /// Stopped by the user before it finished; the row stays so it can be retried or deleted.
+    var isCancelled: Bool = false
+    /// URLSession resume data from a pause, stop or network failure (in memory only).
+    var resumeData: Data?
+    /// The name the page suggested (Content-Disposition), reused when the download is retried.
+    var suggestedFilename: String?
+
+    /// Running or paused: not finished, failed or stopped.
+    var isActive: Bool { !isCompleted && errorMessage == nil && !isCancelled }
+    /// Failed or stopped by the user.
+    var isFailedOrCancelled: Bool { !isCompleted && (errorMessage != nil || isCancelled) }
+    /// Can be started again: from resume data, or by fetching `sourceURL` again (http/https only).
+    /// WebKit downloads (POST results, blob:, data:) can't be replayed, so only URLSession ones qualify.
+    var canRetry: Bool {
+        guard isSessionDownload else { return false }
+        if resumeData != nil { return true }
+        guard let scheme = sourceURL?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
 }
 
 // MARK: - Collision-safe naming
@@ -153,6 +176,16 @@ final class SessionDownloadRegistry: @unchecked Sendable {
         }
     }
 
+    /// Drops persisted background records that have no live task (their transfer finished, failed or was cancelled
+    /// while Prisim wasn't running to hear about it), so they can never be matched or listed again. Records created
+    /// at or after `cutoff` are kept: their task may have been started after the task list was read.
+    func pruneBackground(keepingTaskIDs live: Set<Int>, createdBefore cutoff: Date) {
+        lock.lock(); defer { lock.unlock() }
+        let before = background.count
+        background = background.filter { live.contains($0.key) || $0.value.createdAt >= cutoff }
+        if background.count != before { persistLocked() }
+    }
+
     private func persistLocked() {
         if background.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
@@ -198,6 +231,9 @@ final class DownloadManager: NSObject, ObservableObject {
     private let registry = SessionDownloadRegistry()
     /// In-flight URLSession tasks by download item, so removing an item can cancel its transfer.
     private var sessionTasks: [UUID: URLSessionDownloadTask] = [:]
+    /// The request each URLSession download was started with (tab cookies, user agent, referrer), reused by Retry
+    /// and by Resume when the server gave no resume data.
+    private var replayRequests: [UUID: URLRequest] = [:]
     /// Background-execution grants that keep Private (ephemeral) or WebKit transfers running briefly after leaving the app.
     private var privateGraceTasks: [Int: UIBackgroundTaskIdentifier] = [:]
     private var webKitGraceTasks: [ObjectIdentifier: UIBackgroundTaskIdentifier] = [:]
@@ -320,11 +356,20 @@ final class DownloadManager: NSObject, ObservableObject {
     /// terminated are delivered, and lists the ones still running.
     func reconnectBackgroundSession() {
         let session = backgroundSession
+        let startedAt = Date()
         Task { @MainActor in
-            for case let task as URLSessionDownloadTask in await session.allTasks {
-                guard task.state == .running || task.state == .suspended,
-                      let record = registry.record(taskID: task.taskIdentifier, kind: .background),
-                      !downloads.contains(where: { $0.id == record.itemID }) else { continue }
+            let tasks = await session.allTasks
+            // Records whose task is gone (finished / cancelled while Prisim was terminated) are forgotten, never re-queued.
+            let liveIDs = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.map(\.taskIdentifier))
+            registry.pruneBackground(keepingTaskIDs: liveIDs, createdBefore: startedAt)
+            for case let task as URLSessionDownloadTask in tasks {
+                guard task.state == .running || task.state == .suspended else { continue }
+                guard let record = registry.record(taskID: task.taskIdentifier, kind: .background) else {
+                    // An orphan with nothing to deliver its file to: stop it instead of letting it re-download.
+                    task.cancel()
+                    continue
+                }
+                guard !downloads.contains(where: { $0.id == record.itemID }) else { continue }
                 let expected = task.countOfBytesExpectedToReceive
                 let progress = expected > 0 ? min(1, Double(task.countOfBytesReceived) / Double(expected)) : 0
                 let fallbackName = Self.sanitizedFilename(task.originalRequest?.url?.lastPathComponent ?? "download")
@@ -336,9 +381,12 @@ final class DownloadManager: NSObject, ObservableObject {
                     progress: progress,
                     isCompleted: false,
                     errorMessage: nil,
-                    isPrivate: false
+                    isPrivate: false,
+                    isSessionDownload: true,
+                    suggestedFilename: record.suggestedFilename
                 ))
                 sessionTasks[record.itemID] = task
+                if let request = task.originalRequest { replayRequests[record.itemID] = request }
             }
         }
     }
@@ -380,7 +428,9 @@ final class DownloadManager: NSObject, ObservableObject {
             progress: 0.0,
             isCompleted: false,
             errorMessage: nil,
-            isPrivate: isPrivate
+            isPrivate: isPrivate,
+            isSessionDownload: true,
+            suggestedFilename: cleanName
         )
         downloads.insert(item, at: 0)
 
@@ -405,12 +455,28 @@ final class DownloadManager: NSObject, ObservableObject {
             // Removed (or Private Browsing ended) while the cookies were being read.
             guard let self, self.downloads.contains(where: { $0.id == item.id }) else { return }
             let request = Self.replayRequest(for: url, cookies: cookies, userAgent: userAgent, referrer: referrer)
+            self.replayRequests[item.id] = request
             self.resumeSessionTask(request, for: item, suggestedFilename: cleanName)
         }
         return true
     }
 
-    private func resumeSessionTask(_ request: URLRequest, for item: DownloadItem, suggestedFilename: String?) {
+    /// Starts (or restarts) the URLSession transfer of `item`, from `resumeData` when given.
+    private func resumeSessionTask(
+        _ request: URLRequest?,
+        for item: DownloadItem,
+        suggestedFilename: String?,
+        resumeData: Data? = nil
+    ) {
+        let session = item.isPrivate ? privateSession : backgroundSession
+        let task: URLSessionDownloadTask
+        if let resumeData {
+            task = session.downloadTask(withResumeData: resumeData)
+        } else if let request {
+            task = session.downloadTask(with: request)
+        } else {
+            return
+        }
         let record = SessionDownloadRecord(
             itemID: item.id,
             suggestedFilename: suggestedFilename,
@@ -419,8 +485,6 @@ final class DownloadManager: NSObject, ObservableObject {
             directory: item.isPrivate ? "" : Self.regularDownloadsFolderName,
             createdAt: Date()
         )
-        let session = item.isPrivate ? privateSession : backgroundSession
-        let task = session.downloadTask(with: request)
         // Recorded before `resume()`, so even an instant completion finds its destination.
         registry.insert(record, taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
         sessionTasks[item.id] = task
@@ -489,7 +553,18 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     /// Records a URLSession download's result (the file is already in place when `destination` is set).
-    private func completeSessionDownload(_ record: SessionDownloadRecord, destination: URL?, errorMessage: String?) {
+    private func completeSessionDownload(
+        _ record: SessionDownloadRecord,
+        taskID: Int,
+        destination: URL?,
+        errorMessage: String?,
+        resumeData: Data? = nil
+    ) {
+        // A paused-then-resumed item already runs a newer task; a late report from the old one must not touch it.
+        if let current = sessionTasks[record.itemID], current.taskIdentifier != taskID {
+            if let destination { try? FileManager.default.removeItem(at: destination) }
+            return
+        }
         sessionTasks.removeValue(forKey: record.itemID)
         lastProgressPublish.removeValue(forKey: record.itemID)
         if let idx = downloads.firstIndex(where: { $0.id == record.itemID }) {
@@ -499,13 +574,19 @@ final class DownloadManager: NSObject, ObservableObject {
                 downloads[idx].progress = 1.0
                 downloads[idx].isCompleted = true
                 downloads[idx].errorMessage = nil
-            } else {
+                downloads[idx].isPaused = false
+                downloads[idx].resumeData = nil
+                replayRequests.removeValue(forKey: record.itemID)
+            } else if !downloads[idx].isPaused && !downloads[idx].isCancelled {
                 downloads[idx].errorMessage = errorMessage
+                if let resumeData { downloads[idx].resumeData = resumeData }
             }
         } else if let destination {
             if record.isPrivate {
                 // Private Browsing ended while the file was arriving.
                 try? FileManager.default.removeItem(at: destination)
+            } else if downloads.contains(where: { $0.destinationURL?.standardizedFileURL == destination.standardizedFileURL }) {
+                // Already listed (found in Documents/Downloads at launch).
             } else {
                 // Finished after iOS relaunched Prisim: list it.
                 downloads.insert(DownloadItem(
@@ -636,26 +717,118 @@ final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
+    /// Delete: stops the transfer if it's still running, deletes the file (finished or partial) and the row.
     func removeDownload(_ item: DownloadItem) {
+        cancelActive { $0.id == item.id }
         if let task = sessionTasks.removeValue(forKey: item.id) {
             registry.remove(taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
             task.cancel()
         }
-        if let url = item.destinationURL {
+        let current = downloads.first(where: { $0.id == item.id }) ?? item
+        if let url = current.destinationURL {
+            DownloadFileNamer.shared.release(url.path)
             try? FileManager.default.removeItem(at: url)
         }
         lastProgressPublish.removeValue(forKey: item.id)
+        replayRequests.removeValue(forKey: item.id)
         downloads.removeAll { $0.id == item.id }
     }
 
     /// Stops an in-flight download (URLSession or WebKit) and removes it from the list, deleting any partial file.
-    /// `removeDownload` alone only cancels URLSession transfers; a WebKit download would keep writing to disk.
     func cancelDownload(_ item: DownloadItem) {
-        cancelActive { $0.id == item.id }
-        if let path = item.destinationURL?.path {
-            DownloadFileNamer.shared.release(path)
-        }
         removeDownload(item)
+    }
+
+    /// Whether `item` is a running URLSession transfer that can be paused right now.
+    func canPause(_ item: DownloadItem) -> Bool {
+        item.isSessionDownload && item.isActive && !item.isPaused && sessionTasks[item.id] != nil
+    }
+
+    /// Pause: cancels the URLSession task keeping its resume data (when the server supports range requests).
+    func pauseDownload(_ item: DownloadItem) {
+        guard let idx = downloads.firstIndex(where: { $0.id == item.id }), downloads[idx].isActive,
+              !downloads[idx].isPaused, let task = sessionTasks[item.id] else { return }
+        downloads[idx].isPaused = true
+        stopSessionTask(task, for: item.id, kind: item.isPrivate ? .ephemeral : .background)
+    }
+
+    /// Resume a paused download: from its resume data, else from the start.
+    func resumeDownload(_ item: DownloadItem) {
+        guard let current = downloads.first(where: { $0.id == item.id }), current.isPaused else { return }
+        restart(current)
+    }
+
+    /// Stop: cancels the transfer but keeps the row (as Cancelled) so it can be retried or deleted.
+    func stopDownload(_ item: DownloadItem) {
+        guard let idx = downloads.firstIndex(where: { $0.id == item.id }), downloads[idx].isActive else { return }
+        downloads[idx].isCancelled = true
+        downloads[idx].isPaused = false
+        if let task = sessionTasks[item.id] {
+            stopSessionTask(task, for: item.id, kind: item.isPrivate ? .ephemeral : .background)
+        } else {
+            // WebKit download: cancel it and drop the partial file (it can be fetched again from its URL).
+            cancelActive { $0.id == item.id }
+            if let url = downloads[idx].destinationURL {
+                DownloadFileNamer.shared.release(url.path)
+                try? FileManager.default.removeItem(at: url)
+                downloads[idx].destinationURL = nil
+            }
+        }
+        lastProgressPublish.removeValue(forKey: item.id)
+    }
+
+    /// Retry a failed or cancelled download: from resume data when there is some, else from `sourceURL`.
+    func retryDownload(_ item: DownloadItem) {
+        guard let current = downloads.first(where: { $0.id == item.id }),
+              current.isFailedOrCancelled || (current.isCompleted && current.destinationURL.map {
+                  !FileManager.default.fileExists(atPath: $0.path)
+              } == true),
+              current.canRetry else { return }
+        restart(current)
+    }
+
+    /// Cancels a URLSession task, keeping its resume data on the item. The registry record goes right away, so
+    /// the task's own (cancelled) completion report is ignored and nothing about it outlives a relaunch.
+    private func stopSessionTask(_ task: URLSessionDownloadTask, for itemID: UUID, kind: SessionDownloadRegistry.Kind) {
+        registry.remove(taskID: task.taskIdentifier, kind: kind)
+        sessionTasks.removeValue(forKey: itemID)
+        if kind == .ephemeral { endPrivateGrace(for: task.taskIdentifier) }
+        task.cancel(byProducingResumeData: { [weak self] data in
+            Task { @MainActor in
+                guard let self, let data,
+                      let idx = self.downloads.firstIndex(where: { $0.id == itemID }) else { return }
+                self.downloads[idx].resumeData = data
+            }
+        })
+    }
+
+    /// Starts `item` again on URLSession, reusing its row.
+    private func restart(_ item: DownloadItem) {
+        guard let idx = downloads.firstIndex(where: { $0.id == item.id }) else { return }
+        let resumeData = item.resumeData
+        let request = replayRequests[item.id] ?? item.sourceURL.map { URLRequest(url: $0) }
+        guard resumeData != nil || request != nil else { return }
+        if !item.isCompleted, let url = item.destinationURL {
+            // A partial file left by a WebKit download.
+            DownloadFileNamer.shared.release(url.path)
+            try? FileManager.default.removeItem(at: url)
+        }
+        var updated = downloads[idx]
+        updated.isPaused = false
+        updated.isCancelled = false
+        updated.isCompleted = false
+        updated.errorMessage = nil
+        updated.resumeData = nil
+        updated.destinationURL = nil
+        updated.isSessionDownload = true
+        if resumeData == nil { updated.progress = 0 }
+        downloads[idx] = updated
+        resumeSessionTask(
+            request,
+            for: updated,
+            suggestedFilename: updated.suggestedFilename,
+            resumeData: resumeData
+        )
     }
 
     /// Cancels in-flight WebKit downloads matching `filter` and forgets them.
@@ -790,8 +963,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
         }
 
+        // Handled: forget the task now, so nothing about it is matched again (even if Prisim is killed before
+        // `didCompleteWithError` arrives) and a relaunch never lists or re-queues it.
+        registry.remove(taskID: downloadTask.taskIdentifier, kind: Self.kind(of: session))
+        let taskID = downloadTask.taskIdentifier
         Task { @MainActor in
-            self.completeSessionDownload(record, destination: destination, errorMessage: errorMessage)
+            self.completeSessionDownload(record, taskID: taskID, destination: destination, errorMessage: errorMessage)
         }
     }
 
@@ -800,15 +977,20 @@ extension DownloadManager: URLSessionDownloadDelegate {
         let taskID = task.taskIdentifier
         let record = registry.remove(taskID: taskID, kind: kind)
         var errorMessage: String?
+        var resumeData: Data?
         if let error = error as NSError?, error.code != NSURLErrorCancelled {
             errorMessage = error.localizedDescription
+            // A dropped connection can usually be resumed where it stopped (Retry).
+            resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         }
         Task { @MainActor in
             if kind == .ephemeral { self.endPrivateGrace(for: taskID) }
             guard let record else { return }
             if let errorMessage {
-                self.completeSessionDownload(record, destination: nil, errorMessage: errorMessage)
-            } else {
+                self.completeSessionDownload(
+                    record, taskID: taskID, destination: nil, errorMessage: errorMessage, resumeData: resumeData
+                )
+            } else if self.sessionTasks[record.itemID]?.taskIdentifier == taskID {
                 self.sessionTasks.removeValue(forKey: record.itemID)
             }
         }

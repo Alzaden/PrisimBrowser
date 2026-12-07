@@ -508,6 +508,7 @@ struct BrowserView: View {
                         // keyboard, so the drawer always ends above both the bar and the keyboard.
                         agentLayer
                         VStack(spacing: 0) {
+                            MediaDownloadBarView(tab: tabManager.activeTab)
                             BlockedRedirectBarView(tab: tabManager.activeTab)
                             TranslateBarView(tab: tabManager.activeTab)
                             if showFindInPage { findBar }
@@ -553,6 +554,7 @@ struct BrowserView: View {
                     if showFindInPage { findBar }
                     TranslateBarView(tab: tabManager.activeTab)
                     BlockedRedirectBarView(tab: tabManager.activeTab)
+                    MediaDownloadBarView(tab: tabManager.activeTab)
                     ZStack {
                         webViews(topInset: 0, bottomInset: 0)
                         privateLockOverlay
@@ -1167,6 +1169,60 @@ private struct OnDeviceTranslationHost: View {
                     configuration = TranslationSession.Configuration(source: source, target: target)
                 }
             }
+    }
+}
+
+/// Non-blocking offer shown while the tab displays a standalone PDF, video or audio file (which WebKit would
+/// otherwise only open / play): Download saves it to Downloads, X keeps viewing it in the browser.
+private struct MediaDownloadBarView: View {
+    @ObservedObject var tab: BrowserTab
+
+    var body: some View {
+        if let offer = tab.mediaDownloadOffer {
+            HStack(spacing: 10) {
+                Image(systemName: offer.isStarted ? "checkmark.circle.fill" : offer.kind.systemImage)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(offer.isStarted ? .green : .accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(offer.isStarted ? "Downloading…" : offer.kind.label)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Text(offer.filename)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 6)
+                if !offer.isStarted {
+                    Button {
+                        tab.downloadOfferedMedia()
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.bold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .accessibilityLabel("Download \(offer.filename)")
+                    Button {
+                        tab.mediaDownloadOffer = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Keep Viewing in Browser")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.bar)
+            .overlay(Divider(), alignment: .bottom)
+            .animation(.easeInOut(duration: 0.2), value: offer.isStarted)
+        }
     }
 }
 

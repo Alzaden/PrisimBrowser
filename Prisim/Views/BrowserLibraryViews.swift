@@ -180,39 +180,11 @@ struct DownloadsView: View {
                     .padding(.vertical, 24)
                 } else {
                     ForEach(downloadManager.downloads) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Image(systemName: item.isCompleted ? "doc.fill" : "arrow.down.circle.fill")
-                                    .foregroundColor(item.isCompleted ? .accentColor : .secondary)
-                                Text(item.filename)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                Spacer()
-                                if item.isCompleted, let url = item.destinationURL {
-                                    Button {
-                                        shareURL = url
-                                    } label: {
-                                        Image(systemName: "square.and.arrow.up")
-                                            .font(.system(size: 16))
-                                            .foregroundColor(.accentColor)
-                                    }
-                                }
-                            }
-
-                            if let err = item.errorMessage {
-                                Text(err)
-                                    .font(.caption)
-                                    .foregroundColor(.red)
-                            } else if !item.isCompleted {
-                                ProgressView(value: item.progress)
-                                    .tint(.accentColor)
-                            } else {
-                                Text("Saved to Files")
-                                    .font(.caption2)
-                                    .foregroundColor(.green)
-                            }
-                        }
-                        .padding(.vertical, 4)
+                        DownloadRowView(
+                            item: item,
+                            downloadManager: downloadManager,
+                            onShare: { shareURL = $0 }
+                        )
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 downloadManager.removeDownload(item)
@@ -239,6 +211,141 @@ struct DownloadsView: View {
                 }
             }
         }
+    }
+}
+
+/// One download with explicit controls for its state:
+/// running → Pause (URLSession) + Stop; paused → Resume + Stop; failed / cancelled → Retry + Delete;
+/// finished → Share / Save + Delete.
+struct DownloadRowView: View {
+    let item: DownloadItem
+    @ObservedObject var downloadManager: DownloadManager
+    let onShare: (URL) -> Void
+
+    /// A finished download whose file was moved or deleted outside Prisim (e.g. in the Files app).
+    private var isFileMissing: Bool {
+        guard item.isCompleted, let url = item.destinationURL else { return false }
+        return !FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private var iconName: String {
+        if item.isCompleted { return isFileMissing ? "doc.badge.ellipsis" : "doc.fill" }
+        if item.errorMessage != nil { return "exclamationmark.circle.fill" }
+        if item.isCancelled { return "xmark.circle.fill" }
+        if item.isPaused { return "pause.circle.fill" }
+        return "arrow.down.circle.fill"
+    }
+
+    private var iconColor: Color {
+        if item.isCompleted { return isFileMissing ? .secondary : .accentColor }
+        if item.errorMessage != nil { return .red }
+        if item.isCancelled || item.isPaused { return .orange }
+        return .secondary
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 20))
+                .foregroundColor(iconColor)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.filename)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                status
+            }
+
+            Spacer(minLength: 6)
+
+            controls
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if item.isCompleted {
+            Text(isFileMissing ? "File moved or deleted" : "Saved to Files")
+                .font(.caption2)
+                .foregroundColor(isFileMissing ? .secondary : .green)
+        } else if let err = item.errorMessage {
+            Text(err)
+                .font(.caption)
+                .foregroundColor(.red)
+                .lineLimit(2)
+        } else if item.isCancelled {
+            Text("Cancelled")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                ProgressView(value: item.progress)
+                    .tint(item.isPaused ? .orange : .accentColor)
+                Text(item.isPaused ? "Paused · \(Int(item.progress * 100))%" : "\(Int(item.progress * 100))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        HStack(spacing: 14) {
+            if item.isActive {
+                if item.isPaused {
+                    controlButton("play.fill", label: "Resume", tint: .accentColor) {
+                        downloadManager.resumeDownload(item)
+                    }
+                } else if downloadManager.canPause(item) {
+                    controlButton("pause.fill", label: "Pause", tint: .accentColor) {
+                        downloadManager.pauseDownload(item)
+                    }
+                }
+                controlButton("stop.fill", label: "Stop", tint: .red) {
+                    downloadManager.stopDownload(item)
+                }
+            } else if item.isFailedOrCancelled {
+                if item.canRetry {
+                    controlButton("arrow.clockwise", label: "Retry", tint: .accentColor) {
+                        downloadManager.retryDownload(item)
+                    }
+                }
+                deleteButton
+            } else {
+                if let url = item.destinationURL, !isFileMissing {
+                    controlButton("square.and.arrow.up", label: "Share or Save", tint: .accentColor) {
+                        onShare(url)
+                    }
+                } else if item.canRetry {
+                    controlButton("arrow.clockwise", label: "Download Again", tint: .accentColor) {
+                        downloadManager.retryDownload(item)
+                    }
+                }
+                deleteButton
+            }
+        }
+    }
+
+    private var deleteButton: some View {
+        controlButton("trash", label: "Delete", tint: .red) {
+            downloadManager.removeDownload(item)
+        }
+    }
+
+    /// Borderless so each control in the row gets its own tap (a List row would otherwise fire them all).
+    private func controlButton(_ systemImage: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(tint.opacity(0.12)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
     }
 }
 

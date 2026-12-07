@@ -86,7 +86,7 @@ struct TaskManagerView: View {
     }
 
     private var activeDownloadsCount: Int {
-        downloadManager.downloads.filter { !$0.isCompleted && $0.errorMessage == nil }.count
+        downloadManager.downloads.filter { $0.isActive && !$0.isPaused }.count
     }
 
     private var loadedExtensionsCount: Int {
@@ -333,31 +333,61 @@ struct TaskManagerView: View {
                                 Text(item.isPrivate ? "Completed (Private)" : "Completed")
                                     .font(.caption)
                                     .foregroundColor(.green)
+                            } else if item.isCancelled {
+                                Text("Cancelled")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             } else {
                                 ProgressView(value: item.progress)
+                                    .tint(item.isPaused ? .orange : .accentColor)
+                                if item.isPaused {
+                                    Text("Paused")
+                                        .font(.caption2)
+                                        .foregroundColor(.orange)
+                                }
                             }
                         }
                         Spacer()
-                        if !item.isCompleted && item.errorMessage == nil {
-                            Button("Cancel", role: .destructive) {
-                                downloadManager.cancelDownload(item)
-                            }
-                            .font(.caption.weight(.semibold))
-                        } else {
-                            Button {
-                                downloadManager.removeDownload(item)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        downloadControls(for: item)
                     }
                 }
             }
         } header: {
             Text("Downloads (\(downloadManager.downloads.count))")
         }
+    }
+
+    /// Pause / Resume (URLSession transfers) and Stop for active downloads; Retry for failed or cancelled ones;
+    /// Remove for the rest. Borderless, so each button in the row takes its own tap.
+    @ViewBuilder
+    private func downloadControls(for item: DownloadItem) -> some View {
+        HStack(spacing: 12) {
+            if item.isActive {
+                if item.isPaused {
+                    rowIconButton("play.fill", label: "Resume", tint: .accentColor) { downloadManager.resumeDownload(item) }
+                } else if downloadManager.canPause(item) {
+                    rowIconButton("pause.fill", label: "Pause", tint: .accentColor) { downloadManager.pauseDownload(item) }
+                }
+                rowIconButton("stop.fill", label: "Stop", tint: .red) { downloadManager.stopDownload(item) }
+            } else {
+                if item.isFailedOrCancelled && item.canRetry {
+                    rowIconButton("arrow.clockwise", label: "Retry", tint: .accentColor) { downloadManager.retryDownload(item) }
+                }
+                rowIconButton("xmark.circle.fill", label: "Remove", tint: .secondary) { downloadManager.removeDownload(item) }
+            }
+        }
+    }
+
+    private func rowIconButton(_ systemImage: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
     }
 
     // MARK: - Background Services

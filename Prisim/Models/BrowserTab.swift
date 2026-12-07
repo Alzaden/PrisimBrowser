@@ -233,6 +233,20 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var pendingExternalURL: URL?
     /// A cross-site redirect the page attempted on its own (no recent touch); the user can open it anyway.
     @Published var blockedRedirectURL: URL?
+    /// The page showing is a standalone PDF / video / audio file WebKit displays itself: `BrowserView` offers to
+    /// download it (non-blocking bar). Set when that document commits, cleared by the next commit.
+    @Published var mediaDownloadOffer: MediaDownloadOffer?
+    /// Offer for the main-frame response being loaded; becomes `mediaDownloadOffer` once it commits.
+    private var pendingMediaOffer: MediaDownloadOffer?
+    /// URLs that turned out to be downloads (not pages) in this tab. They are never shown as the tab's address,
+    /// saved by `TabSessionStore`, or reloaded when the tab wakes, so relaunching never starts them again.
+    private var downloadOnlyURLs = Set<URL>()
+    /// The address of the last document that actually committed in this tab.
+    private var lastCommittedURL: URL?
+    /// Set on tabs restored at launch (and by `sleep()`): their next initial load replays a saved address.
+    var replaysSavedAddress = false
+    /// True while that replayed load is in flight: if it turns out to be a download, it is dropped, not re-downloaded.
+    private var isReplayingSavedAddress = false
     /// The last main-frame load failed (offline, host not found, ...): `BrowserView` shows an error panel over the
     /// page. Cleared when a page commits. See `BrowserPageError`.
     @Published var pageError: BrowserPageError?
@@ -343,7 +357,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     func startInitialLoadIfNeeded() {
         guard let url = pendingInitialURL else { return }
         pendingInitialURL = nil
+        let replaying = replaysSavedAddress
+        replaysSavedAddress = false
         if webView.url == nil && !webView.isLoading {
+            isReplayingSavedAddress = replaying
             appLoad(url)
         }
     }
@@ -363,8 +380,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if let url = wv.url?.absoluteString, url != self.urlString {
-                        self.urlString = url
+                    // A URL that turned out to be a download never becomes the tab's address (or saved session).
+                    if let current = wv.url, !self.isDownloadOnly(current), current.absoluteString != self.urlString {
+                        self.urlString = current.absoluteString
                         if self.translatedLanguage != nil { self.translatedLanguage = nil }
                         if self.translateError != nil { self.translateError = nil }
                         if self.onDeviceTranslationJob != nil { self.onDeviceTranslationJob = nil }
@@ -416,6 +434,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
         if let targetURL {
             pendingInitialURL = nil
+            isReplayingSavedAddress = false
             appLoad(targetURL)
         }
     }
@@ -811,6 +830,49 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
 /// The text collected from one page, waiting for Apple's translation session. Each text's index is the id the
 /// page script knows its text node by.
+/// A standalone PDF / video / audio document the tab is showing, which the user can download (see
+/// `BrowserTab.mediaDownloadOffer`).
+struct MediaDownloadOffer: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case pdf, video, audio
+
+        init?(mimeType mime: String) {
+            if mime == "application/pdf" || mime == "application/x-pdf" {
+                self = .pdf
+            } else if mime.hasPrefix("video/") {
+                self = .video
+            } else if mime.hasPrefix("audio/") {
+                self = .audio
+            } else {
+                return nil
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .pdf: return "doc.richtext"
+            case .video: return "film"
+            case .audio: return "music.note"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .pdf: return "PDF"
+            case .video: return "Video"
+            case .audio: return "Audio"
+            }
+        }
+    }
+
+    let id = UUID()
+    let url: URL
+    let filename: String
+    let kind: Kind
+    /// Download tapped: the bar shows a short confirmation before it hides.
+    var isStarted = false
+}
+
 struct OnDeviceTranslationJob: Equatable {
     let id = UUID()
     /// BCP-47 code of the page's language, as detected on the device.
@@ -948,6 +1010,7 @@ extension BrowserTab: WKNavigationDelegate {
         }
         rememberRequestMethod(of: navigationAction.request)
         if navigationAction.shouldPerformDownload {
+            if isMainFrame { noteDownloadOnly(navigationAction.request.url) }
             // Replayable (http/https GET) downloads run on URLSession so they keep going in the background;
             // everything else (blob:, data:, POST) stays a WebKit download.
             if downloadManager?.startSessionDownload(
@@ -1109,6 +1172,16 @@ extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // A new document: its blocked-tracker count starts from zero.
         resetBlockedResources()
+        isReplayingSavedAddress = false
+        if let url = webView.url {
+            // A document committed, so this address is a page (even if it once served a download).
+            downloadOnlyURLs.remove(url)
+            lastCommittedURL = url
+            if urlString != url.absoluteString { urlString = url.absoluteString }
+        }
+        // A standalone PDF / media document gets its Download offer; any other page drops the previous one.
+        mediaDownloadOffer = pendingMediaOffer
+        pendingMediaOffer = nil
         if let host = webView.url?.host?.lowercased() { pendingUpgradeHosts.remove(host) }
         blockedRedirectURL = nil
         pageError = nil
@@ -1117,7 +1190,20 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let replaying = navigationResponse.isForMainFrame && isReplayingSavedAddress
+        if navigationResponse.isForMainFrame {
+            isReplayingSavedAddress = false
+            pendingMediaOffer = mediaOffer(for: navigationResponse)
+        }
         if !navigationResponse.canShowMIMEType {
+            if navigationResponse.isForMainFrame { noteDownloadOnly(navigationResponse.response.url) }
+            if replaying {
+                // A restored / woken tab whose saved address is a file (saved by an older version): the file was
+                // already downloaded when it was first opened, so don't fetch it all over again.
+                print("[BrowserTab] Skipped re-downloading a restored tab's address.")
+                decisionHandler(.cancel)
+                return
+            }
             // A response to a GET is fetched again on URLSession (background session for regular tabs, ephemeral for
             // Private ones); the response to a POST can't be replayed, so WebKit downloads that one.
             if let url = navigationResponse.response.url,
@@ -1146,6 +1232,65 @@ extension BrowserTab: WKNavigationDelegate {
         } else {
             if nonGETRequestURLs.count >= 32 { nonGETRequestURLs.removeAll() }
             nonGETRequestURLs.insert(url)
+        }
+    }
+
+    /// Remembers that `url` is a download, not a page, and takes it off the address bar (and so out of the saved
+    /// tabs): the tab keeps showing its last real page, or is blank if it never had one.
+    private func noteDownloadOnly(_ url: URL?) {
+        guard let url else { return }
+        if downloadOnlyURLs.count >= 32 { downloadOnlyURLs.removeAll() }
+        downloadOnlyURLs.insert(url)
+        // After WebKit has processed the cancelled / diverted navigation (it may restore its own `url`).
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let current = URL(string: self.urlString), self.isDownloadOnly(current) else { return }
+            let fallback = self.liveWebView?.url.flatMap { self.isDownloadOnly($0) ? nil : $0 } ?? self.lastCommittedURL
+            self.urlString = fallback?.absoluteString ?? ""
+            if fallback == nil, self.title == current.host || self.title == current.absoluteString {
+                self.title = self.isPrivate ? "Private Tab" : "New Tab"
+            }
+        }
+    }
+
+    func isDownloadOnly(_ url: URL) -> Bool {
+        downloadOnlyURLs.contains(url)
+    }
+
+    /// The Download offer for a main-frame response WebKit will display itself: a PDF, or a standalone video /
+    /// audio file. Nil for HTML and everything else (embedded media never reaches this: it isn't a main-frame
+    /// navigation), and for responses to form posts, which can't be fetched again.
+    private func mediaOffer(for response: WKNavigationResponse) -> MediaDownloadOffer? {
+        guard response.isForMainFrame, response.canShowMIMEType,
+              let url = response.response.url,
+              let scheme = url.scheme?.lowercased(), ["http", "https", "blob", "data"].contains(scheme),
+              !nonGETRequestURLs.contains(url),
+              let mime = response.response.mimeType?.lowercased(),
+              let kind = MediaDownloadOffer.Kind(mimeType: mime) else { return nil }
+        let raw = response.response.suggestedFilename ?? url.lastPathComponent
+        return MediaDownloadOffer(url: url, filename: DownloadManager.sanitizedFilename(raw), kind: kind)
+    }
+
+    /// Downloads the PDF / media file this tab is showing (from `mediaDownloadOffer`).
+    func downloadOfferedMedia() {
+        guard var offer = mediaDownloadOffer, !offer.isStarted, let downloadManager else { return }
+        let request = URLRequest(url: offer.url)
+        let started = downloadManager.startSessionDownload(
+            request: request, suggestedFilename: offer.filename, from: webView, isPrivate: isPrivate
+        )
+        if !started {
+            // blob: / data: documents: WebKit downloads those itself.
+            let filename = offer.filename
+            let isPrivate = isPrivate
+            webView.startDownload(using: request) { [weak downloadManager] download in
+                downloadManager?.track(download, suggestedFilename: filename, isPrivate: isPrivate)
+            }
+        }
+        offer.isStarted = true
+        mediaDownloadOffer = offer
+        // The bar confirms briefly, then gets out of the way.
+        let offerID = offer.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if self?.mediaDownloadOffer?.id == offerID { self?.mediaDownloadOffer = nil }
         }
     }
 
@@ -1396,8 +1541,12 @@ extension BrowserTab {
     }
 
     /// The address to restore / persist: the live page's, else the saved one. Never creates a web view.
+    /// Addresses that turned out to be downloads are skipped (falling back to the last real page), so a saved or
+    /// sleeping tab never starts a download again when it's restored or woken.
     var restorableURL: URL? {
-        loadedWebView?.url ?? pendingInitialURL ?? URL(string: urlString)
+        let candidates = [loadedWebView?.url, pendingInitialURL, URL(string: urlString), lastCommittedURL]
+        for case let url? in candidates where !isDownloadOnly(url) { return url }
+        return nil
     }
 
     /// Builds the tab's web view from `webViewConfiguration`, wires its delegates and installs the KVO observers.
@@ -1421,7 +1570,7 @@ extension BrowserTab {
     private func releaseWebView() {
         // The tab may have been selected (or slept) while the preview was being taken.
         guard !isSleeping, !isFrontmost, let old = loadedWebView else { return }
-        let savedURL = old.url ?? pendingInitialURL ?? URL(string: urlString)
+        let savedURL = restorableURL
         dismissPendingDialog()
         old.stopLoading()
         observations.forEach { $0.invalidate() }
@@ -1444,6 +1593,7 @@ extension BrowserTab {
         translateError = nil
         onDeviceTranslationJob = nil
         pendingInitialURL = savedURL
+        replaysSavedAddress = savedURL != nil
         isSleeping = true
         // Views host `tab.webView` per tab without observing each tab; have them pick up the new instance.
         tabManager?.objectWillChange.send()

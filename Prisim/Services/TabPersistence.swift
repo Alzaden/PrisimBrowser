@@ -109,6 +109,8 @@ final class TabSessionStore {
             if !title.isEmpty { tab.title = title }
             tab.isEssential = saved.isEssential
             tab.snapshot = loadSnapshot(for: saved.id)
+            // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
+            tab.replaysSavedAddress = true
             tabs.append(tab)
         }
 

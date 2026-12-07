@@ -177,15 +177,15 @@ struct TabSwitcherView: View {
                                             tabManager.closeTab(tab)
                                         }
                                     },
-                                    onToggleEssential: essentialToggle(for: tab)
+                                    onToggleEssential: essentialToggle(for: tab),
+                                    onDragStart: {
+                                        // A previous drag that ended outside the grid still has its preview: keep it.
+                                        commitPendingReorder()
+                                        draggingTabID = tab.id
+                                        return NSItemProvider(object: tab.id.uuidString as NSString)
+                                    }
                                 )
                                 .id(tab.id)
-                                .onDrag {
-                                    // A previous drag that ended outside the grid still has its preview: keep it.
-                                    commitPendingReorder()
-                                    draggingTabID = tab.id
-                                    return NSItemProvider(object: tab.id.uuidString as NSString)
-                                }
                                 .onDrop(
                                     of: [UTType.text],
                                     delegate: TabReorderDropDelegate(
@@ -345,6 +345,8 @@ private struct TabCardView: View {
     let onClose: () -> Void
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
+    /// Long-press drag-to-reorder. Attached to the card underneath the X, so it never competes for the X's touch.
+    var onDragStart: (() -> NSItemProvider)? = nil
 
     /// Live horizontal swipe; resets with a spring when the finger lifts or the gesture is cancelled
     /// (e.g. when a long-press drag-to-reorder takes over the touch).
@@ -409,32 +411,40 @@ private struct TabCardView: View {
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Close Tab", onClose)
         .modifier(EssentialAccessibilityAction(isEssential: tab.isEssential, action: onToggleEssential))
-        // The X sits on top of the card, outside its tap / context-menu gestures, so one tap always closes.
+        // Long-press reordering and the swipe-to-close drag belong to the card body only. Attached to the whole
+        // view (X included) they raced the X for its touch, so a tap on it could be eaten as a drag start.
+        .modifier(OptionalDragSource(provider: onDragStart))
+        // Simultaneous so vertical scrolling, tap-to-select and long-press reordering keep working.
+        .simultaneousGesture(swipeGesture)
+        // The X sits on top of the card, outside all of the card's gestures, so one tap always closes.
         .overlay(alignment: .topTrailing) { closeButton }
         .offset(x: totalOffset)
         .opacity(isClosing ? 0 : 1 - min(abs(totalOffset) / 320, 0.75))
         .allowsHitTesting(!isClosing)
-        // Simultaneous so vertical scrolling, tap-to-select and long-press reordering keep working.
-        .simultaneousGesture(swipeGesture)
     }
 
+    /// A tap target rather than a `Button`: a high-priority tap fires on touch-up even inside the scroll view and
+    /// next to the card's drag / long-press recognizers, with no highlight delay.
     private var closeButton: some View {
-        Button {
-            guard !isClosing else { return }
-            onClose()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
-                .foregroundColor(.secondary)
-                .frame(width: layout == .grid4 ? 18 : 24, height: layout == .grid4 ? 18 : 24)
-                .background(Circle().fill(Color(.tertiarySystemFill)))
-                // Generous hit area: the whole top-right corner of the header.
-                .frame(width: closeHitSize, height: headerHeight, alignment: .center)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.trailing, layout == .grid4 ? 0 : 1)
-        .accessibilityLabel("Close \(hideContent ? "Private Tab" : tab.title)")
+        Image(systemName: "xmark")
+            .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
+            .foregroundColor(.secondary)
+            .frame(width: layout == .grid4 ? 18 : 24, height: layout == .grid4 ? 18 : 24)
+            .background(Circle().fill(Color(.tertiarySystemFill)))
+            // Generous hit area: the whole top-right corner of the header.
+            .frame(width: closeHitSize, height: headerHeight, alignment: .center)
+            .contentShape(Rectangle())
+            .highPriorityGesture(TapGesture().onEnded(closeFromButton))
+            .padding(.trailing, layout == .grid4 ? 0 : 1)
+            .accessibilityElement()
+            .accessibilityLabel("Close \(hideContent ? "Private Tab" : tab.title)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { closeFromButton() }
+    }
+
+    private func closeFromButton() {
+        guard !isClosing else { return }
+        onClose()
     }
 
     /// Horizontal swipe-to-close. Mostly-vertical drags (scrolling) are ignored.
@@ -597,6 +607,19 @@ private struct EssentialAccessibilityAction: ViewModifier {
     func body(content: Content) -> some View {
         if let action {
             content.accessibilityAction(named: isEssential ? "Unpin from Essentials" : "Pin to Essentials", action)
+        } else {
+            content
+        }
+    }
+}
+
+/// `onDrag` only when a provider is given.
+private struct OptionalDragSource: ViewModifier {
+    let provider: (() -> NSItemProvider)?
+
+    func body(content: Content) -> some View {
+        if let provider {
+            content.onDrag(provider)
         } else {
             content
         }
