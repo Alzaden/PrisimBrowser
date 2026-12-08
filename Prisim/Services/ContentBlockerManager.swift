@@ -712,6 +712,10 @@ final class ContentBlockerManager: ObservableObject {
     func applyCurrentRules(to controller: WKUserContentController, userscripts: [WKUserScript] = []) {
         controller.removeAllContentRuleLists()
         controller.removeAllUserScripts()
+        // iOS 15 only: missing modern built-ins (structuredClone, Array/Set methods, …). Never added on iOS 16+.
+        if #unavailable(iOS 16.0) {
+            controller.addUserScript(LegacyWebKitPolyfills.userScript)
+        }
 
         controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
         if let consent = activeConsentMainFrame() {
@@ -3035,4 +3039,423 @@ extension CustomBlocklistManager {
         if let error = status.error { lines.append("Last compile error: \(error)") }
         return lines
     }
+}
+
+// MARK: - iOS 15 WebKit polyfills
+
+/// Small JavaScript polyfills for stock iOS 15 WebKit, so sites built for newer Safari (github.com, browserbench.org,
+/// …) don't fail on a missing built-in. Injected **only** when running on iOS 15 (`applyCurrentRules`, guarded by
+/// `#unavailable(iOS 16.0)`); iOS 16+ never sees it. Every polyfill is guarded, so a native implementation (iOS 15.4+
+/// has several of these) or one added by a tweak is never replaced.
+///
+/// The source must stay ES2020 (iOS 15.0 JavaScriptCore): `var` / `function`, no `??=` / `||=`, class fields, `#private`
+/// names, numeric separators, `.at()` or other built-ins it is itself polyfilling. It sits between the BEGIN/END markers
+/// so `scripts/test_ios15_polyfills.sh` can extract and test it on macOS JavaScriptCore with the natives removed.
+enum LegacyWebKitPolyfills {
+    static let userScript = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
+    // BEGIN LegacyWebKitPolyfills
+    static let source = #"""
+(function () {
+  'use strict';
+  var G = typeof globalThis !== 'undefined' ? globalThis : window;
+  var defineProperty = Object.defineProperty;
+  var hasOwnProperty = Object.prototype.hasOwnProperty;
+  var toStringTag = Object.prototype.toString;
+
+  // Adds a non-enumerable method only when it is missing.
+  function def(target, name, fn) {
+    if (!target || name in target) return;
+    try { defineProperty(fn, 'name', { value: name, configurable: true }); } catch (e) {}
+    try { defineProperty(target, name, { value: fn, writable: true, configurable: true, enumerable: false }); } catch (e) {}
+  }
+  function toInt(n) {
+    n = Number(n);
+    if (n !== n || n === 0) return 0;
+    if (n === Infinity || n === -Infinity) return n;
+    return n < 0 ? Math.ceil(n) : Math.floor(n);
+  }
+  function toObject(value, method) {
+    if (value === null || value === undefined) throw new TypeError(method + ' called on null or undefined');
+    return Object(value);
+  }
+  function lengthOf(o) {
+    var len = toInt(o.length);
+    return len <= 0 ? 0 : Math.min(len, 9007199254740991);
+  }
+  function relativeIndex(index, len) {
+    var k = toInt(index);
+    return k >= 0 ? k : len + k;
+  }
+  function requireCallable(fn, method) {
+    if (typeof fn !== 'function') throw new TypeError(method + ': argument is not a function');
+  }
+  function copyOf(o, len) {
+    var a = new Array(len);
+    for (var i = 0; i < len; i++) a[i] = o[i];
+    return a;
+  }
+
+  // Object.hasOwn
+  def(Object, 'hasOwn', function (object, key) {
+    return hasOwnProperty.call(toObject(object, 'Object.hasOwn'), key);
+  });
+
+  // Array.prototype: at, findLast, findLastIndex, toReversed, toSorted, toSpliced, with
+  var AP = Array.prototype;
+  var arrayMethods = {
+    at: function (index) {
+      var o = toObject(this, 'Array.prototype.at');
+      var len = lengthOf(o);
+      var k = relativeIndex(index, len);
+      return k < 0 || k >= len ? undefined : o[k];
+    },
+    findLast: function (predicate) {
+      var o = toObject(this, 'Array.prototype.findLast');
+      requireCallable(predicate, 'Array.prototype.findLast');
+      for (var i = lengthOf(o) - 1; i >= 0; i--) {
+        if (predicate.call(arguments[1], o[i], i, o)) return o[i];
+      }
+      return undefined;
+    },
+    findLastIndex: function (predicate) {
+      var o = toObject(this, 'Array.prototype.findLastIndex');
+      requireCallable(predicate, 'Array.prototype.findLastIndex');
+      for (var i = lengthOf(o) - 1; i >= 0; i--) {
+        if (predicate.call(arguments[1], o[i], i, o)) return i;
+      }
+      return -1;
+    },
+    toReversed: function () {
+      var o = toObject(this, 'Array.prototype.toReversed');
+      var len = lengthOf(o);
+      var a = new Array(len);
+      for (var i = 0; i < len; i++) a[i] = o[len - 1 - i];
+      return a;
+    },
+    toSorted: function (compare) {
+      if (compare !== undefined) requireCallable(compare, 'Array.prototype.toSorted');
+      var o = toObject(this, 'Array.prototype.toSorted');
+      return copyOf(o, lengthOf(o)).sort(compare);
+    },
+    toSpliced: function (start, skipCount) {
+      var o = toObject(this, 'Array.prototype.toSpliced');
+      var a = copyOf(o, lengthOf(o));
+      AP.splice.apply(a, arguments);
+      return a;
+    },
+    with: function (index, value) {
+      var o = toObject(this, 'Array.prototype.with');
+      var len = lengthOf(o);
+      var k = relativeIndex(index, len);
+      if (k < 0 || k >= len) throw new RangeError('Array.prototype.with: index out of range');
+      var a = copyOf(o, len);
+      a[k] = value;
+      return a;
+    }
+  };
+  Object.keys(arrayMethods).forEach(function (name) {
+    if (name in AP) return;
+    def(AP, name, arrayMethods[name]);
+    try { var unscopables = AP[Symbol.unscopables]; if (unscopables) unscopables[name] = true; } catch (e) {}
+  });
+
+  // String.prototype.at
+  def(String.prototype, 'at', function (index) {
+    var s = String(toObject(this, 'String.prototype.at'));
+    var k = relativeIndex(index, s.length);
+    return k < 0 || k >= s.length ? undefined : s.charAt(k);
+  });
+
+  // %TypedArray%.prototype: at, findLast, findLastIndex, toReversed, toSorted, with
+  if (typeof Int8Array === 'function') {
+    var TAP = Object.getPrototypeOf(Int8Array.prototype);
+    var sameType = function (ta) { return new ta.constructor(ta); };
+    def(TAP, 'at', function (index) {
+      var len = this.length;
+      var k = relativeIndex(index, len);
+      return k < 0 || k >= len ? undefined : this[k];
+    });
+    def(TAP, 'findLast', function (predicate) {
+      requireCallable(predicate, '%TypedArray%.prototype.findLast');
+      for (var i = this.length - 1; i >= 0; i--) {
+        if (predicate.call(arguments[1], this[i], i, this)) return this[i];
+      }
+      return undefined;
+    });
+    def(TAP, 'findLastIndex', function (predicate) {
+      requireCallable(predicate, '%TypedArray%.prototype.findLastIndex');
+      for (var i = this.length - 1; i >= 0; i--) {
+        if (predicate.call(arguments[1], this[i], i, this)) return i;
+      }
+      return -1;
+    });
+    def(TAP, 'toReversed', function () { return sameType(this).reverse(); });
+    def(TAP, 'toSorted', function (compare) {
+      if (compare !== undefined) requireCallable(compare, '%TypedArray%.prototype.toSorted');
+      return sameType(this).sort(compare);
+    });
+    def(TAP, 'with', function (index, value) {
+      var len = this.length;
+      var k = relativeIndex(index, len);
+      if (k < 0 || k >= len) throw new RangeError('%TypedArray%.prototype.with: index out of range');
+      var a = sameType(this);
+      a[k] = value;
+      return a;
+    });
+  }
+
+  // structuredClone (synchronous deep copy; `transfer` is ignored)
+  if (typeof G.structuredClone !== 'function') {
+    var cloneError = function (what) {
+      var message = what + ' could not be cloned.';
+      try { return new DOMException(message, 'DataCloneError'); } catch (e) { return new TypeError(message); }
+    };
+    var errorTypes = {
+      Error: Error, EvalError: EvalError, RangeError: RangeError, ReferenceError: ReferenceError,
+      SyntaxError: SyntaxError, TypeError: TypeError, URIError: URIError
+    };
+    var cloneProperties = function (from, to, seen) {
+      var keys = Object.keys(from);
+      for (var i = 0; i < keys.length; i++) to[keys[i]] = clone(from[keys[i]], seen);
+      return to;
+    };
+    var clone = function (value, seen) {
+      var type = typeof value;
+      if (type === 'function') throw cloneError('A function');
+      if (type === 'symbol') throw cloneError('A symbol');
+      if (value === null || type !== 'object') return value;
+      if (seen.has(value)) return seen.get(value);
+      var tag = toStringTag.call(value).slice(8, -1);
+      var out;
+      switch (tag) {
+        case 'Array':
+          out = new Array(value.length);
+          seen.set(value, out);
+          return cloneProperties(value, out, seen);
+        case 'Object':
+        case 'Arguments':
+          out = {};
+          seen.set(value, out);
+          return cloneProperties(value, out, seen);
+        case 'Date': out = new Date(value.getTime()); break;
+        case 'RegExp': out = new RegExp(value.source, value.flags); break;
+        case 'Boolean': out = Object(Boolean.prototype.valueOf.call(value)); break;
+        case 'Number': out = Object(Number.prototype.valueOf.call(value)); break;
+        case 'String': out = Object(String.prototype.valueOf.call(value)); break;
+        case 'BigInt': out = Object(BigInt.prototype.valueOf.call(value)); break;
+        case 'ArrayBuffer': out = value.slice(0); break;
+        case 'DataView':
+          out = new DataView(clone(value.buffer, seen), value.byteOffset, value.byteLength);
+          break;
+        case 'Map':
+          out = new Map();
+          seen.set(value, out);
+          value.forEach(function (v, k) { out.set(clone(k, seen), clone(v, seen)); });
+          return out;
+        case 'Set':
+          out = new Set();
+          seen.set(value, out);
+          value.forEach(function (v) { out.add(clone(v, seen)); });
+          return out;
+        case 'Error':
+          var ErrorType = hasOwnProperty.call(errorTypes, value.name) ? errorTypes[value.name] : Error;
+          out = new ErrorType(value.message);
+          seen.set(value, out);
+          if (typeof value.stack === 'string') out.stack = value.stack;
+          if ('cause' in value) out.cause = clone(value.cause, seen);
+          return out;
+        case 'Blob':
+        case 'File':
+        case 'FileList':
+          out = value; // immutable: sharing is equivalent to copying
+          break;
+        case 'ImageData':
+          out = new ImageData(new Uint8ClampedArray(value.data), value.width, value.height);
+          break;
+        default:
+          if (ArrayBuffer.isView(value)) {
+            out = new value.constructor(clone(value.buffer, seen), value.byteOffset, value.length);
+            break;
+          }
+          throw cloneError(tag + ' object');
+      }
+      seen.set(value, out);
+      return out;
+    };
+    def(G, 'structuredClone', function (value) {
+      if (arguments.length === 0) throw new TypeError('structuredClone requires 1 argument');
+      return clone(value, new Map());
+    });
+  }
+
+  // crypto.randomUUID
+  var cryptoObject = G.crypto;
+  if (cryptoObject && typeof cryptoObject.getRandomValues === 'function' && typeof cryptoObject.randomUUID !== 'function') {
+    var cryptoTarget = typeof Crypto === 'function' && cryptoObject instanceof Crypto ? Crypto.prototype : cryptoObject;
+    def(cryptoTarget, 'randomUUID', function () {
+      var b = cryptoObject.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      var hex = '';
+      for (var i = 0; i < 16; i++) {
+        hex += (b[i] + 0x100).toString(16).slice(1);
+        if (i === 3 || i === 5 || i === 7 || i === 9) hex += '-';
+      }
+      return hex;
+    });
+  }
+
+  // AbortSignal.timeout / AbortSignal.any
+  if (typeof AbortSignal === 'function' && typeof AbortController === 'function') {
+    var makeDOMException = function (message, name) {
+      try { return new DOMException(message, name); } catch (e) { var error = new Error(message); error.name = name; return error; }
+    };
+    def(AbortSignal, 'timeout', function (milliseconds) {
+      var ms = Number(milliseconds);
+      if (!isFinite(ms) || ms < 0) throw new TypeError('AbortSignal.timeout: invalid timeout');
+      var controller = new AbortController();
+      setTimeout(function () {
+        controller.abort(makeDOMException('The operation timed out.', 'TimeoutError'));
+      }, ms);
+      return controller.signal;
+    });
+    def(AbortSignal, 'any', function (signals) {
+      var controller = new AbortController();
+      var list = Array.from(signals);
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].aborted) {
+          controller.abort(list[i].reason);
+          return controller.signal;
+        }
+      }
+      list.forEach(function (signal) {
+        signal.addEventListener('abort', function () {
+          if (!controller.signal.aborted) controller.abort(signal.reason);
+        }, { once: true });
+      });
+      return controller.signal;
+    });
+  }
+
+  // Set.prototype: union, intersection, difference, symmetricDifference, isSubsetOf, isSupersetOf, isDisjointFrom
+  if (typeof Set === 'function') {
+    var SP = Set.prototype;
+    var setHas = SP.has;
+    var requireSet = function (value, method) {
+      if (toStringTag.call(value) !== '[object Set]') throw new TypeError('Set.prototype.' + method + ' called on a non-Set');
+      return value;
+    };
+    // GetSetRecord: anything with a numeric size, has() and keys() (a Set, a Map, or a set-like object).
+    var setRecord = function (other, method) {
+      if (other === null || (typeof other !== 'object' && typeof other !== 'function')) {
+        throw new TypeError('Set.prototype.' + method + ': argument is not set-like');
+      }
+      var size = Number(other.size);
+      if (size !== size) throw new TypeError('Set.prototype.' + method + ': size is not a number');
+      size = toInt(size);
+      if (size < 0) throw new RangeError('Set.prototype.' + method + ': size is negative');
+      var has = other.has;
+      var keys = other.keys;
+      requireCallable(has, 'Set.prototype.' + method + ' (has)');
+      requireCallable(keys, 'Set.prototype.' + method + ' (keys)');
+      return {
+        size: size,
+        has: function (value) { return !!has.call(other, value); },
+        // Calls `fn` for each key; stops (closing the iterator) when `fn` returns false.
+        each: function (fn) {
+          var iterator = keys.call(other);
+          if (iterator === null || typeof iterator !== 'object') throw new TypeError('keys() did not return an object');
+          for (var step = iterator.next(); !step.done; step = iterator.next()) {
+            if (fn(step.value === 0 ? 0 : step.value) === false) {
+              if (typeof iterator.return === 'function') iterator.return();
+              return false;
+            }
+          }
+          return true;
+        }
+      };
+    };
+    // Iterates this set; stops when `fn` returns false.
+    var eachOwn = function (set, fn) {
+      for (var it = set.values(), step = it.next(); !step.done; step = it.next()) {
+        if (fn(step.value) === false) return false;
+      }
+      return true;
+    };
+    def(SP, 'union', function (other) {
+      requireSet(this, 'union');
+      var record = setRecord(other, 'union');
+      var result = new Set(this);
+      record.each(function (key) { result.add(key); });
+      return result;
+    });
+    def(SP, 'intersection', function (other) {
+      var self = requireSet(this, 'intersection');
+      var record = setRecord(other, 'intersection');
+      var result = new Set();
+      if (self.size <= record.size) {
+        eachOwn(self, function (key) { if (record.has(key)) result.add(key); });
+      } else {
+        record.each(function (key) { if (setHas.call(self, key)) result.add(key); });
+      }
+      return result;
+    });
+    def(SP, 'difference', function (other) {
+      var self = requireSet(this, 'difference');
+      var record = setRecord(other, 'difference');
+      var result = new Set(self);
+      if (self.size <= record.size) {
+        eachOwn(self, function (key) { if (record.has(key)) result.delete(key); });
+      } else {
+        record.each(function (key) { result.delete(key); });
+      }
+      return result;
+    });
+    def(SP, 'symmetricDifference', function (other) {
+      var self = requireSet(this, 'symmetricDifference');
+      var record = setRecord(other, 'symmetricDifference');
+      var result = new Set(self);
+      record.each(function (key) {
+        if (setHas.call(self, key)) result.delete(key); else result.add(key);
+      });
+      return result;
+    });
+    def(SP, 'isSubsetOf', function (other) {
+      var self = requireSet(this, 'isSubsetOf');
+      var record = setRecord(other, 'isSubsetOf');
+      if (self.size > record.size) return false;
+      return eachOwn(self, function (key) { return record.has(key); });
+    });
+    def(SP, 'isSupersetOf', function (other) {
+      var self = requireSet(this, 'isSupersetOf');
+      var record = setRecord(other, 'isSupersetOf');
+      if (self.size < record.size) return false;
+      return record.each(function (key) { return setHas.call(self, key); });
+    });
+    def(SP, 'isDisjointFrom', function (other) {
+      var self = requireSet(this, 'isDisjointFrom');
+      var record = setRecord(other, 'isDisjointFrom');
+      if (self.size <= record.size) {
+        return eachOwn(self, function (key) { return !record.has(key); });
+      }
+      return record.each(function (key) { return !setHas.call(self, key); });
+    });
+  }
+
+  // URL.canParse
+  if (typeof URL === 'function') {
+    def(URL, 'canParse', function (url) {
+      try {
+        if (arguments.length > 1 && arguments[1] !== undefined) new URL(String(url), String(arguments[1]));
+        else new URL(String(url));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    });
+  }
+})();
+"""#
+    // END LegacyWebKitPolyfills
 }

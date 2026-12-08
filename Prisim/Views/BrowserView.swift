@@ -42,6 +42,9 @@ struct BrowserView: View {
     @AppStorage("ag_aiEnabled") private var aiEnabled: Bool = true
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled: Bool = AppDefaults.bottomBarEnabled
     @AppStorage("ag_lockApp") private var lockApp: Bool = false
+    /// One-time "On-Device Diagnostics" alert (first launch, once any App Lock screen is unlocked).
+    @AppStorage("ag_diagnosticsPromptShown") private var diagnosticsPromptShown: Bool = false
+    @State private var showDiagnosticsPrompt = false
     @AppStorage("ag_lockPrivateTabs") private var lockPrivateTabs: Bool = false
     @AppStorage("ag_disableAIInPrivateTabs") private var disableAIInPrivateTabs: Bool = true
 
@@ -126,6 +129,29 @@ struct BrowserView: View {
     /// or "Lock Private Tabs" is on and a Private tab is showing. With both lock settings off it never appears.
     private var showsPrivacyCover: Bool {
         scenePhase != .active && (lockApp || (lockPrivateTabs && tabManager.activeTab.isPrivate))
+    }
+
+    /// Shows the one-time diagnostics alert once the app is active and not behind the App Lock screen.
+    /// Uses `UIApplication.applicationState`: SwiftUI's `scenePhase` isn't kept current under the UIKit
+    /// `UIHostingController` root (it reads `.background` at launch).
+    private func presentDiagnosticsPromptIfNeeded() {
+        guard !diagnosticsPromptShown, !showDiagnosticsPrompt, !isAppLocked,
+              UIApplication.shared.applicationState == .active else { return }
+        showDiagnosticsPrompt = true
+        DiagnosticsManager.shared.record("First-launch diagnostics prompt shown", category: "Diagnostics")
+    }
+
+    /// "Keep Enabled" leaves the current setting as is; "Turn Off" switches logging off and wipes what was recorded.
+    private func answerDiagnosticsPrompt(keepEnabled: Bool) {
+        DiagnosticsManager.shared.record(
+            "First-launch diagnostics prompt: \(keepEnabled ? "Keep Enabled" : "Turn Off")", category: "Diagnostics"
+        )
+        if !keepEnabled {
+            UserDefaults.standard.set(false, forKey: DiagnosticsManager.enabledKey)
+            DiagnosticsManager.shared.clearData()
+        }
+        diagnosticsPromptShown = true
+        showDiagnosticsPrompt = false
     }
 
     private func promptAppUnlockIfNeeded() {
@@ -850,6 +876,7 @@ struct BrowserView: View {
                 BackgroundKeepAlive.shared.stop()
                 historyManager.pruneExpired()
                 promptAppUnlockIfNeeded()
+                presentDiagnosticsPromptIfNeeded()
             default:
                 break
             }
@@ -880,9 +907,34 @@ struct BrowserView: View {
         } message: { url in
             Text("HTTPS-Only Mode couldn't load \(url.host ?? "this site") securely. Continuing sends your traffic unencrypted.")
         }
+        // Re-checked when the App Lock screen is unlocked (so the alert never appears behind it) and on activation.
+        .onChange(of: isAppLocked) { locked in
+            if !locked { presentDiagnosticsPromptIfNeeded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            presentDiagnosticsPromptIfNeeded()
+        }
+        .alert("On-Device Diagnostics", isPresented: $showDiagnosticsPrompt) {
+            Button("Keep Enabled", role: .cancel) { answerDiagnosticsPrompt(keepEnabled: true) }
+            Button("Turn Off", role: .destructive) { answerDiagnosticsPrompt(keepEnabled: false) }
+        } message: {
+            Text("Prisim can keep local error and crash logs on this device to help troubleshoot problems. They are never uploaded automatically, and no browsing history, URLs, cookies or keys are recorded. They're only shared if you tap Export Diagnostics in Settings.")
+        }
         .task {
             // "Lock Prisim": ask right away on launch (the lock screen is already covering everything).
             promptAppUnlockIfNeeded()
+            // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
+            if !diagnosticsPromptShown {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                presentDiagnosticsPromptIfNeeded()
+                #if DEBUG
+                // `-AGAnswerDiagnosticsPrompt keep|off`: answers the alert after 4 s (no touch injection in simctl).
+                if let answer = UserDefaults.standard.string(forKey: "AGAnswerDiagnosticsPrompt"), showDiagnosticsPrompt {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    answerDiagnosticsPrompt(keepEnabled: answer != "off")
+                }
+                #endif
+            }
             if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudBridgeURL = AgentDefaults.cloudBridgeURL
             }
