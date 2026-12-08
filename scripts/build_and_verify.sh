@@ -56,7 +56,7 @@ shoot() { # layout(top|bottom) appearance(light|dark) [extra launch args...]
   status "screenshot $name.png"
 }
 
-SHOT_DELAY=15 shoot top light   # first launch may compile the uBOL rule list
+SHOT_DELAY=15 shoot top light   # first launch compiles the filter lists (~10 s; cached afterwards)
 shoot top dark
 shoot bottom light
 shoot bottom dark

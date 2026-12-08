@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// App-wide appearance override, persisted as `ag_appearance` and applied to the key window.
@@ -35,7 +36,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Browser settings sheet: an iOS Settings-style root list (Customization, Sparkle AI, Privacy, Extensions,
+/// Browser settings sheet: an iOS Settings-style root list (Customization, Spark AI, Privacy, Extensions,
 /// Task Manager) that pushes into a detail page per section.
 struct BrowserSettingsView: View {
     enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
@@ -46,7 +47,7 @@ struct BrowserSettingsView: View {
         var title: String {
             switch self {
             case .customization: return String(localized: "Customization")
-            case .ai: return String(localized: "Sparkle AI")
+            case .ai: return String(localized: "Spark AI")
             case .privacy: return String(localized: "Privacy")
             case .extensions: return String(localized: "Extensions")
             case .taskManager: return String(localized: "Task Manager")
@@ -95,6 +96,8 @@ struct BrowserSettingsView: View {
     /// Navigation path of the settings stack (root list -> section detail).
     @State private var path: [SettingsTab] = []
     @State private var didApplyInitialTab = false
+    @State private var showCustomBlocklists = false
+    @State private var didOpenCustomBlocklistsFromLaunch = false
     @State private var showClearConfirmation = false
     @State private var clearedBanner = false
     /// Time range of the last Clear Browsing Data run (drives the confirmation banner).
@@ -109,7 +112,8 @@ struct BrowserSettingsView: View {
     @AppStorage("ag_startupBehavior") private var startupBehavior: String = "lastPage"
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
     @AppStorage(BrowserChromeState.hideOnScrollKey) private var hideBarOnScroll = true
-    @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = false
+    @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
+    @AppStorage(InputAutoZoom.storageKey) private var disableInputAutoZoom = InputAutoZoom.defaultEnabled
     @AppStorage(MayoThemeKeys.preset) private var mayoThemePreset = MayoThemeKeys.defaultPreset.rawValue
     @AppStorage(MayoThemeKeys.bgHex) private var mayoCustomBgHex = MayoThemeKeys.defaultBgHex
     @AppStorage(MayoThemeKeys.bgOpacity) private var mayoCustomBgOpacity = MayoThemeKeys.defaultBgOpacity
@@ -119,8 +123,9 @@ struct BrowserSettingsView: View {
     @AppStorage(MayoThemeKeys.snowflakes) private var mayoCustomSnowflakes = false
     @AppStorage(MayoThemeKeys.imageDimming) private var mayoCustomImageDimming = MayoThemeKeys.defaultImageDimming
     @AppStorage(MayoThemeKeys.imageVersion) private var mayoCustomImageVersion = 0
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var hasCustomBgImage = MayoDrawerBackgroundImageStore.load() != nil
+    /// A file-existence check: this initializer runs on every re-init of the view (each parent re-render while
+    /// Settings is open), and `load()` read and fully decoded the JPEG each time on the main thread.
+    @State private var hasCustomBgImage = MayoDrawerBackgroundImageStore.hasStoredImage
 
     // Privacy
     @AppStorage("ag_lockApp") private var lockApp = false
@@ -169,24 +174,70 @@ struct BrowserSettingsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            rootList
-                .navigationTitle(Text("Settings"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { doneToolbarItem }
-                .navigationDestination(for: SettingsTab.self) { tab in
-                    destination(for: tab)
-                }
-                .onAppear(perform: applyInitialTabOnce)
-                .task(id: initialTab) {
-                    if initialTab != .customization && path.isEmpty {
-                        try? await Task.sleep(nanoseconds: 150_000_000)
-                        path = [initialTab]
+        settingsNavigation
+            .onChange(of: appearance) { newValue in
+                AppAppearance.apply(newValue)
+            }
+    }
+
+    /// iOS 16+: a path-driven `NavigationStack`. iOS 15: a stack `NavigationView` whose rows are
+    /// `NavigationLink(tag:selection:)`s bound to the same `path`, so deep links (`initialTab`) work on both.
+    @ViewBuilder
+    private var settingsNavigation: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack(path: $path) {
+                settingsRoot
+                    .navigationDestination(for: SettingsTab.self) { tab in
+                        destination(for: tab)
                     }
-                }
+            }
+        } else {
+            NavigationView { settingsRoot }
+                .navigationViewStyle(.stack)
         }
-        .onChange(of: appearance) { newValue in
-            AppAppearance.apply(newValue)
+    }
+
+    private var settingsRoot: some View {
+        rootList
+            .navigationTitle(Text("Settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { doneToolbarItem }
+            .onAppear(perform: applyInitialTabOnce)
+            .task(id: initialTab) {
+                if initialTab != .customization && path.isEmpty {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    path = [initialTab]
+                }
+            }
+    }
+
+    /// iOS 15 bridge between `NavigationLink(tag:selection:)` and the one-level `path`.
+    private var legacySelection: Binding<SettingsTab?> {
+        Binding(
+            get: { path.last },
+            set: { path = $0.map { [$0] } ?? [] }
+        )
+    }
+
+    private func sectionRowLabel(_ tab: SettingsTab) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconTile(systemName: tab.icon, color: tab.tint)
+            Text(tab.title)
+                .foregroundColor(.primary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func sectionRow(_ tab: SettingsTab) -> some View {
+        if #available(iOS 16.0, *) {
+            NavigationLink(value: tab) { sectionRowLabel(tab) }
+        } else {
+            NavigationLink(tag: tab, selection: legacySelection) {
+                destination(for: tab)
+            } label: {
+                sectionRowLabel(tab)
+            }
         }
     }
 
@@ -195,14 +246,7 @@ struct BrowserSettingsView: View {
         List {
             Section {
                 ForEach(SettingsTab.allCases) { tab in
-                    NavigationLink(value: tab) {
-                        HStack(spacing: 12) {
-                            SettingsIconTile(systemName: tab.icon, color: tab.tint)
-                            Text(tab.title)
-                                .foregroundColor(.primary)
-                        }
-                        .padding(.vertical, 2)
-                    }
+                    sectionRow(tab)
                 }
             }
 
@@ -253,7 +297,7 @@ struct BrowserSettingsView: View {
             } label: {
                 Text("Done")
             }
-            .fontWeight(.semibold)
+            .compatFontWeight(.semibold)
         }
     }
 
@@ -280,7 +324,7 @@ struct BrowserSettingsView: View {
                     }
                 }
                 .confirmationDialog(
-                    "Reset the system prompt to Sparkle's default?",
+                    "Reset the system prompt to Spark's default?",
                     isPresented: $showResetPromptConfirmation,
                     titleVisibility: .visible
                 ) {
@@ -294,6 +338,17 @@ struct BrowserSettingsView: View {
                 .navigationTitle(tab.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { doneToolbarItem }
+                // Launch argument `-AGOpenCustomBlocklists YES` (with `-AGOpenSettingsTab privacy`): screenshots.
+                .compatNavigationDestination(isPresented: $showCustomBlocklists) {
+                    CustomBlocklistsView(manager: contentBlocker.customBlocklists)
+                }
+                .task {
+                    guard !didOpenCustomBlocklistsFromLaunch,
+                          UserDefaults.standard.bool(forKey: "AGOpenCustomBlocklists") else { return }
+                    didOpenCustomBlocklistsFromLaunch = true
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    showCustomBlocklists = true
+                }
                 .confirmationDialog(
                     "Clear Browsing Data",
                     isPresented: $showClearConfirmation,
@@ -306,7 +361,7 @@ struct BrowserSettingsView: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Last Hour and Today remove website data, cookies, caches and history from that period. All Time also removes Sparkle chat history, downloaded files and site settings. Bookmarks, userscripts and API keys are kept.")
+                    Text("Last Hour and Today remove website data, cookies, caches and history from that period. All Time also removes Spark chat history, downloaded files and site settings. Bookmarks, userscripts and API keys are kept.")
                 }
         case .extensions:
             ExtensionsSettingsView()
@@ -455,6 +510,18 @@ struct BrowserSettingsView: View {
                     tint: .green
                 )
             }
+
+            Toggle(isOn: $disableInputAutoZoom) {
+                settingLabel(
+                    "Disable Input Auto-Zoom",
+                    subtitle: "Pages don't zoom in when you tap a text box with small text. Pinch to zoom still works.",
+                    icon: "plus.magnifyingglass",
+                    tint: .orange
+                )
+            }
+            .onChange(of: disableInputAutoZoom) { _ in
+                contentBlocker.inputAutoZoomSettingDidChange()
+            }
         } header: {
             Text("Browsing")
         } footer: {
@@ -472,7 +539,7 @@ struct BrowserSettingsView: View {
                     Label(preset.title, systemImage: preset.systemImage).tag(preset.rawValue)
                 }
             } label: {
-                settingLabel("Sparkle Theme", icon: "sparkles", tint: .purple)
+                settingLabel("Spark Theme", icon: "sparkles", tint: .purple)
             }
             .pickerStyle(.menu)
 
@@ -504,7 +571,12 @@ struct BrowserSettingsView: View {
                     settingLabel("Message Bubble Color", icon: "bubble.right.fill", tint: .teal)
                 }
 
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                CompatPhotoPicker(onPick: { data in
+                    if MayoDrawerBackgroundImageStore.save(imageData: data) {
+                        hasCustomBgImage = true
+                        mayoCustomImageVersion &+= 1
+                    }
+                }) {
                     HStack {
                         settingLabel(
                             hasCustomBgImage ? "Change Background Image" : "Add Background Image",
@@ -516,18 +588,6 @@ struct BrowserSettingsView: View {
                             Text("Set")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                .onChange(of: selectedPhotoItem) { newItem in
-                    guard let newItem else { return }
-                    Task {
-                        if let data = try? await newItem.loadTransferable(type: Data.self),
-                           MayoDrawerBackgroundImageStore.save(imageData: data) {
-                            await MainActor.run {
-                                hasCustomBgImage = true
-                                mayoCustomImageVersion &+= 1
-                            }
                         }
                     }
                 }
@@ -547,7 +607,6 @@ struct BrowserSettingsView: View {
                     Button(role: .destructive) {
                         MayoDrawerBackgroundImageStore.remove()
                         hasCustomBgImage = false
-                        selectedPhotoItem = nil
                         mayoCustomImageVersion &+= 1
                     } label: {
                         Label("Remove Background Image", systemImage: "trash")
@@ -568,18 +627,15 @@ struct BrowserSettingsView: View {
                     mayoCustomImageDimming = MayoThemeKeys.defaultImageDimming
                     MayoDrawerBackgroundImageStore.remove()
                     hasCustomBgImage = false
-                    selectedPhotoItem = nil
                     mayoCustomImageVersion &+= 1
                 }
             }
         } header: {
-            Text("Sparkle AI Drawer")
+            Text("Spark AI Drawer")
         } footer: {
             Text(mayoThemePreset == MayoThemePreset.custom.rawValue
-                 ? "Customize background color, text letters, accent rim, message bubbles, background image, and snowflakes."
-                 : mayoThemePreset == MayoThemePreset.winter.rawValue
-                 ? "Winter Snowflakes adds an icy frost tint and gently falling snowflakes inside the Sparkle drawer."
-                 : "Choose a preset theme for the Sparkle AI drawer, or pick Advanced to customize colors and add a background image.")
+                 ? "Customize background color, text letters, accent rim, message bubbles, background image, and an optional snowflakes effect."
+                 : "Subtle glass tints that follow Light and Dark mode. Pick Advanced to choose your own colors, add a background image or turn on snowflakes.")
         }
     }
 
@@ -600,14 +656,14 @@ struct BrowserSettingsView: View {
     private var aiSections: some View {
         Section {
             Toggle(isOn: $aiEnabled.animation()) {
-                settingLabel("Enable Sparkle AI", icon: "sparkles", tint: .purple)
+                settingLabel("Enable Spark AI", icon: "sparkles", tint: .purple)
             }
 
             NavigationLink {
                 SparkleAIGuideView()
             } label: {
                 settingLabel(
-                    "Sparkle AI Guide",
+                    "Spark AI Guide",
                     subtitle: "Free options, API keys and the Antigravity Bridge.",
                     icon: "book.fill",
                     tint: .indigo
@@ -615,8 +671,8 @@ struct BrowserSettingsView: View {
             }
         } footer: {
             Text(aiEnabled
-                 ? "Sparkle can chat with you and act on web pages using the provider configured below."
-                 : "Sparkle AI is turned off. Its toolbar button and drawer are hidden.")
+                 ? "Spark can chat with you and act on web pages using the provider configured below."
+                 : "Spark AI is turned off. Its toolbar button and drawer are hidden.")
         }
 
         if aiEnabled {
@@ -650,7 +706,7 @@ struct BrowserSettingsView: View {
 
             providerFields
         } header: {
-            Text("Sparkle Provider")
+            Text("Spark Provider")
         } footer: {
             providerFooter
         }
@@ -673,7 +729,7 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Agent")
         } footer: {
-            Text("The most actions Sparkle may take (\(AgentDefaults.maxStepsRange.lowerBound)–\(AgentDefaults.maxStepsRange.upperBound)) before it stops and reports back.")
+            Text("The most actions Spark may take (\(AgentDefaults.maxStepsRange.lowerBound)–\(AgentDefaults.maxStepsRange.upperBound)) before it stops and reports back.")
         }
 
         Section {
@@ -692,7 +748,7 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Custom System Prompt")
         } footer: {
-            Text("Keep the JSON action schema so Sparkle can act on pages. Applies to direct API providers; an empty prompt uses the default.")
+            Text("Keep the JSON action schema so Spark can act on pages. Applies to direct API providers; an empty prompt uses the default.")
         }
 
         if provider.isBridge {
@@ -728,7 +784,7 @@ struct BrowserSettingsView: View {
             labeledField("Model Name") {
                 TextField(AgentDefaults.ollamaModel, text: $ollamaModel)
                     .onChange(of: ollamaModel) { _ in
-                        // Keep the shared model selection (shown in the Sparkle drawer) in sync.
+                        // Keep the shared model selection (shown in the Spark drawer) in sync.
                         selectedAgentModel = AgentDefaults.currentOllamaModel
                     }
             }
@@ -942,7 +998,7 @@ struct BrowserSettingsView: View {
         provider == .server ? secrets.value(.cloudBridgeToken) : ""
     }
 
-    /// Clear Data: WebKit website data, browsing history, Sparkle chats, downloads and site settings.
+    /// Clear Data: WebKit website data, browsing history, Spark chats, downloads and site settings.
     private func clearAllBrowsingData() async {
         let store = WKWebsiteDataStore.default()
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
@@ -975,7 +1031,7 @@ struct BrowserSettingsView: View {
             Toggle(isOn: $contentBlocker.ubolEnabled) {
                 settingLabel(
                     "Ad & Tracker Blocker",
-                    subtitle: "107,000+ rules from community ad & privacy filter lists (EasyList, EasyPrivacy, Peter Lowe).",
+                    subtitle: "160,000+ rules from EasyList, EasyPrivacy, AdGuard, uBlock filters & Peter Lowe: ad servers, ad URLs, trackers, element hiding and site scriptlets.",
                     icon: "shield.checkered",
                     tint: .red
                 )
@@ -992,6 +1048,26 @@ struct BrowserSettingsView: View {
                 Text(contentBlocker.ubolMode.description)
                     .font(.caption)
                     .foregroundColor(.secondary)
+
+                Toggle(isOn: $contentBlocker.blockAnnoyances) {
+                    settingLabel(
+                        "Block Annoyances",
+                        subtitle: "Hides \"Open in app\" banners, pop-up overlays and promo prompts (AdGuard Mobile App Banners & Popups lists).",
+                        icon: "rectangle.on.rectangle.slash",
+                        tint: .orange
+                    )
+                }
+            }
+
+            NavigationLink {
+                CustomBlocklistsView(manager: contentBlocker.customBlocklists)
+            } label: {
+                settingLabel(
+                    "Custom Blocklists",
+                    subtitle: "Subscribe to AdBlock / uBlock / hosts lists by URL, or add your own rules.",
+                    icon: "list.bullet.rectangle.fill",
+                    tint: .red
+                )
             }
 
             Toggle(isOn: $contentBlocker.antiFingerprintingEnabled) {
@@ -1022,14 +1098,19 @@ struct BrowserSettingsView: View {
                 }
             }
 
-            Toggle(isOn: $contentBlocker.autoconsentEnabled) {
+            Picker(selection: $contentBlocker.cookieBannerMode) {
+                ForEach(CookieBannerMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            } label: {
                 settingLabel(
-                    "Auto-Reject Cookie Banners",
-                    subtitle: "Detects cookie-consent pop-ups and declines all non-essential cookies for you.",
+                    "Cookie Banner Handling",
+                    subtitle: contentBlocker.cookieBannerMode.description,
                     icon: "checkmark.shield.fill",
                     tint: .mint
                 )
             }
+            .pickerStyle(.menu)
 
             Toggle(isOn: $contentBlocker.blockPopups) {
                 settingLabel(
@@ -1096,7 +1177,7 @@ struct BrowserSettingsView: View {
             Toggle(isOn: $disableAIInPrivateTabs) {
                 settingLabel(
                     "Disable AI in Private Tabs",
-                    subtitle: "Sparkle and AI translation never read or send Private Browsing pages.",
+                    subtitle: "Spark and AI translation never read or send Private Browsing pages.",
                     icon: "eye.slash.fill",
                     tint: .purple
                 )
@@ -1163,7 +1244,7 @@ struct BrowserSettingsView: View {
 
             if clearedBanner {
                 Text(lastClearedRange == .allTime
-                     ? "Website data, history, Sparkle chats, downloads and site settings cleared."
+                     ? "Website data, history, Spark chats, downloads and site settings cleared."
                      : "Website data, cookies, caches and history from \(lastClearedRange == .lastHour ? "the last hour" : "today") cleared.")
                     .font(.caption)
                     .foregroundColor(.green)
@@ -1260,5 +1341,297 @@ private struct SettingsIconTile: View {
                     .foregroundColor(.white)
             )
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Custom Blocklists
+
+/// Settings > Privacy > Custom Blocklists: URL subscriptions (AdBlock Plus / uBlock Origin `.txt`, hosts files) and
+/// hand-written custom rules, converted on-device into the `com.alzaden.prisim.custom` content rule list.
+struct CustomBlocklistsView: View {
+    @ObservedObject var manager: CustomBlocklistManager
+    @State private var newURL = ""
+    @State private var isSubscribing = false
+    @State private var subscribeError: String?
+    @State private var showImporter = false
+    @State private var importError: String?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(manager.subscriptions) { subscription in
+                    subscriptionRow(subscription)
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "link")
+                        .foregroundColor(.secondary)
+                    TextField("https://example.com/filters.txt", text: $newURL)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .submitLabel(.done)
+                        .onSubmit(subscribe)
+                    if isSubscribing {
+                        ProgressView()
+                    } else {
+                        Button("Add", action: subscribe)
+                            .disabled(newURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+                if let subscribeError {
+                    Text(subscribeError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+                if manager.subscriptions.contains(where: { !CustomBlocklistManager.isLocalImport($0) }) {
+                    Button {
+                        Task { await manager.updateAll() }
+                    } label: {
+                        Label("Update All Lists", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(!manager.updatingIDs.isEmpty)
+                }
+            } header: {
+                Text("Subscribe by URL")
+            } footer: {
+                Text("Paste the link to an AdBlock Plus / uBlock Origin filter list (.txt) or a hosts file. Lists are downloaded privately (no cookies) and converted on your device.")
+            }
+
+            Section {
+                Toggle(isOn: $manager.customRulesEnabled) {
+                    Label("Use Custom Rules", systemImage: "hand.raised.square.fill")
+                }
+                NavigationLink {
+                    CustomRulesEditorView(manager: manager)
+                } label: {
+                    HStack {
+                        Label("Edit Rules", systemImage: "square.and.pencil")
+                        Spacer()
+                        Text("\(manager.customRuleLineCount)")
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("Import from File…", systemImage: "square.and.arrow.down")
+                }
+                if let importError {
+                    Text(importError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("Custom Rules")
+            } footer: {
+                Text("One rule per line: ||ads.example.com^ blocks a domain, 0.0.0.0 example.com (hosts format) or a bare domain also works, @@||example.com^ allows a domain, and example.com##.banner hides elements. Raw WebKit content-blocker JSON is supported too.")
+            }
+
+            Section {
+                HStack {
+                    Text("Active Rules")
+                    Spacer()
+                    if manager.isCompiling {
+                        ProgressView()
+                    } else {
+                        Text(manager.hasEnabledSources ? manager.status.ruleCount.formatted() : "Off")
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if manager.status.truncated > 0 {
+                    Text("\(manager.status.truncated.formatted()) rules were left out: WebKit allows at most 150,000 rules per list.")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+                if manager.status.skippedLines > 0 {
+                    Text("\(manager.status.skippedLines.formatted()) lines use syntax WebKit can't run (scriptlets, redirects, regex or procedural filters) and were skipped.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if let error = manager.status.error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                Text("Status")
+            } footer: {
+                Text("Custom blocklists apply to all tabs, even when the built-in Ad & Tracker Blocker is off, and are paused on sites where you turn blocking off.")
+            }
+        }
+        .navigationTitle("Custom Blocklists")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.plainText, .json, .text, .data]) { result in
+            do {
+                try manager.importRules(from: result.get())
+                importError = nil
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
+    private func subscriptionRow(_ subscription: CustomBlocklistSubscription) -> some View {
+        let isLocal = CustomBlocklistManager.isLocalImport(subscription)
+        return Toggle(isOn: Binding(
+            get: { subscription.isEnabled },
+            set: { manager.setEnabled($0, for: subscription.id) }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(subscription.title)
+                    .lineLimit(1)
+                Text(isLocal ? String(localized: "Imported file") : subscription.url)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if manager.updatingIDs.contains(subscription.id) {
+                    Text("Updating…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else if let error = subscription.lastError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                } else {
+                    Text(subtitle(for: subscription))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                manager.remove(subscription.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            if !isLocal {
+                Button {
+                    Task { await manager.update(subscription.id) }
+                } label: {
+                    Label("Update", systemImage: "arrow.clockwise")
+                }
+                .tint(.blue)
+            }
+        }
+        .contextMenu {
+            if !isLocal {
+                Button {
+                    Task { await manager.update(subscription.id) }
+                } label: {
+                    Label("Update", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    SecurePasteboard.copyLink(subscription.url)
+                } label: {
+                    Label("Copy URL", systemImage: "doc.on.doc")
+                }
+            }
+            Button(role: .destructive) {
+                manager.remove(subscription.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func subtitle(for subscription: CustomBlocklistSubscription) -> String {
+        let rules = String(localized: "\(subscription.ruleCount.formatted()) rules")
+        guard let updated = subscription.lastUpdated else { return rules }
+        return rules + " · " + String(localized: "Updated \(updated.formatted(.relative(presentation: .named)))")
+    }
+
+    private func subscribe() {
+        let url = newURL
+        guard !url.trimmingCharacters(in: .whitespaces).isEmpty, !isSubscribing else { return }
+        isSubscribing = true
+        subscribeError = nil
+        Task {
+            do {
+                try await manager.subscribe(to: url)
+                newURL = ""
+            } catch {
+                subscribeError = error.localizedDescription
+            }
+            isSubscribing = false
+        }
+    }
+}
+
+/// Plain-text editor for the custom rules. Very large imported rule sets aren't loaded into the editor.
+private struct CustomRulesEditorView: View {
+    @ObservedObject var manager: CustomBlocklistManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var loaded = false
+    @State private var showClearConfirmation = false
+    private static let editableLimit = 400_000
+
+    private var isTooLarge: Bool { manager.customRulesText.utf8.count > Self.editableLimit }
+
+    var body: some View {
+        Group {
+            if isTooLarge {
+                VStack(spacing: 12) {
+                    Image(systemName: "doc.text.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text("\(manager.customRuleLineCount.formatted()) rules")
+                        .font(.headline)
+                    Text("This rule set is too large to edit here. Clear it to start over, or import a new file.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(32)
+            } else {
+                TextEditor(text: $text)
+                    .font(.system(size: 14, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .padding(.horizontal, 8)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text("||ads.example.com^\n0.0.0.0 tracker.example.com\n@@||allowed.example.com^\nexample.com##.banner")
+                                .font(.system(size: 14, design: .monospaced))
+                                .foregroundColor(.secondary.opacity(0.6))
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
+        }
+        .navigationTitle("Custom Rules")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if !isTooLarge {
+                    Button("Save") {
+                        manager.setCustomRules(text)
+                        dismiss()
+                    }
+                    .compatFontWeight(.semibold)
+                    .disabled(text == manager.customRulesText)
+                }
+            }
+            ToolbarItem(placement: .bottomBar) {
+                Button("Clear All", role: .destructive) { showClearConfirmation = true }
+                    .disabled(manager.customRulesText.isEmpty && text.isEmpty)
+            }
+        }
+        .confirmationDialog("Remove all custom rules?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
+            Button("Clear All Rules", role: .destructive) {
+                text = ""
+                manager.setCustomRules("")
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            if !isTooLarge { text = manager.customRulesText }
+        }
     }
 }

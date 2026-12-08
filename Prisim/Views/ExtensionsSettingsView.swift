@@ -172,7 +172,7 @@ private struct InstallExtensionFromLinkSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 Section {
                     TextField("https://", text: $link)
@@ -224,7 +224,7 @@ private struct InstallExtensionFromLinkSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Install", action: install)
-                        .fontWeight(.semibold)
+                        .compatFontWeight(.semibold)
                         .disabled(isInstalling || trimmedLink.isEmpty)
                 }
             }

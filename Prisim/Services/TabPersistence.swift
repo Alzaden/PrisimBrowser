@@ -23,6 +23,8 @@ enum StartupBehavior: String, CaseIterable, Identifiable {
     case lastPage
     /// Restore the saved regular tabs and focus the last active one, but show the start page in it.
     case lastTab
+    /// Restore the saved regular tabs (asleep) and open and focus a fresh tab showing Favorites (no website loads).
+    case favorites
     /// Restore the saved regular tabs (asleep) and open and focus a fresh new tab.
     case newTab
 
@@ -38,6 +40,7 @@ enum StartupBehavior: String, CaseIterable, Identifiable {
         switch self {
         case .lastPage: return "Open to Last Page / Tabs"
         case .lastTab: return "Open to Same Tab, Home"
+        case .favorites: return "Open to Favorites"
         case .newTab: return "Open to a New Tab"
         }
     }
@@ -75,7 +78,7 @@ final class TabSessionStore {
 
     /// The saved regular tabs, every one asleep except the selected one; nil when there's no usable saved session.
     /// With `.lastTab`, the selected tab keeps its place but opens the start page instead of its saved page.
-    /// (`.newTab` is applied by `BrowserTabManager`, which adds the fresh tab.)
+    /// (`.newTab` / `.favorites` are applied by `BrowserTabManager`, which adds the fresh tab.)
     static func restoreTabs(behavior: StartupBehavior = .lastPage) -> (tabs: [BrowserTab], activeID: UUID)? {
         guard let file = fileURL,
               let data = try? Data(contentsOf: file),
@@ -108,7 +111,8 @@ final class TabSessionStore {
             let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { tab.title = title }
             tab.isEssential = saved.isEssential
-            tab.snapshot = loadSnapshot(for: saved.id)
+            // Previews are no longer read here (one synchronous file read per saved tab, on the main thread, during
+            // launch); `BrowserTabManager` loads them off the main thread right after restoring.
             // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
             tab.replaysSavedAddress = true
             tabs.append(tab)
@@ -126,9 +130,11 @@ final class TabSessionStore {
         return (tabs, activeID)
     }
 
-    /// Remembers the previews that came from disk, so they aren't written back unchanged.
+    /// Remembers the previews that are on disk for restored tabs, so they aren't written back unchanged once
+    /// `BrowserTabManager.reloadMissingSnapshots()` reads them in (that doesn't bump `snapshotVersion`). A tab with
+    /// no saved preview has no image, so nothing is written for it until a new preview is captured (version bump).
     func noteRestored(_ tabs: [BrowserTab]) {
-        for tab in tabs where tab.snapshot != nil {
+        for tab in tabs {
             writtenSnapshots[tab.id] = tab.snapshotVersion
         }
     }

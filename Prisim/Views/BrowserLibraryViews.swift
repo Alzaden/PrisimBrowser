@@ -12,7 +12,7 @@ struct BookmarksView: View {
     private let columns = [GridItem(.adaptive(minimum: 84), spacing: 14)]
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if !bookmarksManager.bookmarks.isEmpty {
                     Section("Favorites") {
@@ -98,7 +98,7 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if filtered.isEmpty {
                     Text(searchText.isEmpty ? "No browsing history yet." : "No matching history.")
@@ -162,7 +162,7 @@ struct DownloadsView: View {
     @State private var shareURL: URL?
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if downloadManager.downloads.isEmpty {
                     VStack(spacing: 10) {
@@ -378,7 +378,7 @@ struct ReaderModeView: View {
     @State private var fontSize: CGFloat = 17
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(article.title)
@@ -794,7 +794,7 @@ struct AllSiteSettingsView: View {
 
 // MARK: - Navigation helper
 
-/// Wraps content in a NavigationStack only when presented on its own (e.g. as a sheet).
+/// Wraps content in a NavigationStack (NavigationView on iOS 15) only when presented on its own (e.g. as a sheet).
 /// When pushed from another stack, nesting a second NavigationStack breaks the navigation bar.
 struct OptionalNavigationStack<Content: View>: View {
     let embedded: Bool
@@ -804,7 +804,75 @@ struct OptionalNavigationStack<Content: View>: View {
         if embedded {
             content()
         } else {
-            NavigationStack { content() }
+            CompatNavigationStack { content() }
+        }
+    }
+}
+
+// MARK: - Favorites start page (On App Launch → Open to Favorites)
+
+/// Classic Favorites page shown over a blank tab opened by On App Launch → Open to Favorites, until something
+/// loads in it. Same tiles as the Bookmarks sheet's Favorites grid, on the system background.
+struct ClassicFavoritesStartView: View {
+    @ObservedObject var tab: BrowserTab
+    @ObservedObject var bookmarksManager: BookmarksManager
+    var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
+
+    private let columns = [GridItem(.adaptive(minimum: 76), spacing: 14)]
+
+    var body: some View {
+        if tab.showsFavoritesPage && tab.urlString.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Favorites")
+                        .font(.title2.bold())
+                        .foregroundColor(.primary)
+                    if bookmarksManager.bookmarks.isEmpty {
+                        Text("No bookmarks yet. Long-press the Bookmarks button and choose Add Bookmark.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 18) {
+                            ForEach(bookmarksManager.bookmarks) { item in
+                                Button {
+                                    tab.navigate(to: item.urlString)
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .fill(Color(.secondarySystemFill))
+                                                .frame(width: 56, height: 56)
+                                            Text(String(item.title.prefix(1)).uppercased())
+                                                .font(.title2.bold())
+                                                .foregroundColor(.accentColor)
+                                        }
+                                        Text(item.title)
+                                            .font(.caption)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        bookmarksManager.toggleBookmark(title: item.title, urlString: item.urlString)
+                                    } label: {
+                                        Label("Remove from Favorites", systemImage: "star.slash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, topInset + 24)
+                .padding(.bottom, bottomInset + 24)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Color(.systemBackground).ignoresSafeArea())
+            .accessibilityIdentifier("FavoritesStartPage")
         }
     }
 }

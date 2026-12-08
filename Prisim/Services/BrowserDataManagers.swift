@@ -479,6 +479,8 @@ struct SitePermissionConfig: Codable, Equatable, Identifiable {
     var javascriptEnabled: Bool = true
     /// Location (geolocation pre-prompt). Optional so older saved settings still decode; nil means Ask.
     var location: SitePermissionState? = nil
+    /// Anti-Anti-Adblock (experimental, Page Tools). Optional so older saved settings still decode; nil means off.
+    var antiAdblock: Bool? = nil
 
     var id: String { host }
 }
@@ -598,6 +600,18 @@ final class SiteSettingsManager: ObservableObject {
 
     func isJavaScriptEnabled(forHost rawHost: String, isPrivate: Bool = false) -> Bool {
         config(forHost: rawHost, isPrivate: isPrivate).javascriptEnabled
+    }
+
+    /// Per-site Anti-Anti-Adblock (off unless switched on for this exact site, `www.` aside).
+    func isAntiAdblockEnabled(forHost rawHost: String, isPrivate: Bool = false) -> Bool {
+        config(forHost: rawHost, isPrivate: isPrivate).antiAdblock ?? false
+    }
+
+    /// From a Private tab the change stays in memory only (`updateConfig(_:isPrivate:)`).
+    func setAntiAdblockEnabled(_ enabled: Bool, forHost rawHost: String, isPrivate: Bool = false) {
+        var cfg = config(forHost: rawHost, isPrivate: isPrivate)
+        cfg.antiAdblock = enabled ? true : nil
+        updateConfig(cfg, isPrivate: isPrivate)
     }
 
     var sortedSites: [SitePermissionConfig] {

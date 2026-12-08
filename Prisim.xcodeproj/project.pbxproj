@@ -17,11 +17,18 @@
 		AA1000082C00000100000001 /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000082C00000100000001 /* AgentDrawerView.swift */; };
 		AA1000092C00000100000001 /* AgentStatusPillView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000092C00000100000001 /* AgentStatusPillView.swift */; };
 		AA10000A2C00000100000001 /* TabSwitcherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000A2C00000100000001 /* TabSwitcherView.swift */; };
+		AA10000A2C00000100000F05 /* iOS15Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000A2C00000100000F05 /* iOS15Compat.swift */; };
+		AA10000A2C00000100000F04 /* HideDistractingItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000A2C00000100000F04 /* HideDistractingItems.swift */; };
 		AA10000B2C00000100000001 /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000B2C00000100000001 /* BrowserView.swift */; };
 		AA10000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB10000C2C00000100000001 /* Assets.xcassets */; };
 		AA10000D2C00000100000001 /* ContentBlockerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000E2C00000100000001 /* ContentBlockerManager.swift */; };
 		AA10000E2C00000100000001 /* BrowserSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000F2C00000100000001 /* BrowserSettingsView.swift */; };
-		AA10000F2C00000100000001 /* ubol_rules.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1000102C00000100000001 /* ubol_rules.json */; };
+		AA1002002C00000100000001 /* rules_ads.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002002C00000100000001 /* rules_ads.json */; };
+		AA1002012C00000100000001 /* rules_trackers.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002012C00000100000001 /* rules_trackers.json */; };
+		AA1002022C00000100000001 /* rules_cosmetic.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002022C00000100000001 /* rules_cosmetic.json */; };
+		AA1002032C00000100000001 /* rules_annoyances.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002032C00000100000001 /* rules_annoyances.json */; };
+		AA1002042C00000100000001 /* rules_scriptlets.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002042C00000100000001 /* rules_scriptlets.json */; };
+		AA1002052C00000100000001 /* rules_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002052C00000100000001 /* rules_manifest.json */; };
 		AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */ = {isa = PBXBuildFile; fileRef = BB1000F12C00000100000001 /* tracker_hosts.txt */; };
 		AA1000112C00000100000001 /* CookieManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000122C00000100000001 /* CookieManagerView.swift */; };
 		AA1000122C00000100000001 /* UserscriptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000132C00000100000001 /* UserscriptManager.swift */; };
@@ -34,6 +41,7 @@
 		AA1000172C00000100000001 /* BrowserLibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000182C00000100000001 /* BrowserLibraryViews.swift */; };
 		AA10001D2C00000100000001 /* autoconsent.js in Resources */ = {isa = PBXBuildFile; fileRef = BB10001D2C00000100000001 /* autoconsent.js */; };
 		AA10001E2C00000100000001 /* darkreader.js in Resources */ = {isa = PBXBuildFile; fileRef = BB10001E2C00000100000001 /* darkreader.js */; };
+		AA1000992C00000100000001 /* consent-o-matic.js in Resources */ = {isa = PBXBuildFile; fileRef = BB1000992C00000100000001 /* consent-o-matic.js */; };
 		AA10001F2C00000100000001 /* TabPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10001F2C00000100000001 /* TabPersistence.swift */; };
 		AA1000202C00000100000001 /* BlockedResourceReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000202C00000100000001 /* BlockedResourceReport.swift */; };
 		AA1000212C00000100000001 /* BrowsingDataCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000212C00000100000001 /* BrowsingDataCleaner.swift */; };
@@ -62,13 +70,20 @@
 		BB1000072C00000100000001 /* TopBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBarView.swift; sourceTree = "<group>"; };
 		BB1000082C00000100000001 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDrawerView.swift; sourceTree = "<group>"; };
 		BB1000092C00000100000001 /* AgentStatusPillView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatusPillView.swift; sourceTree = "<group>"; };
+		BB10000A2C00000100000F05 /* iOS15Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOS15Compat.swift; sourceTree = "<group>"; };
+		BB10000A2C00000100000F04 /* HideDistractingItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HideDistractingItems.swift; sourceTree = "<group>"; };
 		BB10000A2C00000100000001 /* TabSwitcherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabSwitcherView.swift; sourceTree = "<group>"; };
 		BB10000B2C00000100000001 /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
 		BB10000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB10000D2C00000100000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB10000E2C00000100000001 /* ContentBlockerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentBlockerManager.swift; sourceTree = "<group>"; };
 		BB10000F2C00000100000001 /* BrowserSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSettingsView.swift; sourceTree = "<group>"; };
-		BB1000102C00000100000001 /* ubol_rules.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ubol_rules.json; sourceTree = "<group>"; };
+		BB1002002C00000100000001 /* rules_ads.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_ads.json; sourceTree = "<group>"; };
+		BB1002012C00000100000001 /* rules_trackers.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_trackers.json; sourceTree = "<group>"; };
+		BB1002022C00000100000001 /* rules_cosmetic.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_cosmetic.json; sourceTree = "<group>"; };
+		BB1002032C00000100000001 /* rules_annoyances.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_annoyances.json; sourceTree = "<group>"; };
+		BB1002042C00000100000001 /* rules_scriptlets.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_scriptlets.json; sourceTree = "<group>"; };
+		BB1002052C00000100000001 /* rules_manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_manifest.json; sourceTree = "<group>"; };
 		BB1000F12C00000100000001 /* tracker_hosts.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = tracker_hosts.txt; sourceTree = "<group>"; };
 		BB1000122C00000100000001 /* CookieManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieManagerView.swift; sourceTree = "<group>"; };
 		BB1000132C00000100000001 /* UserscriptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptManager.swift; sourceTree = "<group>"; };
@@ -81,6 +96,7 @@
 		BB1000182C00000100000001 /* BrowserLibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserLibraryViews.swift; sourceTree = "<group>"; };
 		BB10001D2C00000100000001 /* autoconsent.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = autoconsent.js; sourceTree = "<group>"; };
 		BB10001E2C00000100000001 /* darkreader.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = darkreader.js; sourceTree = "<group>"; };
+		BB1000992C00000100000001 /* consent-o-matic.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "consent-o-matic.js"; sourceTree = "<group>"; };
 		BB10001F2C00000100000001 /* TabPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabPersistence.swift; sourceTree = "<group>"; };
 		BB1000202C00000100000001 /* BlockedResourceReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockedResourceReport.swift; sourceTree = "<group>"; };
 		BB1000212C00000100000001 /* BrowsingDataCleaner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingDataCleaner.swift; sourceTree = "<group>"; };
@@ -162,6 +178,7 @@
 				BB10001C2C00000100000001 /* PrivacyServices.swift */,
 				BB10001F2C00000100000001 /* TabPersistence.swift */,
 				BB1000202C00000100000001 /* BlockedResourceReport.swift */,
+				BB10000A2C00000100000F04 /* HideDistractingItems.swift */,
 				BB1000212C00000100000001 /* BrowsingDataCleaner.swift */,
 				BB1000232C00000100000001 /* WebsiteDarkMode.swift */,
 				BB1000242C00000100000001 /* GeolocationPrePrompt.swift */,
@@ -179,6 +196,7 @@
 				BB1000082C00000100000001 /* AgentDrawerView.swift */,
 				BB1000092C00000100000001 /* AgentStatusPillView.swift */,
 				BB10000A2C00000100000001 /* TabSwitcherView.swift */,
+				BB10000A2C00000100000F05 /* iOS15Compat.swift */,
 				BB10000B2C00000100000001 /* BrowserView.swift */,
 				BB10000F2C00000100000001 /* BrowserSettingsView.swift */,
 				BB1000122C00000100000001 /* CookieManagerView.swift */,
@@ -199,10 +217,16 @@
 		DD1000072C00000100000001 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
-				BB1000102C00000100000001 /* ubol_rules.json */,
+				BB1002002C00000100000001 /* rules_ads.json */,
+				BB1002012C00000100000001 /* rules_trackers.json */,
+				BB1002022C00000100000001 /* rules_cosmetic.json */,
+				BB1002032C00000100000001 /* rules_annoyances.json */,
+				BB1002042C00000100000001 /* rules_scriptlets.json */,
+				BB1002052C00000100000001 /* rules_manifest.json */,
 				BB1000F12C00000100000001 /* tracker_hosts.txt */,
 				BB10001D2C00000100000001 /* autoconsent.js */,
 				BB10001E2C00000100000001 /* darkreader.js */,
+				BB1000992C00000100000001 /* consent-o-matic.js */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -275,10 +299,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA10000C2C00000100000001 /* Assets.xcassets in Resources */,
-				AA10000F2C00000100000001 /* ubol_rules.json in Resources */,
+				AA1002002C00000100000001 /* rules_ads.json in Resources */,
+				AA1002012C00000100000001 /* rules_trackers.json in Resources */,
+				AA1002022C00000100000001 /* rules_cosmetic.json in Resources */,
+				AA1002032C00000100000001 /* rules_annoyances.json in Resources */,
+				AA1002042C00000100000001 /* rules_scriptlets.json in Resources */,
+				AA1002052C00000100000001 /* rules_manifest.json in Resources */,
 				AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */,
 				AA10001D2C00000100000001 /* autoconsent.js in Resources */,
 				AA10001E2C00000100000001 /* darkreader.js in Resources */,
+				AA1000992C00000100000001 /* consent-o-matic.js in Resources */,
 				AA10002C2C00000100000001 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -300,6 +330,8 @@
 				AA1000082C00000100000001 /* AgentDrawerView.swift in Sources */,
 				AA1000092C00000100000001 /* AgentStatusPillView.swift in Sources */,
 				AA10000A2C00000100000001 /* TabSwitcherView.swift in Sources */,
+				AA10000A2C00000100000F05 /* iOS15Compat.swift in Sources */,
+				AA10000A2C00000100000F04 /* HideDistractingItems.swift in Sources */,
 				AA10000B2C00000100000001 /* BrowserView.swift in Sources */,
 				AA10000D2C00000100000001 /* ContentBlockerManager.swift in Sources */,
 				AA10000E2C00000100000001 /* BrowserSettingsView.swift in Sources */,
@@ -344,7 +376,7 @@
 				ENABLE_TESTABILITY = YES;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -364,7 +396,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";

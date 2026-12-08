@@ -21,11 +21,81 @@ enum UBOLFilteringMode: String, CaseIterable, Identifiable {
 
     var description: String {
         switch self {
-        case .basic: return "Network-level blocking with community ad & privacy filter lists (EasyList, EasyPrivacy, Peter Lowe)."
-        case .optimal: return "Network + cosmetic hiding + tracking parameter & 3rd-party beacon protection."
+        case .basic: return "Network blocking only: ad servers, ad URL paths and trackers (EasyList, EasyPrivacy, AdGuard, uBlock filters, Peter Lowe)."
+        case .optimal: return "Network + element hiding (collapses leftover ad slots and sponsored cards) + site scriptlets (e.g. video-player ads) + tracking-parameter & 3rd-party beacon protection."
         case .complete: return "Optimal + strict 3rd-party beacon & telemetry blocking."
         }
     }
+}
+
+/// Settings > Privacy > Cookie Banner Handling (`ag_cookieBannerMode`).
+enum CookieBannerMode: String, CaseIterable, Identifiable {
+    /// Consent-O-Matic (bundled `consent-o-matic.js`): walks into each CMP's settings and switches off every
+    /// category, including "legitimate interest" toggles. The default.
+    case consentOMatic
+    /// DuckDuckGo Autoconsent (bundled `autoconsent.js`): opts out through each CMP's reject path.
+    case autoconsent
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .consentOMatic: return "Consent-O-Matic"
+        case .autoconsent: return "DuckDuckGo Autoconsent"
+        case .off: return "Off"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .consentOMatic:
+            return "Opens each cookie banner's settings and turns off every non-essential category, including \"legitimate interest\"."
+        case .autoconsent:
+            return "Uses each cookie banner's Reject path to decline non-essential cookies."
+        case .off:
+            return "Cookie banners are left for you to answer."
+        }
+    }
+
+    static let defaultMode: CookieBannerMode = .consentOMatic
+}
+
+/// The Ad & Tracker Blocker's compiled filter lists, built by `scripts/build_filter_lists.py`.
+/// Listed in compile order: WebKit's rule-list store compiles one list at a time, so the lists that matter most for
+/// the first page go first.
+enum FilterRuleList: String, CaseIterable, Sendable {
+    /// Ad servers + ad URL paths (resource types, $domain if-/unless-domain, @@ exceptions).
+    case ads
+    /// Third-party trackers & analytics.
+    case trackers
+    /// Generic + site-specific element hiding (Optimal / Complete modes).
+    case cosmetic
+    /// App-install banners, pop-up / promo overlays (Settings > Privacy > Block Annoyances).
+    case annoyances
+
+    var resourceName: String { "rules_\(rawValue)" }
+
+    static let identifierPrefix = "com.alzaden.prisim.rules."
+
+    /// Versioned store identifier: the content hash from `rules_manifest.json`, so a list is compiled once per
+    /// content change and every later launch is a cache lookup.
+    var identifier: String {
+        Self.identifierPrefix + rawValue + "." + (Self.manifestHashes[rawValue] ?? Self.bundleVersion)
+    }
+
+    private static let manifestHashes: [String: String] = {
+        guard let url = Bundle.main.url(forResource: "rules_manifest", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let lists = json["lists"] as? [String: [String: Any]] else { return [:] }
+        return lists.compactMapValues { $0["sha"] as? String }
+    }()
+
+    private static let bundleVersion: String = {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "0")-\(info?["CFBundleVersion"] as? String ?? "0")"
+    }()
 }
 
 /// Compiles and applies the Ad & Tracker Blocker filter lists and filtering modes.
@@ -43,6 +113,17 @@ final class ContentBlockerManager: ObservableObject {
         didSet {
             UserDefaults.standard.set(ubolMode.rawValue, forKey: Self.ubolModeKey)
             configuredControllers.removeAll()
+            onSettingsChanged?()
+        }
+    }
+
+    /// Block Annoyances (Settings > Privacy): app-install banners, pop-up and promo overlays. On by default.
+    @Published var blockAnnoyances: Bool {
+        didSet {
+            guard blockAnnoyances != oldValue else { return }
+            UserDefaults.standard.set(blockAnnoyances, forKey: Self.blockAnnoyancesKey)
+            configuredControllers.removeAll()
+            scriptletEngine.clearCache()
             onSettingsChanged?()
         }
     }
@@ -96,15 +177,18 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    /// Detects cookie-consent banners (DuckDuckGo autoconsent) and rejects all non-essential cookies. On by default.
-    @Published var autoconsentEnabled: Bool {
+    /// Which engine answers cookie-consent banners (rejecting all non-essential cookies). Consent-O-Matic by default.
+    @Published var cookieBannerMode: CookieBannerMode {
         didSet {
-            guard autoconsentEnabled != oldValue else { return }
-            UserDefaults.standard.set(autoconsentEnabled, forKey: Self.autoconsentEnabledKey)
+            guard cookieBannerMode != oldValue else { return }
+            UserDefaults.standard.set(cookieBannerMode.rawValue, forKey: Self.cookieBannerModeKey)
             configuredControllers.removeAll()
             onSettingsChanged?()
         }
     }
+
+    private var autoconsentEnabled: Bool { cookieBannerMode == .autoconsent }
+    private var consentOMaticEnabled: Bool { cookieBannerMode == .consentOMatic }
 
     /// Blocks pop-ups and redirects that weren't triggered by a recent tap, and keeps installed apps from
     /// hijacking web links (external app URLs need confirmation). On by default. Read live by `BrowserTab`.
@@ -132,25 +216,46 @@ final class ContentBlockerManager: ObservableObject {
     var onSettingsChanged: (() -> Void)?
 
     static let backgroundPlaybackKey = "ag_backgroundPlayback"
+    /// Legacy on/off switch (DuckDuckGo autoconsent); only read to migrate "off" to `CookieBannerMode.off`.
     static let autoconsentEnabledKey = "ag_autoconsentEnabled"
+    static let cookieBannerModeKey = "ag_cookieBannerMode"
     static let blockPopupsKey = "ag_blockPopups"
     static let blockWebRTCKey = "ag_blockWebRTC"
     static let strictMediaPrivacyKey = "ag_strictMediaPrivacy"
+    static let blockAnnoyancesKey = "ag_blockAnnoyances"
     private static let ubolEnabledKey = "ag_ubolEnabled"
     private static let ubolModeKey = "ag_ubolMode"
     private static let antiFingerprintingKey = "ag_antiFingerprintingEnabled"
     /// Kept under its pre-split name so existing users keep their timezone choice.
     private static let maskTimezoneKey = "ag_maskTimezoneAndScreen"
     private static let maskScreenKey = "ag_maskScreenSize"
-    private static let ubolIdentifier = "com.alzaden.prisim.ubol.v3"
+    /// Every store identifier Prisim ever created starts with this; stale ones are removed after a list update.
+    private static let storeIdentifierPrefix = "com.alzaden.prisim."
     private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "ContentBlocker")
 
-    private var compiledUBOLList: WKContentRuleList?
+    /// Compiled (or cache-loaded) filter lists, attached to content controllers as each one becomes available.
+    private var compiledLists: [FilterRuleList: WKContentRuleList] = [:]
+    /// In-flight loads (store lookup, then on a miss: off-main-thread read + compile), one per list.
+    private var listTasks: [FilterRuleList: Task<WKContentRuleList?, Never>] = [:]
+    /// Lists that failed to load or compile (logged); never retried in this session.
+    private var failedLists = Set<FilterRuleList>()
+    /// The last load task created, so compiles queue up in `FilterRuleList` order.
+    private var lastListTask: Task<WKContentRuleList?, Never>?
+    private var didRemoveStaleLists = false
+    private let createdAt = Date()
+    /// Content controllers configured by this manager (weak), so lists that finish compiling attach right away.
+    private let liveControllers = NSHashTable<WKUserContentController>.weakObjects()
+    /// Tabs that started a main-frame load while a required list was still compiling (first launch / newly
+    /// enabled list). They reload once when every required list is attached, so no page stays unfiltered.
+    private let unfilteredTabs = NSHashTable<BrowserTab>.weakObjects()
     private var configuredControllers = Set<ObjectIdentifier>()
-    private var configuredWithoutRuleList = Set<ObjectIdentifier>()
     /// Controllers whose rule lists are detached by the per-site switch (see `setRuleListsEnabled`).
     private var rulesDisabledControllers = Set<ObjectIdentifier>()
-    private var compileTask: Task<WKContentRuleList?, Never>?
+    /// The scriptlet user script currently attached to each controller (only for sites that have scriptlets).
+    private var scriptletScripts: [ObjectIdentifier: (source: String, script: WKUserScript)] = [:]
+    let scriptletEngine = ScriptletEngine()
+    /// Settings > Privacy > Custom Blocklists (`com.alzaden.prisim.custom`), attached after the bundled lists.
+    let customBlocklists = CustomBlocklistManager()
     /// Set when a toggle changes that only takes effect at document start; open pages are reloaded once
     /// the new scripts have been attached.
     private var reloadAfterNextApply = false
@@ -203,6 +308,45 @@ final class ContentBlockerManager: ObservableObject {
     /// Holds this manager weakly, so content controllers (which retain their handlers) never keep it alive.
     private lazy var autoconsentFrameHandler = AutoconsentFrames.Handler(manager: self)
 
+    /// Consent-O-Matic, like autoconsent above: the ~520 KB bundle runs at document start in the main frame, frames
+    /// get it on request from the consent-host stub. It runs in its own isolated world (`ConsentOMatic.world`),
+    /// as the extension's content script does: its rules only click, toggle and hide DOM elements.
+    private var consentOMaticCache: (skip: Set<String>, source: String, script: WKUserScript)?
+
+    private func consentOMaticMainFrame() -> (source: String, script: WKUserScript)? {
+        guard let bundle = Self.consentOMaticBundle else { return nil }
+        let skip = SiteContentBlocking.shared.disabledSites
+        if let cache = consentOMaticCache, cache.skip == skip { return (cache.source, cache.script) }
+        let source = Self.consentScriptSource(bundle: bundle, skip: skip)
+        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: ConsentOMatic.world)
+        consentOMaticCache = (skip, source, script)
+        return (source, script)
+    }
+
+    /// The consent bundle (and its content world) for the selected cookie-banner mode, if any.
+    private func activeConsentMainFrame() -> (source: String, script: WKUserScript, world: WKContentWorld)? {
+        switch cookieBannerMode {
+        case .autoconsent:
+            return autoconsentMainFrame().map { ($0.source, $0.script, WKContentWorld.page) }
+        case .consentOMatic:
+            return consentOMaticMainFrame().map { ($0.source, $0.script, ConsentOMatic.world) }
+        case .off:
+            return nil
+        }
+    }
+
+    /// Anti-Anti-Adblock (per site, Page Tools): content controllers whose current site has it switched on.
+    private var antiAdblockControllers = Set<ObjectIdentifier>()
+
+    private lazy var antiAdblockUserScript: WKUserScript = {
+        WKUserScript(source: AntiAdblockWall.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }()
+
+    /// Disable Input Auto-Zoom (Settings > Customization): keeps WebKit from zooming in on focused small-text fields.
+    private lazy var inputAutoZoomUserScript: WKUserScript = {
+        WKUserScript(source: InputAutoZoom.script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+    }()
+
     /// Userscripts last attached, reused when scripts must be re-attached outside an apply pass.
     private var lastUserscripts: [WKUserScript] = []
 
@@ -247,12 +391,20 @@ final class ContentBlockerManager: ObservableObject {
             defaults.set(true, forKey: Self.maskScreenKey)
         }
         self.ubolEnabled = defaults.bool(forKey: Self.ubolEnabledKey)
+        self.blockAnnoyances = defaults.object(forKey: Self.blockAnnoyancesKey) as? Bool ?? true
         self.antiFingerprintingEnabled = defaults.bool(forKey: Self.antiFingerprintingKey)
         self.maskScreenSize = defaults.bool(forKey: Self.maskScreenKey)
         self.maskTimezone = defaults.bool(forKey: Self.maskTimezoneKey)
         self.blockWebRTC = Self.isWebRTCBlocked
         self.strictMediaPrivacy = Self.isStrictMediaPrivacyEnabled
-        self.autoconsentEnabled = defaults.object(forKey: Self.autoconsentEnabledKey) as? Bool ?? true
+        if let raw = defaults.string(forKey: Self.cookieBannerModeKey), let mode = CookieBannerMode(rawValue: raw) {
+            self.cookieBannerMode = mode
+        } else if defaults.object(forKey: Self.autoconsentEnabledKey) as? Bool == false {
+            // Someone who switched the old "Auto-Reject Cookie Banners" off keeps it off.
+            self.cookieBannerMode = .off
+        } else {
+            self.cookieBannerMode = CookieBannerMode.defaultMode
+        }
         self.blockPopups = Self.isBlockPopupsEnabled
         self.backgroundPlayback = Self.isBackgroundPlaybackEnabled
         if let raw = defaults.string(forKey: Self.ubolModeKey),
@@ -261,10 +413,39 @@ final class ContentBlockerManager: ObservableObject {
         } else {
             self.ubolMode = .optimal
         }
+        // The cookie-banner bundle (~500 KB) and the rules manifest are lazily-initialised statics that the launch
+        // tab's first `configure` / list lookup would otherwise read synchronously on the main thread. Warm them on a
+        // background thread now (static initialisation is thread-safe; a main-thread reader racing it just waits).
+        let mode = cookieBannerMode
+        Task.detached(priority: .userInitiated) {
+            _ = FilterRuleList.ads.identifier
+            switch mode {
+            case .autoconsent: _ = Self.autoconsentBundle
+            case .consentOMatic: _ = Self.consentOMaticBundle
+            case .off: break
+            }
+        }
+        // Start on the rule lists and scriptlet table right away: cached lists are a fast store lookup, and on a
+        // first launch the compile gets a head start while the UI comes up.
+        if ubolEnabled {
+            startLoadingRuleLists()
+            scriptletEngine.startLoading()
+        }
+        customBlocklists.onRuleListChanged = { [weak self] old, new in
+            self?.customRuleListDidChange(old: old, new: new)
+        }
     }
 
     func invalidateAll() {
         configuredControllers.removeAll()
+    }
+
+    /// "Disable Input Auto-Zoom" (`InputAutoZoom.storageKey`, an `@AppStorage` toggle) changed: re-attach scripts and
+    /// reload open pages, since the viewport fix only runs at document start.
+    func inputAutoZoomSettingDidChange() {
+        configuredControllers.removeAll()
+        reloadAfterNextApply = true
+        onSettingsChanged?()
     }
 
     /// Persisted "Block WebRTC" value (defaults to true when never set).
@@ -299,31 +480,28 @@ final class ContentBlockerManager: ObservableObject {
     func prepareAndApply(to tabs: [BrowserTab], userscripts: [WKUserScript] = []) async {
         // The host list behind the per-tab "trackers blocked" count loads lazily on the first report
         // (`BrowserTab.recordUnloadedResources`), so launch doesn't pay for it.
-        if ubolEnabled && compiledUBOLList == nil {
-            if let pending = compileTask {
-                compiledUBOLList = await pending.value
-            } else {
-                let task: Task<WKContentRuleList?, Never> = Task {
-                    await self.loadOrCompileRuleList(identifier: Self.ubolIdentifier, resourceName: "ubol_rules")
-                }
-                compileTask = task
-                compiledUBOLList = await task.value
-                compileTask = nil
-            }
-            // Controllers configured before the list finished compiling must be refreshed to pick it up.
-            if compiledUBOLList != nil {
-                configuredWithoutRuleList.forEach { configuredControllers.remove($0) }
-                configuredWithoutRuleList.removeAll()
+        if ubolEnabled {
+            startLoadingRuleLists()
+            scriptletEngine.startLoading()
+            await scriptletEngine.waitUntilLoaded()
+            // Cached lists come back from the store in milliseconds. On a first launch this waits for the compile;
+            // callers that can't wait (the launch tab) start loading after a short cap and are covered by
+            // `unfilteredTabs` (lists attach as they finish, then those tabs reload once).
+            for list in requiredLists {
+                _ = await listTasks[list]?.value
             }
         }
+        // The custom list is a store lookup at launch (compiled once when the user edits it).
+        await customBlocklists.loadTask?.value
 
         // Drop identifiers of controllers that belonged to closed tabs. ObjectIdentifiers can be reused
         // after deallocation, so a stale entry could make a brand-new tab look "already configured".
         // `webViewConfiguration` shares the content controller with the tab's web view without creating one.
         let liveKeys = Set(tabs.map { ObjectIdentifier($0.webViewConfiguration.userContentController) })
         configuredControllers.formIntersection(liveKeys)
-        configuredWithoutRuleList.formIntersection(liveKeys)
         rulesDisabledControllers.formIntersection(liveKeys)
+        antiAdblockControllers.formIntersection(liveKeys)
+        scriptletScripts = scriptletScripts.filter { liveKeys.contains($0.key) }
 
         for tab in tabs {
             configure(tab, userscripts: userscripts)
@@ -348,16 +526,182 @@ final class ContentBlockerManager: ObservableObject {
         lastUserscripts = userscripts
         tab.contentBlocker = self
         SiteContentBlocking.shared.register(tab)
+        liveControllers.add(controller)
         guard !configuredControllers.contains(key) else { return }
+        // Scriptlets for the page the tab shows (or is about to load), so they're in place for its first document.
+        updateScriptletEntry(forHost: tab.currentPageHost, key: key)
         applyCurrentRules(to: controller, userscripts: userscripts)
         // Per-site switch: a page on a site with blocking off keeps running without the rule lists.
         if !SiteContentBlocking.shared.isBlockingEnabled(forHost: tab.currentPageHost) {
             setRuleListsEnabled(false, on: controller)
         }
         configuredControllers.insert(key)
-        if ubolEnabled && compiledUBOLList == nil {
-            configuredWithoutRuleList.insert(key)
+    }
+
+    // MARK: Rule lists
+
+    /// The lists the current settings call for.
+    private var requiredLists: [FilterRuleList] {
+        guard ubolEnabled else { return [] }
+        var lists: [FilterRuleList] = [.ads, .trackers]
+        if ubolMode != .basic { lists.append(.cosmetic) }
+        if blockAnnoyances { lists.append(.annoyances) }
+        return lists
+    }
+
+    /// The required lists that are ready to attach.
+    private var activeRuleLists: [WKContentRuleList] {
+        requiredLists.compactMap { compiledLists[$0] }
+    }
+
+    /// Everything a controller gets while blocking is on for its site: the bundled lists (when the blocker is on)
+    /// followed by the user's custom list (which has its own on/off switches in Custom Blocklists).
+    private var attachableRuleLists: [WKContentRuleList] {
+        (ubolEnabled ? activeRuleLists : []) + [customBlocklists.ruleList].compactMap { $0 }
+    }
+
+    /// The custom list was (re)compiled or turned off: swap it on every configured controller whose site has blocking
+    /// on. Controllers with the per-site switch off pick it up when it's turned back on (`setRuleListsEnabled`).
+    private func customRuleListDidChange(old: WKContentRuleList?, new: WKContentRuleList?) {
+        for controller in liveControllers.allObjects
+        where configuredControllers.contains(ObjectIdentifier(controller))
+            && !rulesDisabledControllers.contains(ObjectIdentifier(controller)) {
+            if let old { controller.remove(old) }
+            if let new { controller.add(new) }
         }
+    }
+
+    /// True while a required list is still loading or compiling.
+    var isWaitingForRuleLists: Bool {
+        requiredLists.contains { compiledLists[$0] == nil && !failedLists.contains($0) }
+    }
+
+    /// True while the network lists (ads, trackers) are still loading. These decide what a page may request, so a
+    /// page loaded before them is reloaded once they attach; cosmetic / annoyance lists apply from the next load.
+    private var isWaitingForNetworkLists: Bool {
+        [FilterRuleList.ads, .trackers].contains {
+            requiredLists.contains($0) && compiledLists[$0] == nil && !failedLists.contains($0)
+        }
+    }
+
+    /// Starts loading every required list that isn't loaded or loading yet. Store lookups and JSON reads run
+    /// concurrently off the main thread; compiles are queued in `FilterRuleList` order (WebKit's store compiles
+    /// one list at a time anyway), so the ad list is ready first.
+    func startLoadingRuleLists() {
+        for list in requiredLists where compiledLists[list] == nil && listTasks[list] == nil && !failedLists.contains(list) {
+            let previous = lastListTask
+            let identifier = list.identifier
+            let resourceName = list.resourceName
+            let task = Task { @MainActor [weak self] () -> WKContentRuleList? in
+                let ruleList = await Self.loadOrCompileRuleList(
+                    identifier: identifier, resourceName: resourceName, after: previous
+                )
+                self?.ruleListDidLoad(list, ruleList)
+                return ruleList
+            }
+            listTasks[list] = task
+            lastListTask = task
+        }
+    }
+
+    /// A list finished loading: attach it to every live controller that should have it, and once the network lists
+    /// are in, reload the tabs that loaded a page before them (first launch only, at most once per tab).
+    private func ruleListDidLoad(_ list: FilterRuleList, _ ruleList: WKContentRuleList?) {
+        guard let ruleList else {
+            failedLists.insert(list)
+            Self.logger.error("Filter list \(list.rawValue, privacy: .public) is unavailable")
+            return
+        }
+        compiledLists[list] = ruleList
+        if requiredLists.contains(list) {
+            for controller in liveControllers.allObjects
+            where configuredControllers.contains(ObjectIdentifier(controller))
+                && !rulesDisabledControllers.contains(ObjectIdentifier(controller)) {
+                controller.add(ruleList)
+            }
+        }
+        guard !isWaitingForNetworkLists else { return }
+        reloadUnfilteredTabs()
+        guard !isWaitingForRuleLists else { return }
+        Self.logger.info("Filter lists ready: \(self.requiredLists.map(\.rawValue).joined(separator: ", "), privacy: .public) (\(Int(Date().timeIntervalSince(self.createdAt) * 1000)) ms after launch)")
+        removeStaleRuleListsIfNeeded()
+    }
+
+    private func reloadUnfilteredTabs() {
+        let tabs = unfilteredTabs.allObjects
+        unfilteredTabs.removeAllObjects()
+        if !tabs.isEmpty {
+            Self.logger.info("Reloading \(tabs.count) tab(s) that loaded before the filter lists were ready")
+        }
+        for tab in tabs where tab.isContentBlockingActive {
+            if let webView = tab.liveWebView, webView.url != nil {
+                tab.resetBlockedResources()
+                webView.reload()
+            }
+        }
+    }
+
+    /// Called before every main-frame navigation (`BrowserTab.applySiteContentBlocking`): remembers tabs whose page
+    /// loads before the network lists are attached.
+    func noteMainFrameLoad(in tab: BrowserTab, blockingEnabled: Bool) {
+        if blockingEnabled && isWaitingForNetworkLists {
+            unfilteredTabs.add(tab)
+        }
+    }
+
+    /// Frees the disk space of lists from earlier builds (including the old single `ubol` list).
+    private func removeStaleRuleListsIfNeeded() {
+        guard !didRemoveStaleLists else { return }
+        didRemoveStaleLists = true
+        let current = Set(FilterRuleList.allCases.map(\.identifier) + [CustomBlocklistManager.identifier])
+        let store = WKContentRuleListStore.default()
+        store?.getAvailableContentRuleListIdentifiers { identifiers in
+            for identifier in identifiers ?? []
+            where identifier.hasPrefix(Self.storeIdentifierPrefix) && !current.contains(identifier) {
+                store?.removeContentRuleList(forIdentifier: identifier) { _ in }
+                Self.logger.info("Removed stale rule list \(identifier, privacy: .public)")
+            }
+        }
+    }
+
+    // MARK: Scriptlets
+
+    /// The scriptlet source for `host`, or nil when nothing should run there (blocker off, Basic mode, site
+    /// exception, or simply no rules for the site: those pages get no extra script at all).
+    private func scriptletSource(forHost host: String?) -> String? {
+        guard ubolEnabled, ubolMode != .basic, let host, !host.isEmpty,
+              SiteContentBlocking.shared.isBlockingEnabled(forHost: host) else { return nil }
+        return scriptletEngine.source(forHost: host, includeAnnoyances: blockAnnoyances)
+    }
+
+    /// Updates the stored scriptlet script for a controller; returns true when it changed.
+    @discardableResult
+    private func updateScriptletEntry(forHost host: String?, key: ObjectIdentifier) -> Bool {
+        let source = scriptletSource(forHost: host)
+        guard source != scriptletScripts[key]?.source else { return false }
+        if let source {
+            let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+            scriptletScripts[key] = (source, script)
+        } else {
+            scriptletScripts[key] = nil
+        }
+        return true
+    }
+
+    /// Per-site scriptlets: attaches the site's scriptlet script before a main-frame navigation (called with the
+    /// per-site rule-list switch, see `BrowserTab.applySiteContentBlocking`), and takes it off for other sites.
+    func setScriptlets(forHost host: String?, on controller: WKUserContentController) {
+        let key = ObjectIdentifier(controller)
+        let hadScript = scriptletScripts[key] != nil
+        guard updateScriptletEntry(forHost: host, key: key) else { return }
+        if !hadScript, let entry = scriptletScripts[key] {
+            controller.addUserScript(entry.script)
+            return
+        }
+        // A user script can't be removed or replaced on its own: re-attach everything, keeping the rule-list switch.
+        let wasRulesDisabled = rulesDisabledControllers.contains(key)
+        applyCurrentRules(to: controller, userscripts: lastUserscripts)
+        if wasRulesDisabled { setRuleListsEnabled(false, on: controller) }
     }
 
     func applyCurrentRules(to controller: WKUserContentController, userscripts: [WKUserScript] = []) {
@@ -365,10 +709,20 @@ final class ContentBlockerManager: ObservableObject {
         controller.removeAllUserScripts()
 
         controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
-        if autoconsentEnabled, let consent = autoconsentMainFrame() {
+        if let consent = activeConsentMainFrame() {
             controller.addUserScript(consent.script)
             controller.addUserScript(autoconsentFrameStubScript)
             controller.add(autoconsentFrameHandler, contentWorld: AutoconsentFrames.world, name: AutoconsentFrames.handlerName)
+        }
+        // Before any page script: these only matter if they run first.
+        if antiAdblockControllers.contains(ObjectIdentifier(controller)) {
+            controller.addUserScript(antiAdblockUserScript)
+        }
+        if ubolEnabled, let scriptlets = scriptletScripts[ObjectIdentifier(controller)] {
+            controller.addUserScript(scriptlets.script)
+        }
+        if InputAutoZoom.isEnabled {
+            controller.addUserScript(inputAutoZoomUserScript)
         }
         if backgroundPlayback {
             controller.addUserScript(backgroundPlaybackUserScript)
@@ -379,10 +733,8 @@ final class ContentBlockerManager: ObservableObject {
 
         rulesDisabledControllers.remove(ObjectIdentifier(controller))
         BlockedResourceReport.installHandler(on: controller)
+        attachableRuleLists.forEach { controller.add($0) }
         if ubolEnabled {
-            if let list = compiledUBOLList {
-                controller.add(list)
-            }
             controller.addUserScript(BlockedResourceReport.userScript)
             if ubolMode == .optimal || ubolMode == .complete {
                 controller.addUserScript(privacyUserScript)
@@ -411,20 +763,39 @@ final class ContentBlockerManager: ObservableObject {
     /// main-frame script, so every content controller needs its scripts re-attached: `reloading` tabs (about to
     /// reload) right away, the rest on the next apply pass.
     func siteExceptionsDidChange(reloading tabs: [BrowserTab]) {
-        guard autoconsentEnabled, Self.autoconsentBundle != nil else { return }
+        guard activeConsentMainFrame() != nil else { return }
         configuredControllers.removeAll()
         let userscripts = lastUserscripts
         for tab in tabs { configure(tab, userscripts: userscripts) }
         onSettingsChanged?()
     }
 
-    /// Called by `AutoconsentFrames.Handler` when a frame from a consent-manager host asks for the autoconsent
-    /// bundle: evaluates it in that frame's `.page` world (where the full script used to run at document start).
+    /// Called by `AutoconsentFrames.Handler` when a frame from a consent-manager host asks for the consent
+    /// bundle: evaluates the selected engine in that frame (autoconsent in `.page`, Consent-O-Matic in its own world).
     func injectAutoconsent(into frame: WKFrameInfo, of webView: WKWebView) {
-        guard autoconsentEnabled, !frame.isMainFrame,
+        guard !frame.isMainFrame,
               SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
-              let consent = autoconsentMainFrame() else { return }
-        webView.evaluateJavaScript(consent.source, in: frame, in: .page, completionHandler: nil)
+              let consent = activeConsentMainFrame() else { return }
+        webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
+    }
+
+    /// Per-site Anti-Anti-Adblock: attaches the anti-adblock-wall script to a tab's content controller while it shows
+    /// a site that has it on, and takes it off again for every other site. User scripts apply to documents created
+    /// after the change, so `BrowserTab` calls this before each main-frame navigation (and before a reload).
+    func setAntiAdblockEnabled(_ enabled: Bool, on controller: WKUserContentController) {
+        let key = ObjectIdentifier(controller)
+        guard enabled != antiAdblockControllers.contains(key) else { return }
+        if enabled {
+            antiAdblockControllers.insert(key)
+            controller.addUserScript(antiAdblockUserScript)
+        } else {
+            antiAdblockControllers.remove(key)
+            // A single user script can't be removed: re-attach everything without it. The per-site rule-list switch
+            // is kept as it was.
+            let wasRulesDisabled = rulesDisabledControllers.contains(key)
+            applyCurrentRules(to: controller, userscripts: lastUserscripts)
+            if wasRulesDisabled { setRuleListsEnabled(false, on: controller) }
+        }
     }
 
     /// Per-site Ad & Tracker Blocker switch (`SiteContentBlocking`): detaches the filter rule list from a tab's
@@ -436,9 +807,7 @@ final class ContentBlockerManager: ObservableObject {
         if enabled {
             guard currentlyDisabled else { return }
             rulesDisabledControllers.remove(key)
-            if ubolEnabled, let list = compiledUBOLList {
-                controller.add(list)
-            }
+            attachableRuleLists.forEach { controller.add($0) }
         } else {
             guard !currentlyDisabled else { return }
             rulesDisabledControllers.insert(key)
@@ -446,23 +815,36 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    private func loadOrCompileRuleList(identifier: String, resourceName: String) async -> WKContentRuleList? {
+    /// Store lookup first (the compiled list is cached under its versioned identifier); on a miss, reads the JSON
+    /// off the main thread (concurrently with the other lists) and compiles it once `previous` is done.
+    private static func loadOrCompileRuleList(
+        identifier: String,
+        resourceName: String,
+        after previous: Task<WKContentRuleList?, Never>?
+    ) async -> WKContentRuleList? {
+        let started = Date()
         if let cached = await lookupRuleList(identifier: identifier) {
+            logger.info("Loaded \(identifier, privacy: .public) from cache in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             return cached
         }
-        // The bundled list is large: read it off the main thread.
         let json: String? = await Task.detached(priority: .userInitiated) { () -> String? in
             guard let url = Bundle.main.url(forResource: resourceName, withExtension: "json") else { return nil }
             return try? String(contentsOf: url, encoding: .utf8)
         }.value
         guard let json else {
-            print("[ContentBlockerManager] Missing bundled resource: \(resourceName).json")
+            logger.error("Missing bundled resource: \(resourceName, privacy: .public).json")
             return nil
         }
-        return await compileRuleList(identifier: identifier, json: json)
+        _ = await previous?.value
+        let compileStart = Date()
+        let list = await compileRuleList(identifier: identifier, json: json)
+        if list != nil {
+            logger.info("Compiled \(identifier, privacy: .public) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms (0 errors)")
+        }
+        return list
     }
 
-    private func lookupRuleList(identifier: String) async -> WKContentRuleList? {
+    private static func lookupRuleList(identifier: String) async -> WKContentRuleList? {
         await withCheckedContinuation { continuation in
             WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: identifier) { ruleList, _ in
                 continuation.resume(returning: ruleList)
@@ -470,16 +852,14 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    private func compileRuleList(identifier: String, json: String) async -> WKContentRuleList? {
+    private static func compileRuleList(identifier: String, json: String) async -> WKContentRuleList? {
         await withCheckedContinuation { continuation in
             WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: identifier,
                 encodedContentRuleList: json
             ) { ruleList, error in
                 if let error {
-                    Self.logger.error("Failed to compile \(identifier): \(error.localizedDescription)")
-                } else {
-                    Self.logger.info("Compiled \(identifier) successfully")
+                    logger.error("Failed to compile \(identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
                 continuation.resume(returning: ruleList)
             }
@@ -622,7 +1002,18 @@ final class ContentBlockerManager: ObservableObject {
         return bundle
     }()
 
-    /// Wraps the autoconsent bundle so it does nothing on the sites in `skip` (ported from Z-Browser's
+    /// The bundled Consent-O-Matic build (`scripts/build_consent_o_matic.py`: the extension's rule engine, all of its
+    /// CMP rules, every consent category rejected). Self-contained: no messages, no network.
+    nonisolated private static let consentOMaticBundle: String? = {
+        guard let url = Bundle.main.url(forResource: "consent-o-matic", withExtension: "js"),
+              let bundle = try? String(contentsOf: url, encoding: .utf8) else {
+            print("[ContentBlockerManager] Missing bundled resource: consent-o-matic.js")
+            return nil
+        }
+        return bundle
+    }()
+
+    /// Wraps a consent bundle (autoconsent or Consent-O-Matic) so it does nothing on the sites in `skip` (ported from Z-Browser's
     /// `consentScriptSource`). The check uses the top page's host, which frames read from `ancestorOrigins`.
     /// A skipped site covers its subdomains too (`SiteContentBlocking` stores registrable domains).
     nonisolated static func consentScriptSource(bundle: String, skip: Set<String>) -> String {
@@ -889,6 +1280,347 @@ final class ContentBlockerManager: ObservableObject {
         })();
         """
     }
+}
+
+// MARK: - Scriptlets (if-domain gated)
+
+/// A small uBlock Origin / AdGuard-compatible scriptlet runner. `scripts/build_filter_lists.py` extracts the
+/// site-specific `##+js(...)` / `#%#//scriptlet(...)` rules of the bundled lists into `rules_scriptlets.json`
+/// (`{"sites": {domain: [[name, args...]]}, "annoyances": {...}}`). Supported scriptlets: `json-prune`,
+/// `set-constant`, `abort-on-property-read`, `abort-on-property-write`, `remove-attr`, `remove-class`.
+///
+/// Gating is native: before a main-frame navigation `ContentBlockerManager.setScriptlets(forHost:on:)` asks for the
+/// host's rules, and only a site that has some gets a `.documentStart` user script in the `.page` world (the runtime
+/// plus just that site's calls). Every other page gets nothing, so the engine costs nothing there.
+@MainActor
+final class ScriptletEngine {
+    private typealias Table = [String: [[String]]]
+
+    private var sites: Table = [:]
+    private var annoyanceSites: Table = [:]
+    private var loadTask: Task<Void, Never>?
+    private(set) var isLoaded = false
+    /// Built sources per "host|annoyances" (an empty string = no rules for that host).
+    private var cache: [String: String] = [:]
+
+    func startLoading() {
+        guard loadTask == nil else { return }
+        loadTask = Task { @MainActor [weak self] in
+            let tables = await Task.detached(priority: .userInitiated) { () -> (Table, Table) in
+                Self.readTables()
+            }.value
+            guard let self else { return }
+            self.sites = tables.0
+            self.annoyanceSites = tables.1
+            #if DEBUG
+            // Test hook (Debug builds only): `-AGScriptletTestRules '{"localhost": [["set-constant", "a.b", "false"]]}'`.
+            // Read from the raw arguments: NSArgumentDomain would parse a `{...}` value as a property list.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "-AGScriptletTestRules"), index + 1 < arguments.count,
+               case let raw = arguments[index + 1],
+               let data = raw.data(using: .utf8),
+               let extra = try? JSONSerialization.jsonObject(with: data) as? Table {
+                self.sites.merge(extra) { $0 + $1 }
+            }
+            #endif
+            self.isLoaded = true
+            self.cache.removeAll()
+        }
+    }
+
+    func waitUntilLoaded() async {
+        startLoading()
+        await loadTask?.value
+    }
+
+    func clearCache() {
+        cache.removeAll()
+    }
+
+    /// Number of sites with scriptlet rules (diagnostics).
+    var siteCount: Int { sites.count + annoyanceSites.count }
+
+    /// The user-script source for `host`, or nil when no rule targets it (or the table isn't loaded yet).
+    func source(forHost rawHost: String, includeAnnoyances: Bool) -> String? {
+        guard isLoaded else { return nil }
+        let host = rawHost.lowercased()
+        let cacheKey = host + (includeAnnoyances ? "|a" : "|")
+        if let cached = cache[cacheKey] { return cached.isEmpty ? nil : cached }
+        var entries: [[Any]] = []
+        let labels = host.split(separator: ".")
+        if !labels.isEmpty {
+            // Every parent domain except the bare TLD (a single-label host such as `localhost` is itself a key).
+            for start in 0..<max(1, labels.count - 1) {
+                let domain = labels[start...].joined(separator: ".")
+                var calls = sites[domain] ?? []
+                if includeAnnoyances { calls += annoyanceSites[domain] ?? [] }
+                if !calls.isEmpty { entries.append([domain, calls]) }
+            }
+        }
+        var result = ""
+        if !entries.isEmpty,
+           let data = try? JSONSerialization.data(withJSONObject: entries),
+           let json = String(data: data, encoding: .utf8) {
+            result = "(function (entries) {\n" + Self.runtime + "\n})(" + json + ");"
+        }
+        if cache.count > 512 { cache.removeAll() }
+        cache[cacheKey] = result
+        return result.isEmpty ? nil : result
+    }
+
+    nonisolated private static func readTables() -> (Table, Table) {
+        guard let url = Bundle.main.url(forResource: "rules_scriptlets", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ([:], [:]) }
+        let sites = json["sites"] as? Table ?? [:]
+        let annoyances = json["annoyances"] as? Table ?? [:]
+        return (sites, annoyances)
+    }
+
+    /// The scriptlet runtime. `entries` is `[[domain, [[name, args...], ...]], ...]`; a frame runs the calls of the
+    /// domains its own host belongs to.
+    static let runtime = #"""
+      'use strict';
+      var host = '';
+      try { host = String(location.hostname || '').toLowerCase(); } catch (e) { return; }
+      if (!host) return;
+      var calls = [];
+      for (var i = 0; i < entries.length; i++) {
+        var d = entries[i][0];
+        if (host === d || host.slice(-(d.length + 1)) === '.' + d) calls = calls.concat(entries[i][1]);
+      }
+      if (!calls.length) return;
+
+      var hasOwn = function (o, p) { return Object.prototype.hasOwnProperty.call(o, p); };
+      var magic = 'prisim' + Math.floor(Math.random() * 982451653 + 982451653).toString(36);
+      var abortError = function () { throw new ReferenceError(magic); };
+      var hideAbortErrors = function () {
+        if (hideAbortErrors.done) return;
+        hideAbortErrors.done = true;
+        window.addEventListener('error', function (e) {
+          if (String(e && e.message).indexOf(magic) !== -1) { e.preventDefault(); e.stopImmediatePropagation(); }
+        }, true);
+      };
+
+      // Traps `chain` ("a.b.c") below `owner`: intermediate objects that don't exist yet are trapped when assigned.
+      function trapChain(owner, chain, defineLeaf) {
+        var pos = chain.indexOf('.');
+        if (pos === -1) { defineLeaf(owner, chain); return; }
+        var prop = chain.slice(0, pos), rest = chain.slice(pos + 1);
+        var value;
+        try { value = owner[prop]; } catch (e) { return; }
+        if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+          trapChain(value, rest, defineLeaf);
+          return;
+        }
+        var desc = Object.getOwnPropertyDescriptor(owner, prop);
+        if (desc && (desc.get !== undefined || desc.configurable === false)) return;
+        try {
+          Object.defineProperty(owner, prop, {
+            configurable: true,
+            enumerable: desc ? desc.enumerable : true,
+            get: function () { return value; },
+            set: function (a) {
+              value = a;
+              if (a !== null && (typeof a === 'object' || typeof a === 'function')) trapChain(a, rest, defineLeaf);
+            }
+          });
+        } catch (e) {}
+      }
+
+      function constant(raw) {
+        switch (raw) {
+          case 'undefined': return { v: undefined };
+          case 'false': return { v: false };
+          case 'true': return { v: true };
+          case 'null': return { v: null };
+          case '': case "''": case '""': case 'emptyStr': return { v: '' };
+          case 'noopFunc': return { v: function () {} };
+          case 'trueFunc': return { v: function () { return true; } };
+          case 'falseFunc': return { v: function () { return false; } };
+          case 'throwFunc': return { v: function () { throw new Error(); } };
+          case 'noopCallbackFunc': return { v: function () { return function () {}; } };
+          case 'noopPromiseResolve': return { v: function () { return Promise.resolve(new Response()); } };
+          case 'emptyArr': case '[]': return { v: [] };
+          case 'emptyObj': case '{}': return { v: {} };
+          case 'yes': case 'no': case 'on': case 'off': return { v: raw };
+        }
+        if (/^-?\d+(\.\d+)?$/.test(raw)) return { v: Number(raw) };
+        return null;
+      }
+
+      function setConstant(chain, raw) {
+        var c = constant(raw === undefined ? 'undefined' : raw);
+        if (!chain || !c) return;
+        var owner = window;
+        if (chain.indexOf('window.') === 0) chain = chain.slice(7);
+        trapChain(owner, chain, function (o, prop) {
+          var desc = Object.getOwnPropertyDescriptor(o, prop);
+          if (desc && desc.configurable === false) return;
+          try {
+            Object.defineProperty(o, prop, {
+              configurable: true,
+              enumerable: desc ? desc.enumerable : true,
+              get: function () { return c.v; },
+              set: function () {}
+            });
+          } catch (e) {}
+        });
+      }
+
+      function abortOnPropertyRead(chain) {
+        if (!chain) return;
+        if (chain.indexOf('window.') === 0) chain = chain.slice(7);
+        hideAbortErrors();
+        trapChain(window, chain, function (o, prop) {
+          try { Object.defineProperty(o, prop, { configurable: true, get: abortError, set: function () {} }); } catch (e) {}
+        });
+      }
+
+      function abortOnPropertyWrite(chain) {
+        if (!chain) return;
+        if (chain.indexOf('window.') === 0) chain = chain.slice(7);
+        hideAbortErrors();
+        trapChain(window, chain, function (o, prop) {
+          try { delete o[prop]; } catch (e) {}
+          try { Object.defineProperty(o, prop, { configurable: true, set: abortError }); } catch (e) {}
+        });
+      }
+
+      // json-prune: removes paths ("a.b", "[].x", "*.y") from parsed JSON (JSON.parse and Response.json), only when
+      // every required path is present.
+      var pruneRules = [];
+      function findOwner(root, chain, prune) {
+        var owner = root;
+        for (;;) {
+          if (owner === null || typeof owner !== 'object') return false;
+          var pos = chain.indexOf('.');
+          if (pos === -1) {
+            if (!prune) return chain === '*' ? Object.keys(owner).length > 0 : hasOwn(owner, chain);
+            var modified = false;
+            if (chain === '*') {
+              for (var k in owner) { if (hasOwn(owner, k)) { delete owner[k]; modified = true; } }
+            } else if (hasOwn(owner, chain)) {
+              delete owner[chain];
+              modified = true;
+            }
+            return modified;
+          }
+          var prop = chain.slice(0, pos), next = chain.slice(pos + 1);
+          if ((prop === '[]' && Array.isArray(owner)) || prop === '*') {
+            var found = false;
+            for (var key in owner) {
+              if (!hasOwn(owner, key)) continue;
+              if (findOwner(owner[key], next, prune)) { found = true; if (!prune) return true; }
+            }
+            return found;
+          }
+          if (!hasOwn(owner, prop)) return false;
+          owner = owner[prop];
+          chain = next;
+        }
+      }
+      function pruneObject(obj) {
+        if (obj === null || typeof obj !== 'object') return obj;
+        for (var i = 0; i < pruneRules.length; i++) {
+          var r = pruneRules[i];
+          try {
+            var required = true;
+            for (var j = 0; j < r.needles.length; j++) {
+              if (!findOwner(obj, r.needles[j], false)) { required = false; break; }
+            }
+            if (!required) continue;
+            for (var k = 0; k < r.paths.length; k++) findOwner(obj, r.paths[k], true);
+          } catch (e) {}
+        }
+        return obj;
+      }
+      function jsonPrune(rawPaths, rawNeedles) {
+        var paths = String(rawPaths || '').split(/ +/).filter(Boolean);
+        if (!paths.length) return;
+        pruneRules.push({ paths: paths, needles: String(rawNeedles || '').split(/ +/).filter(Boolean) });
+        if (pruneRules.length > 1) return;
+        try {
+          JSON.parse = new Proxy(JSON.parse, {
+            apply: function (target, thisArg, args) { return pruneObject(Reflect.apply(target, thisArg, args)); }
+          });
+        } catch (e) {}
+        try {
+          if (typeof Response !== 'undefined' && Response.prototype.json) {
+            Response.prototype.json = new Proxy(Response.prototype.json, {
+              apply: function (target, thisArg, args) { return Reflect.apply(target, thisArg, args).then(pruneObject); }
+            });
+          }
+        } catch (e) {}
+      }
+
+      // remove-attr / remove-class: run when the DOM is ready (`asap`: also right away, `complete`: on load) and,
+      // with `stay`, keep watching for new matches.
+      function domTask(run, behavior, attributeFilter) {
+        var b = String(behavior || '');
+        var watch = function () {
+          var queued = false;
+          try {
+            new MutationObserver(function () {
+              if (queued) return;
+              queued = true;
+              setTimeout(function () { queued = false; run(); }, 30);
+            }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: attributeFilter });
+          } catch (e) {}
+        };
+        var go = function () { run(); if (/\bstay\b/.test(b)) watch(); };
+        if (/\basap\b/.test(b)) run();
+        var complete = /\bcomplete\b/.test(b);
+        if (document.readyState === 'complete' || (!complete && document.readyState === 'interactive')) go();
+        else if (complete) window.addEventListener('load', go, { once: true });
+        else document.addEventListener('DOMContentLoaded', go, { once: true });
+      }
+      function removeAttr(rawAttrs, selector, behavior) {
+        var attrs = String(rawAttrs || '').split(/\s*\|\s*/).filter(Boolean);
+        if (!attrs.length) return;
+        var sel = selector || attrs.map(function (a) { return '[' + a + ']'; }).join(',');
+        domTask(function () {
+          try {
+            document.querySelectorAll(sel).forEach(function (el) {
+              attrs.forEach(function (a) { if (el.hasAttribute(a)) el.removeAttribute(a); });
+            });
+          } catch (e) {}
+        }, behavior, attrs);
+      }
+      function removeClass(rawClasses, selector, behavior) {
+        var classes = String(rawClasses || '').split(/\s*\|\s*/).filter(Boolean);
+        if (!classes.length) return;
+        var own = classes.map(function (c) { return '.' + c; }).join(',');
+        var sel = selector ? selector : own;
+        domTask(function () {
+          try {
+            document.querySelectorAll(sel).forEach(function (el) {
+              classes.forEach(function (c) { if (el.classList.contains(c)) el.classList.remove(c); });
+            });
+          } catch (e) {}
+        }, behavior, ['class']);
+      }
+
+      var table = {
+        'json-prune': jsonPrune,
+        'set-constant': setConstant,
+        'abort-on-property-read': abortOnPropertyRead,
+        'abort-on-property-write': abortOnPropertyWrite,
+        'remove-attr': removeAttr,
+        'remove-class': removeClass
+      };
+      for (var n = 0; n < calls.length; n++) {
+        var fn = table[calls[n][0]];
+        if (fn) { try { fn.apply(null, calls[n].slice(1)); } catch (e) {} }
+      }
+    """#
+}
+
+// MARK: - Consent-O-Matic
+
+enum ConsentOMatic {
+    /// Isolated world for the Consent-O-Matic engine (pages can't see or tamper with it).
+    @MainActor static var world: WKContentWorld { WKContentWorld.world(name: "PrisimConsentOMatic") }
 }
 
 // MARK: - Autoconsent in frames
@@ -1258,5 +1990,981 @@ enum PageZoomScript {
           else document.addEventListener('DOMContentLoaded', apply, false);
         })()
         """
+    }
+}
+
+// MARK: - Anti-Anti-Adblock (per site, experimental)
+
+/// Neutralises common "turn off your ad blocker" walls on the sites where the user switched it on (Page Tools).
+/// Runs at document start in the `.page` world, before the site's own scripts, and only touches:
+/// - the FuckAdBlock / BlockAdBlock / SniffAdBlock libraries (replaced by stubs that always report "no ad blocker"),
+/// - `canRunAds`-style flags that bait `ads.js` files set,
+/// - bait elements (empty `adsbox` / `ad-banner`-like boxes) that detectors measure after the blocker hid them,
+/// - load errors of bait ad scripts / fetches, which are reported as successful loads.
+/// Real content is never changed: everything else falls through to the original APIs.
+enum AntiAdblockWall {
+    static let script = #"""
+    (function () {
+      'use strict';
+      if (window.__prisimAAB) return;
+      try { Object.defineProperty(window, '__prisimAAB', { value: true }); } catch (e) { return; }
+
+      // 1. Detector libraries: stubs that never fire "detected".
+      function Detector(options) { this._options = options || {}; this._events = { detected: [], notDetected: [] }; }
+      Detector.prototype._fireNotDetected = function () {
+        var list = this._events.notDetected.slice();
+        setTimeout(function () { list.forEach(function (fn) { try { fn(); } catch (e) {} }); }, 1);
+      };
+      Detector.prototype.setOption = function (a, b) {
+        if (typeof a === 'object' && a) { for (var k in a) this._options[k] = a[k]; } else { this._options[a] = b; }
+        return this;
+      };
+      Detector.prototype.check = function () { this._fireNotDetected(); return true; };
+      Detector.prototype.emitEvent = function (detected) { if (!detected) this._fireNotDetected(); return this; };
+      Detector.prototype.clearEvent = function () { this._events = { detected: [], notDetected: [] }; };
+      Detector.prototype.on = function (detected, fn) {
+        if (typeof fn !== 'function') return this;
+        if (!detected) { this._events.notDetected.push(fn); this._fireNotDetected(); }
+        return this;
+      };
+      Detector.prototype.onDetected = function () { return this; };
+      Detector.prototype.onNotDetected = function (fn) { return this.on(false, fn); };
+
+      function lock(name, value) {
+        try {
+          Object.defineProperty(window, name, {
+            // Configurable, so a page's own `function canRunAds() {}` still declares fine.
+            configurable: true, enumerable: false,
+            get: function () { return value; },
+            set: function () {}
+          });
+        } catch (e) {}
+      }
+      [['FuckAdBlock', 'fuckAdBlock'], ['BlockAdBlock', 'blockAdBlock'], ['SniffAdBlock', 'sniffAdBlock']]
+        .forEach(function (pair) {
+          var Ctor = function (options) { Detector.call(this, options); };
+          Ctor.prototype = Object.create(Detector.prototype);
+          Ctor.prototype.constructor = Ctor;
+          lock(pair[0], Ctor);
+          lock(pair[1], new Ctor());
+        });
+
+      // 2. Flags bait scripts (ads.js, advertisement.js, ...) set when they are allowed to load.
+      ['canRunAds', 'canShowAds', 'adsLoaded'].forEach(function (name) { lock(name, true); });
+      ['isAdBlockActive', 'adBlockDetected', 'adblockDetected', 'adBlockEnabled', 'adblockEnabled', 'isAdBlocked']
+        .forEach(function (name) { lock(name, false); });
+
+      // 3. Bait elements: an empty box with an ad-like class or id that the blocker's cosmetic filters hid.
+      var BAIT = /(^|[\s_-])(ads?box|adsbygoogle|ad[-_]?(banner|box|block|container|placement|slot|unit|zone|wrapper|space)|ads?[-_]?(text|placeholder)|banner[-_]?ads?|pub_\d+x\d+|text[-_]?ads?|sponsor(ed)?[-_]?ads?|advert(isement|s)?|doubleclick|afs_ads|adbanner|adsense)([\s_-]|$)/i;
+      function isBait(el) {
+        try {
+          if (!el || el.nodeType !== 1 || el === document.documentElement || el === document.body) return false;
+          var label = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
+          if (!BAIT.test(label) || el.children.length > 2) return false;
+          return (el.textContent || '').replace(/[\s ]/g, '').length === 0;
+        } catch (e) { return false; }
+      }
+      function patchGetter(proto, prop, fake) {
+        try {
+          var desc = Object.getOwnPropertyDescriptor(proto, prop);
+          if (!desc || !desc.get) return;
+          var original = desc.get;
+          Object.defineProperty(proto, prop, {
+            configurable: true, enumerable: desc.enumerable,
+            get: function () {
+              var value = original.call(this);
+              return (!value && isBait(this)) ? fake(this) : value;
+            }
+          });
+        } catch (e) {}
+      }
+      var one = function () { return 1; };
+      patchGetter(HTMLElement.prototype, 'offsetHeight', one);
+      patchGetter(HTMLElement.prototype, 'offsetWidth', one);
+      patchGetter(HTMLElement.prototype, 'offsetParent', function (el) { return el.parentElement || document.body; });
+      patchGetter(Element.prototype, 'clientHeight', one);
+      patchGetter(Element.prototype, 'clientWidth', one);
+      try {
+        var originalGCS = window.getComputedStyle;
+        window.getComputedStyle = function (el) {
+          var style = originalGCS.apply(this, arguments);
+          if (!isBait(el)) return style;
+          return new Proxy(style, {
+            get: function (target, prop) {
+              if (prop === 'display') return target.display === 'none' ? 'block' : target.display;
+              if (prop === 'visibility') return 'visible';
+              if (prop === 'getPropertyValue') {
+                return function (name) {
+                  if (name === 'display') return target.display === 'none' ? 'block' : target.display;
+                  if (name === 'visibility') return 'visible';
+                  return target.getPropertyValue(name);
+                };
+              }
+              var value = target[prop];
+              return typeof value === 'function' ? value.bind(target) : value;
+            }
+          });
+        };
+      } catch (e) {}
+
+      // 4. Bait ad scripts / requests that the blocker stopped: report them as loaded.
+      var BAIT_URL = /(\/|\.|^)(ads?|adsbygoogle|advert(isement|s)?|adframe|ad[-_]?(banner|block|test|check)|prebid|show_ads(_impl)?|pagead2?)(\.min)?\.js(\?|$)|pagead2\.googlesyndication\.com|googleads\.g\.doubleclick\.net|static\.doubleclick\.net|adservice\.google\./i;
+      window.addEventListener('error', function (event) {
+        var el = event.target;
+        if (!el || el.tagName !== 'SCRIPT' || !BAIT_URL.test(el.src || '')) return;
+        event.stopImmediatePropagation();
+        try { el.dispatchEvent(new Event('load')); } catch (e) {}
+      }, true);
+      try {
+        if (window.adsbygoogle === undefined) {
+          var queue = [];
+          queue.loaded = true;
+          window.adsbygoogle = queue;
+        }
+      } catch (e) {}
+      try {
+        var originalFetch = window.fetch;
+        if (typeof originalFetch === 'function') {
+          window.fetch = function (input) {
+            var url = '';
+            try { url = typeof input === 'string' ? input : (input && input.url) || String(input); } catch (e) {}
+            var request = originalFetch.apply(this, arguments);
+            if (!BAIT_URL.test(url)) return request;
+            return request.catch(function () { return new Response('', { status: 200 }); });
+          };
+        }
+      } catch (e) {}
+    })();
+    """#
+}
+
+// MARK: - Disable input auto-zoom
+
+/// Settings > Customization > Disable Input Auto-Zoom (`ag_disableInputAutoZoom`, on by default).
+/// WebKit zooms in when a field with text under 16 px is focused, unless the page's viewport caps the scale at 1.
+/// The page script adds `maximum-scale=1` to the page's viewport tag; because every tab's configuration sets
+/// `ignoresViewportScaleLimits` (as Safari does), pinch-to-zoom keeps working while focus zoom stops.
+/// Pages without a viewport tag (desktop layouts) and Request Desktop Website mode are left alone.
+enum InputAutoZoom {
+    static let storageKey = "ag_disableInputAutoZoom"
+    static let defaultEnabled = true
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: storageKey) as? Bool ?? defaultEnabled
+    }
+
+    static let script = #"""
+    (function () {
+      try { if (window.self !== window.top) return; } catch (e) { return; }
+      if (/Macintosh/.test(navigator.userAgent)) return;
+      function fix(tag) {
+        var content = tag.getAttribute('content') || '';
+        if (/maximum-scale\s*=\s*1(\.0*)?\s*($|[,;])/i.test(content)) return;
+        var parts = content.split(/[,;]/).map(function (p) { return p.trim(); })
+          .filter(function (p) { return p && !/^maximum-scale\s*=/i.test(p); });
+        parts.push('maximum-scale=1');
+        tag.setAttribute('content', parts.join(', '));
+      }
+      function scan() {
+        var tags = document.querySelectorAll('meta[name="viewport" i]');
+        for (var i = 0; i < tags.length; i++) fix(tags[i]);
+      }
+      scan();
+      new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var r = records[i];
+          if (r.type === 'attributes') { if (r.target.nodeName === 'META') return scan(); continue; }
+          for (var j = 0; j < r.addedNodes.length; j++) {
+            var node = r.addedNodes[j];
+            if (node.nodeName === 'META' || (node.querySelector && node.querySelector('meta'))) return scan();
+          }
+        }
+      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+    })();
+    """#
+}
+
+// MARK: - Custom blocklist converter
+// BEGIN CustomBlocklistConverter (pure Foundation: scripts can compile this block on macOS to test it)
+
+/// Converts user-supplied filter lists (AdBlock Plus / uBlock Origin syntax, hosts files, bare domains, or raw WebKit
+/// content-blocker JSON) into WebKit content rules. Mirrors the conventions of `scripts/build_filter_lists.py`:
+/// url-filter regexes use only WebKit's supported subset (no `|`, `{}`, `\d`, non-ASCII), `if-domain` and
+/// `unless-domain` are never combined, and anything that can't be expressed safely is skipped rather than
+/// risking a compile error for the whole list.
+enum CustomBlocklistConverter {
+    /// WebKit rejects a list with more than 150,000 rules; stay safely below that.
+    static let maxRules = 145_000
+
+    struct Output {
+        var blocking: [[String: Any]] = []
+        var cosmetic: [[String: Any]] = []
+        var raw: [[String: Any]] = []
+        var exceptions: [[String: Any]] = []
+        var skipped = 0
+        var count: Int { blocking.count + cosmetic.count + raw.count + exceptions.count }
+    }
+
+    struct Encoded: Sendable {
+        let json: String
+        let ruleCount: Int
+        let truncated: Int
+    }
+
+    static let hostPrefix = "^[^:]+://+([^:/]+\\.)?"
+    private static let regexSpecial: Set<Character> = [".", "+", "?", "(", ")", "[", "]", "{", "}", "\\", "$", "^", "|"]
+    private static let localHosts: Set<String> = [
+        "localhost", "localhost.localdomain", "local", "broadcasthost", "ip6-localhost", "ip6-loopback",
+        "ip6-localnet", "ip6-mcastprefix", "ip6-allnodes", "ip6-allrouters", "ip6-allhosts", "0.0.0.0",
+    ]
+    private static let resourceTypes: [String: [String]] = [
+        "script": ["script"], "image": ["image"], "stylesheet": ["style-sheet"], "css": ["style-sheet"],
+        "font": ["font"], "media": ["media"], "object": ["media"], "xmlhttprequest": ["raw"], "xhr": ["raw"],
+        "subdocument": ["document"], "frame": ["document"], "document": ["document"], "doc": ["document"],
+        "ping": ["raw"], "beacon": ["raw"], "websocket": ["raw"], "other": ["raw"], "popup": ["popup"],
+        "svg": ["svg-document"],
+    ]
+    private static let allTypes = ["image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "document"]
+    private static let ignoredOptions: Set<String> = [
+        "important", "all", "match-case", "~match-case", "1p", "3p", "first-party", "third-party", "~third-party",
+        "~first-party", "~1p", "~3p", "strict1p", "strict3p", "_",
+    ]
+    private static let unsupportedSelectorTokens = [
+        ":-abp-", ":has-text", ":contains", ":matches-", ":upward", ":xpath", ":remove", ":style", ":min-text-length",
+        ":watch-attr", ":others", ":if(", ":if-not", ":nth-ancestor", ":properties", ":shadow", ":spath",
+    ]
+
+    /// Converts one list's text. Lines that can't be expressed in WebKit's rule format are counted in `skipped`.
+    static func convert(_ text: String) -> Output {
+        var output = Output()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let raw = rawWebKitRules(trimmed) {
+            output.raw = raw
+            return output
+        }
+
+        var blockedDomains = Set<String>()
+        var seenFilters = Set<String>()
+        // Selectors grouped by their domain scope, so many cosmetic rules share one WebKit rule.
+        var cosmeticGroups: [String: [String]] = [:]
+        var cosmeticOrder: [String] = []
+        var seenSelectors = Set<String>()
+
+        func blockDomain(_ domain: String) {
+            guard blockedDomains.insert(domain).inserted else { return }
+            output.blocking.append(["trigger": ["url-filter": hostRegex(domain)], "action": ["type": "block"]])
+        }
+
+        text.enumerateLines { rawLine, _ in
+            var line = rawLine
+            if let first = line.utf8.first, let last = line.utf8.last,
+               first == 0x20 || first == 0x09 || last == 0x20 || last == 0x09 || last == 0x0D {
+                line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !line.isEmpty, !line.hasPrefix("!"), !line.hasPrefix("[") else { return }
+            if line.hasPrefix("#") && !line.hasPrefix("##") { return } // hosts-file comment
+
+            // Cosmetic filters: `##selector`, `example.com##selector`.
+            if let cosmetic = cosmeticParts(line) {
+                guard let cosmetic, selectorIsSupported(cosmetic.selector) else { output.skipped += 1; return }
+                guard let scope = domainScope(cosmetic.domains, separator: ",") else { output.skipped += 1; return }
+                guard seenSelectors.insert(scope.key + "\u{1}" + cosmetic.selector).inserted else { return }
+                if cosmeticGroups[scope.key] == nil { cosmeticOrder.append(scope.key) }
+                cosmeticGroups[scope.key, default: []].append(cosmetic.selector)
+                return
+            }
+
+            // Hosts files: `0.0.0.0 domain [domain…] [# comment]`.
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            if tokens.count >= 2, isHostsAddress(tokens[0]) {
+                var usable = false
+                for token in tokens.dropFirst() {
+                    if token.hasPrefix("#") { break }
+                    let domain = token.lowercased()
+                    if localHosts.contains(domain) || domain.hasPrefix("ip6-") { usable = true; continue } // loopback entries
+                    if isDomain(domain) { blockDomain(domain); usable = true }
+                }
+                if !usable { output.skipped += 1 }
+                return
+            }
+
+            // Bare domains (one per line), optionally `*.domain` / `.domain`.
+            var bare = line.lowercased()
+            if bare.hasPrefix("*.") { bare.removeFirst(2) } else if bare.hasPrefix(".") { bare.removeFirst() }
+            if isDomain(bare) {
+                if !localHosts.contains(bare) { blockDomain(bare) }
+                return
+            }
+
+            // Network filters.
+            let isException = line.hasPrefix("@@")
+            if isException { line.removeFirst(2) }
+            guard let rule = networkRule(line, isException: isException) else { output.skipped += 1; return }
+            if !isException, rule.isPlainHost, let host = rule.host {
+                blockDomain(host)
+                return
+            }
+            let key = (isException ? "@@" : "") + rule.dedupeKey
+            guard seenFilters.insert(key).inserted else { return }
+            if isException { output.exceptions.append(rule.json) } else { output.blocking.append(rule.json) }
+        }
+
+        for key in cosmeticOrder {
+            guard let selectors = cosmeticGroups[key] else { continue }
+            let scope = domainScopeFromKey(key)
+            for start in stride(from: 0, to: selectors.count, by: 25) {
+                var trigger: [String: Any] = ["url-filter": ".*"]
+                if let field = scope.field { trigger[field] = scope.domains }
+                let chunk = selectors[start..<min(start + 25, selectors.count)].joined(separator: ", ")
+                output.cosmetic.append(["trigger": trigger, "action": ["type": "css-display-none", "selector": chunk]])
+            }
+        }
+        return output
+    }
+
+    /// Merges converted lists into one WebKit JSON array: blocking and cosmetic rules first, raw JSON next, and
+    /// `ignore-previous-rules` exceptions last (they only override rules that come before them). Capped at `cap`.
+    static func encode(_ outputs: [Output], cap: Int = maxRules, includeCosmeticAndRaw: Bool = true) -> Encoded? {
+        let exceptions = outputs.flatMap(\.exceptions)
+        var main = outputs.flatMap(\.blocking)
+        if includeCosmeticAndRaw {
+            main += outputs.flatMap(\.cosmetic)
+            main += outputs.flatMap(\.raw)
+        }
+        let total = main.count + exceptions.count
+        let keptExceptions = Array(exceptions.prefix(cap / 4))
+        let keptMain = Array(main.prefix(cap - keptExceptions.count))
+        let rules = keptMain + keptExceptions
+        guard !rules.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: rules),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return Encoded(json: json, ruleCount: rules.count, truncated: total - rules.count)
+    }
+
+    // MARK: Helpers
+
+    /// A pasted / imported WebKit content-blocker JSON array, or nil when the text isn't one.
+    static func rawWebKitRules(_ text: String) -> [[String: Any]]? {
+        guard let data = text.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        let valid = array.filter { $0["trigger"] is [String: Any] && $0["action"] is [String: Any] }
+        return valid.count == array.count ? valid : nil
+    }
+
+    static func hostRegex(_ host: String) -> String {
+        var regex = hostPrefix
+        regex.reserveCapacity(hostPrefix.utf8.count + host.utf8.count + 12)
+        for c in host {
+            if c == "." { regex += "\\." } else { regex.append(c) }
+        }
+        return regex + "[/:]"
+    }
+
+    /// ASCII host name check on UTF-8 bytes (hot path: hosts files have 100k+ lines).
+    static func isDomain(_ string: String) -> Bool {
+        let bytes = string.utf8
+        guard bytes.count >= 3, bytes.count <= 253, let first = bytes.first, let last = bytes.last,
+              first != UInt8(ascii: "."), first != UInt8(ascii: "-"),
+              last != UInt8(ascii: "."), last != UInt8(ascii: "-") else { return false }
+        var hasDot = false, hasLetter = false, previousDot = false
+        for byte in bytes {
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "-"), UInt8(ascii: "_"):
+                hasLetter = true; previousDot = false
+            case UInt8(ascii: "0")...UInt8(ascii: "9"):
+                previousDot = false
+            case UInt8(ascii: "."):
+                if previousDot { return false }
+                hasDot = true; previousDot = true
+            default:
+                return false
+            }
+        }
+        return hasDot && hasLetter // a bare IPv4 address isn't a host name
+    }
+
+    private static func isHostsAddress(_ token: String) -> Bool {
+        if ["0.0.0.0", "127.0.0.1", "::1", "::", "0", "::0", "fe80::1%lo0", "ff02::1", "ff02::2"].contains(token) { return true }
+        let parts = token.split(separator: ".")
+        return parts.count == 4 && parts.allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
+    }
+
+    /// `(domains, selector)` for a cosmetic line, `.some(nil)` for an unsupported cosmetic variant (exceptions,
+    /// procedural / scriptlet / HTML filters), or nil when the line isn't cosmetic at all.
+    private static func cosmeticParts(_ line: String) -> (domains: String, selector: String)?? {
+        guard line.utf8.contains(UInt8(ascii: "#")) else { return nil }
+        for marker in ["#@#", "#?#", "#$#", "#%#", "#@?#", "#@$#", "#@%#"] where line.contains(marker) {
+            let domains = line.components(separatedBy: marker)[0]
+            if domains.allSatisfy(isDomainListCharacter) { return .some(nil) }
+        }
+        guard let range = line.range(of: "##") else { return nil }
+        let domains = String(line[..<range.lowerBound])
+        guard domains.allSatisfy(isDomainListCharacter) else { return nil }
+        let selector = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if selector.hasPrefix("+js(") || selector.hasPrefix("^") { return .some(nil) }
+        return (domains, selector)
+    }
+
+    private static func isDomainListCharacter(_ c: Character) -> Bool {
+        (c.isASCII && (c.isLetter || c.isNumber)) || ".,-_~*".contains(c)
+    }
+
+    private static func selectorIsSupported(_ selector: String) -> Bool {
+        guard !selector.isEmpty, selector.count <= 1000, selector.allSatisfy(\.isASCII),
+              !selector.contains("{"), !selector.contains("}") else { return false }
+        let lower = selector.lowercased()
+        return !unsupportedSelectorTokens.contains { lower.contains($0) }
+    }
+
+    /// Splits `a.com,~b.com` into a WebKit domain scope. Mixed include / exclude lists keep only the includes
+    /// (WebKit can't combine `if-domain` and `unless-domain`). Returns nil for an unusable list.
+    private static func domainScope(_ spec: String, separator: Character) -> (key: String, field: String?, domains: [String])? {
+        let entries = spec.split(separator: separator).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        if entries.isEmpty { return ("", nil, []) }
+        var include: [String] = [], exclude: [String] = []
+        for entry in entries {
+            var domain = entry
+            let negated = domain.hasPrefix("~")
+            if negated { domain.removeFirst() }
+            if domain.hasPrefix("*.") { domain.removeFirst(2) }
+            guard isDomain(domain) else { continue } // `example.*` entity filters can't be expressed
+            if negated { exclude.append("*" + domain) } else { include.append("*" + domain) }
+        }
+        if !include.isEmpty { return ("if:" + include.joined(separator: ","), "if-domain", include) }
+        if !exclude.isEmpty { return ("unless:" + exclude.joined(separator: ","), "unless-domain", exclude) }
+        return nil
+    }
+
+    private static func domainScopeFromKey(_ key: String) -> (field: String?, domains: [String]) {
+        if key.hasPrefix("if:") { return ("if-domain", key.dropFirst(3).split(separator: ",").map(String.init)) }
+        if key.hasPrefix("unless:") { return ("unless-domain", key.dropFirst(7).split(separator: ",").map(String.init)) }
+        return (nil, [])
+    }
+
+    private struct NetworkRule {
+        var json: [String: Any]
+        var dedupeKey: String
+        var isPlainHost: Bool
+        var host: String?
+    }
+
+    /// Converts an ABP network filter (without its `@@` prefix) into a WebKit rule, or nil if it can't be expressed.
+    private static func networkRule(_ line: String, isException: Bool) -> NetworkRule? {
+        var pattern = line
+        var options: [String] = []
+        if let dollar = line.lastIndex(of: "$"), !(line.hasPrefix("/") && line.hasSuffix("/")) {
+            let optionText = String(line[line.index(after: dollar)...])
+            if !optionText.isEmpty, !optionText.contains("/") || optionText.contains("domain=") {
+                pattern = String(line[..<dollar])
+                options = optionText.split(separator: ",").map(String.init)
+            }
+        }
+
+        var loadType: String?
+        var types = Set<String>(), negatedTypes = Set<String>()
+        var scope: (key: String, field: String?, domains: [String])?
+        var caseSensitive = false
+        var documentException = false
+        var childFrameOnly = false
+        for option in options {
+            let lower = option.lowercased()
+            let negated = lower.hasPrefix("~")
+            let bare = negated ? String(lower.dropFirst()) : lower
+            switch lower {
+            case "third-party", "3p", "~first-party", "~1p": loadType = "third-party"; continue
+            case "~third-party", "first-party", "1p", "~3p", "strict1p": loadType = "first-party"; continue
+            case "match-case": caseSensitive = true; continue
+            default: break
+            }
+            if lower.hasPrefix("domain=") || lower.hasPrefix("from=") {
+                guard let parsed = domainScope(String(option.split(separator: "=", maxSplits: 1)[1]), separator: "|") else { return nil }
+                scope = parsed
+            } else if isException, bare == "document" || bare == "doc" {
+                documentException = true
+            } else if let mapped = resourceTypes[bare] {
+                if bare == "subdocument" || bare == "frame" { childFrameOnly = !negated }
+                if negated { negatedTypes.formUnion(mapped) } else { types.formUnion(mapped) }
+            } else if ignoredOptions.contains(lower) {
+                continue
+            } else {
+                return nil // csp, redirect, removeparam, badfilter, … change requests rather than block them
+            }
+        }
+
+        var trigger: [String: Any] = [:]
+        var plainHost: String?
+        if documentException {
+            // `@@||example.com^$document`: everything on that site is allowed.
+            guard let host = hostOnly(pattern) else { return nil }
+            trigger = ["url-filter": ".*", "if-domain": ["*" + host]]
+            return NetworkRule(json: ["trigger": trigger, "action": ["type": "ignore-previous-rules"]],
+                               dedupeKey: "doc:" + host, isPlainHost: false, host: host)
+        }
+
+        guard let regex = urlFilter(pattern) else { return nil }
+        trigger["url-filter"] = regex
+        if caseSensitive { trigger["url-filter-is-case-sensitive"] = true }
+        if let loadType { trigger["load-type"] = [loadType] }
+        if !types.isEmpty {
+            trigger["resource-type"] = allTypes.filter { types.contains($0) }
+        } else if !negatedTypes.isEmpty {
+            let remaining = allTypes.filter { !negatedTypes.contains($0) }
+            guard !remaining.isEmpty else { return nil }
+            trigger["resource-type"] = remaining
+        }
+        if childFrameOnly, types == ["document"] { trigger["load-context"] = ["child-frame"] }
+        if let scope, let field = scope.field { trigger[field] = scope.domains }
+        // A filter that would match every request on every site is never what a user wants.
+        if regex == ".*" && scope?.field == nil && types.isEmpty { return nil }
+        if options.isEmpty { plainHost = hostOnly(pattern) }
+
+        let action: [String: Any] = ["type": isException ? "ignore-previous-rules" : "block"]
+        let key = regex + "|" + options.joined(separator: ",")
+        return NetworkRule(json: ["trigger": trigger, "action": action], dedupeKey: key,
+                           isPlainHost: plainHost != nil, host: plainHost)
+    }
+
+    /// `example.com` for `||example.com^` / `||example.com`, else nil.
+    private static func hostOnly(_ pattern: String) -> String? {
+        guard pattern.hasPrefix("||") else { return nil }
+        var host = String(pattern.dropFirst(2)).lowercased()
+        if host.hasSuffix("|") { host.removeLast() }
+        if host.hasSuffix("^") { host.removeLast() }
+        return isDomain(host) ? host : nil
+    }
+
+    /// Converts an ABP pattern into a WebKit url-filter regex (same rules as `pattern_to_regex` in the build script).
+    static func urlFilter(_ pattern: String) -> String? {
+        if pattern.isEmpty || pattern == "*" { return ".*" }
+        guard pattern.allSatisfy(\.isASCII) else { return nil }
+        if pattern.count > 2, pattern.hasPrefix("/"), pattern.hasSuffix("/") { return nil } // regex filters
+        if pattern.contains(where: { "{}[]\\".contains($0) }) { return nil }
+        var out = ""
+        var body = Substring(pattern)
+        if body.hasPrefix("||") {
+            out = hostPrefix
+            body = body.dropFirst(2)
+        } else if body.hasPrefix("|") {
+            out = "^"
+            body = body.dropFirst()
+        }
+        let endAnchor = body.hasSuffix("|") && !body.hasSuffix("||")
+        if endAnchor { body = body.dropLast() }
+        guard !body.contains("|") else { return nil }
+        let chars = Array(body)
+        for (index, c) in chars.enumerated() {
+            if c == "*" {
+                out += ".*"
+            } else if c == "^" {
+                out += index == chars.count - 1 ? "([/:?&=].*)?$" : "[/:?&=]"
+            } else if regexSpecial.contains(c) {
+                out += "\\" + String(c)
+            } else {
+                out += c.lowercased()
+            }
+        }
+        if endAnchor, !out.hasSuffix("$") { out += "$" }
+        while out.hasPrefix(".*") { out.removeFirst(2) }
+        while out.hasSuffix(".*") && !out.hasSuffix("\\.*") { out.removeLast(2) }
+        if out.isEmpty || out == "^" || out.replacingOccurrences(of: ".*", with: "").count < 3 { return nil }
+        return out
+    }
+}
+
+// END CustomBlocklistConverter
+
+// MARK: - Custom blocklists
+
+/// A filter list the user subscribed to by URL (Settings > Privacy > Custom Blocklists).
+struct CustomBlocklistSubscription: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var url: String
+    var title: String
+    var isEnabled = true
+    var lastUpdated: Date?
+    /// WebKit rules this list converted to on its last update.
+    var ruleCount = 0
+    var lastError: String?
+}
+
+/// Owns the user's custom blocklists (URL subscriptions + hand-written rules), converts them with
+/// `CustomBlocklistConverter`, and compiles the result into one store list, `com.alzaden.prisim.custom`.
+/// `ContentBlockerManager` attaches that list next to the bundled ones (respecting the per-site switch).
+@MainActor
+final class CustomBlocklistManager: ObservableObject {
+    static let identifier = "com.alzaden.prisim.custom"
+    private static let subscriptionsKey = "ag_customBlocklistSubscriptions"
+    private static let customRulesEnabledKey = "ag_customRulesEnabled"
+    private static let statusKey = "ag_customBlocklistStatus"
+    /// Downloads larger than this are refused (the biggest public lists are ~10 MB).
+    private static let maxDownloadBytes = 40 * 1024 * 1024
+    private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "CustomBlocklists")
+
+    struct Status: Codable, Equatable {
+        var ruleCount = 0
+        var truncated = 0
+        var customRuleCount = 0
+        var skippedLines = 0
+        var error: String?
+        var compiledAt: Date?
+    }
+
+    @Published private(set) var subscriptions: [CustomBlocklistSubscription]
+    @Published var customRulesEnabled: Bool {
+        didSet {
+            guard customRulesEnabled != oldValue else { return }
+            UserDefaults.standard.set(customRulesEnabled, forKey: Self.customRulesEnabledKey)
+            scheduleCompile()
+        }
+    }
+    @Published private(set) var customRulesText: String
+    @Published private(set) var updatingIDs = Set<UUID>()
+    @Published private(set) var isCompiling = false
+    @Published private(set) var status: Status
+
+    /// The compiled list, or nil when no custom source is enabled.
+    private(set) var ruleList: WKContentRuleList?
+    /// Called with the previous and the new list whenever the compiled list changes.
+    var onRuleListChanged: ((_ old: WKContentRuleList?, _ new: WKContentRuleList?) -> Void)?
+    /// The launch-time store lookup (awaited by `ContentBlockerManager.prepareAndApply`).
+    private(set) var loadTask: Task<Void, Never>?
+    private var compileTask: Task<Void, Never>?
+    private var compileGeneration = 0
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.subscriptionsKey),
+           let saved = try? JSONDecoder().decode([CustomBlocklistSubscription].self, from: data) {
+            subscriptions = saved
+        } else {
+            subscriptions = []
+        }
+        customRulesEnabled = defaults.object(forKey: Self.customRulesEnabledKey) as? Bool ?? true
+        customRulesText = (try? String(contentsOf: Self.customRulesURL, encoding: .utf8)) ?? ""
+        if let data = defaults.data(forKey: Self.statusKey), let saved = try? JSONDecoder().decode(Status.self, from: data) {
+            status = saved
+        } else {
+            status = Status()
+        }
+        #if DEBUG
+        // `-AGCustomRulesDemo YES`: seeds sample rules (verification of the converter + compile in the simulator).
+        if defaults.bool(forKey: "AGCustomRulesDemo") {
+            customRulesText = """
+            ! Prisim custom rules demo
+            ||doubleclick.net^
+            0.0.0.0 ads.example.com
+            127.0.0.1 tracker.example.org
+            ||example.com/ads/*$script,third-party
+            @@||allowed.example.com^
+            example.com##.ad-banner
+            ###sponsored
+            """
+            try? Self.write(customRulesText, to: Self.customRulesURL)
+        }
+        // `-AGSubscribeBlocklist <url>`: subscribes on launch (end-to-end download + convert + compile check).
+        if let url = defaults.string(forKey: "AGSubscribeBlocklist"), !url.isEmpty {
+            Task { [weak self] in
+                do { try await self?.subscribe(to: url) } catch {
+                    Self.logger.error("Debug subscribe failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        #endif
+        loadTask = Task { [weak self] in await self?.loadCachedList() }
+    }
+
+    var hasEnabledSources: Bool {
+        subscriptions.contains { $0.isEnabled } || (customRulesEnabled && !customRulesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    var customRuleLineCount: Int {
+        customRulesText.split(whereSeparator: \.isNewline).filter {
+            let line = $0.trimmingCharacters(in: .whitespaces)
+            return !line.isEmpty && !line.hasPrefix("!") && !(line.hasPrefix("#") && !line.hasPrefix("##"))
+        }.count
+    }
+
+    // MARK: Storage
+
+    private static var directory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Prisim/CustomBlocklists", isDirectory: true)
+    }
+
+    private static var customRulesURL: URL { directory.appendingPathComponent("custom_rules.txt") }
+
+    nonisolated private static func fileURL(for id: UUID) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Prisim/CustomBlocklists/\(id.uuidString).txt")
+    }
+
+    nonisolated private static func write(_ text: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func saveSubscriptions() {
+        if let data = try? JSONEncoder().encode(subscriptions) {
+            UserDefaults.standard.set(data, forKey: Self.subscriptionsKey)
+        }
+    }
+
+    private func saveStatus() {
+        if let data = try? JSONEncoder().encode(status) {
+            UserDefaults.standard.set(data, forKey: Self.statusKey)
+        }
+    }
+
+    // MARK: Subscriptions
+
+    enum SubscriptionError: LocalizedError {
+        case invalidURL, duplicate, httpStatus(Int), tooLarge, notText, empty
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidURL: return String(localized: "Enter a valid http:// or https:// list URL.")
+            case .duplicate: return String(localized: "You're already subscribed to this list.")
+            case .httpStatus(let code): return String(localized: "The server responded with HTTP \(code).")
+            case .tooLarge: return String(localized: "The list is larger than 40 MB.")
+            case .notText: return String(localized: "The file isn't a text filter list.")
+            case .empty: return String(localized: "The list has no rules Prisim can use.")
+            }
+        }
+    }
+
+    /// Adds a subscription and downloads it right away.
+    func subscribe(to urlString: String) async throws {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host != nil else { throw SubscriptionError.invalidURL }
+        guard !subscriptions.contains(where: { $0.url == url.absoluteString }) else { throw SubscriptionError.duplicate }
+        let subscription = CustomBlocklistSubscription(url: url.absoluteString, title: url.host ?? url.absoluteString)
+        subscriptions.append(subscription)
+        saveSubscriptions()
+        if let error = await update(subscription.id) {
+            remove(subscription.id)
+            throw error
+        }
+    }
+
+    /// Downloads one list again (via `PrivacyNetwork.session`) and recompiles. Returns the error, if any.
+    @discardableResult
+    func update(_ id: UUID, recompile: Bool = true) async -> Error? {
+        guard let subscription = subscriptions.first(where: { $0.id == id }),
+              let url = URL(string: subscription.url), !updatingIDs.contains(id) else { return nil }
+        updatingIDs.insert(id)
+        defer { updatingIDs.remove(id) }
+        do {
+            var request = URLRequest(url: url, timeoutInterval: 60)
+            request.setValue("text/plain, */*", forHTTPHeaderField: "Accept")
+            let (data, response) = try await PrivacyNetwork.session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw SubscriptionError.httpStatus(http.statusCode)
+            }
+            guard data.count <= Self.maxDownloadBytes else { throw SubscriptionError.tooLarge }
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+                  !text.contains("\0") else { throw SubscriptionError.notText }
+            let converted = await Task.detached(priority: .userInitiated) { () -> (count: Int, title: String?) in
+                let output = CustomBlocklistConverter.convert(text)
+                return (output.count, Self.listTitle(in: text))
+            }.value
+            guard converted.count > 0 else { throw SubscriptionError.empty }
+            let fileURL = Self.fileURL(for: id)
+            try await Task.detached { try Self.write(text, to: fileURL) }.value
+            mutate(id) {
+                $0.ruleCount = converted.count
+                $0.lastUpdated = Date()
+                $0.lastError = nil
+                if let title = converted.title { $0.title = title }
+            }
+            if recompile { scheduleCompile(immediately: true) }
+            Self.logger.info("Updated custom list \(url.host ?? "", privacy: .public): \(converted.count) rules")
+            return nil
+        } catch {
+            mutate(id) { $0.lastError = error.localizedDescription }
+            Self.logger.error("Custom list update failed: \(error.localizedDescription, privacy: .public)")
+            return error
+        }
+    }
+
+    func updateAll() async {
+        await withTaskGroup(of: Void.self) { group in
+            for subscription in subscriptions {
+                group.addTask { await self.update(subscription.id, recompile: false) }
+            }
+        }
+        scheduleCompile(immediately: true)
+    }
+
+    func setEnabled(_ enabled: Bool, for id: UUID) {
+        mutate(id) { $0.isEnabled = enabled }
+        scheduleCompile()
+    }
+
+    func remove(_ id: UUID) {
+        subscriptions.removeAll { $0.id == id }
+        saveSubscriptions()
+        try? FileManager.default.removeItem(at: Self.fileURL(for: id))
+        scheduleCompile()
+    }
+
+    private func mutate(_ id: UUID, _ change: (inout CustomBlocklistSubscription) -> Void) {
+        guard let index = subscriptions.firstIndex(where: { $0.id == id }) else { return }
+        change(&subscriptions[index])
+        saveSubscriptions()
+    }
+
+    /// `! Title: …` from an ABP header (or `# Title: …` in hosts files).
+    nonisolated static func listTitle(in text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline).prefix(40) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for prefix in ["! Title:", "# Title:", "#Title:", "!Title:"] where trimmed.hasPrefix(prefix) {
+                let title = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                if !title.isEmpty { return String(title.prefix(60)) }
+            }
+        }
+        return nil
+    }
+
+    // MARK: Custom rules
+
+    func setCustomRules(_ text: String) {
+        guard text != customRulesText else { return }
+        customRulesText = text
+        try? Self.write(text, to: Self.customRulesURL)
+        scheduleCompile(immediately: true)
+    }
+
+    /// Imports a `.txt` / `.json` file: filter-list text is appended to the custom rules; a raw WebKit content-blocker
+    /// JSON array is kept as an imported list of its own (shown with the subscriptions) and passed through unchanged.
+    func importRules(from url: URL) throws {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        guard data.count <= Self.maxDownloadBytes else { throw SubscriptionError.tooLarge }
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            throw SubscriptionError.notText
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), CustomBlocklistConverter.rawWebKitRules(trimmed) != nil {
+            // Raw WebKit JSON: keep it as an imported list of its own so it's passed through unchanged.
+            let subscriptionID = UUID()
+            try Self.write(trimmed, to: Self.fileURL(for: subscriptionID))
+            subscriptions.append(CustomBlocklistSubscription(
+                id: subscriptionID, url: "file://" + url.lastPathComponent, title: url.lastPathComponent,
+                isEnabled: true, lastUpdated: Date(), ruleCount: CustomBlocklistConverter.convert(trimmed).count
+            ))
+            saveSubscriptions()
+            scheduleCompile(immediately: true)
+            return
+        }
+        let joined = customRulesText.isEmpty || customRulesText.hasSuffix("\n") ? customRulesText : customRulesText + "\n"
+        setCustomRules(joined + "! Imported from \(url.lastPathComponent)\n" + text)
+    }
+
+    /// Imported JSON lists are stored like subscriptions but have no remote URL to update from.
+    static func isLocalImport(_ subscription: CustomBlocklistSubscription) -> Bool {
+        subscription.url.hasPrefix("file://")
+    }
+
+    // MARK: Compile
+
+    /// Launch: reuse the compiled list from the store (compiling only if it's missing).
+    private func loadCachedList() async {
+        guard hasEnabledSources else {
+            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier) { _ in }
+            return
+        }
+        let cached: WKContentRuleList? = await withCheckedContinuation { continuation in
+            WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: Self.identifier) { list, _ in
+                continuation.resume(returning: list)
+            }
+        }
+        if let cached {
+            setRuleList(cached)
+        } else {
+            await compileNow()
+        }
+    }
+
+    /// Recompiles after a short pause, so a run of toggles compiles once.
+    func scheduleCompile(immediately: Bool = false) {
+        compileTask?.cancel()
+        compileTask = Task { [weak self] in
+            if !immediately { try? await Task.sleep(nanoseconds: 600_000_000) }
+            guard !Task.isCancelled else { return }
+            await self?.compileNow()
+        }
+    }
+
+    private func compileNow() async {
+        compileGeneration += 1
+        let generation = compileGeneration
+        isCompiling = true
+        defer { if generation == compileGeneration { isCompiling = false } }
+
+        let sources = subscriptions.filter(\.isEnabled).map { Self.fileURL(for: $0.id) }
+        let customText = customRulesEnabled ? customRulesText : ""
+        let started = Date()
+        let encoded = await Task.detached(priority: .userInitiated) { () -> (full: CustomBlocklistConverter.Encoded?, networkOnly: CustomBlocklistConverter.Encoded?, customCount: Int, skipped: Int) in
+            var outputs: [CustomBlocklistConverter.Output] = []
+            for url in sources {
+                if let text = try? String(contentsOf: url, encoding: .utf8) {
+                    outputs.append(CustomBlocklistConverter.convert(text))
+                }
+            }
+            let custom = CustomBlocklistConverter.convert(customText)
+            outputs.append(custom)
+            return (CustomBlocklistConverter.encode(outputs),
+                    CustomBlocklistConverter.encode(outputs, includeCosmeticAndRaw: false),
+                    custom.count, outputs.reduce(0) { $0 + $1.skipped })
+        }.value
+        guard generation == compileGeneration else { return }
+
+        var newStatus = Status(customRuleCount: encoded.customCount, skippedLines: encoded.skipped, compiledAt: Date())
+        guard let full = encoded.full else {
+            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier) { _ in }
+            setRuleList(nil)
+            status = newStatus
+            saveStatus()
+            return
+        }
+        var (list, error) = await Self.compile(full.json)
+        var used = full
+        if list == nil, let networkOnly = encoded.networkOnly, networkOnly.ruleCount > 0 {
+            // A selector or raw JSON rule WebKit rejected: keep the network rules working.
+            Self.logger.error("Custom list failed to compile; retrying without cosmetic / raw JSON rules")
+            let retry = await Self.compile(networkOnly.json)
+            if retry.list != nil {
+                list = retry.list
+                used = networkOnly
+                error = String(localized: "Some element-hiding or JSON rules were invalid and were left out: ") + (error ?? "")
+            }
+        }
+        guard generation == compileGeneration else { return }
+        newStatus.ruleCount = list == nil ? 0 : used.ruleCount
+        newStatus.truncated = used.truncated
+        newStatus.error = error
+        status = newStatus
+        saveStatus()
+        if let list {
+            Self.logger.info("Compiled \(Self.identifier, privacy: .public): \(used.ruleCount) rules in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            setRuleList(list)
+        }
+    }
+
+    private static func compile(_ json: String) async -> (list: WKContentRuleList?, error: String?) {
+        await withCheckedContinuation { continuation in
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { list, error in
+                continuation.resume(returning: (list, error?.localizedDescription))
+            }
+        }
+    }
+
+    private func setRuleList(_ list: WKContentRuleList?) {
+        let old = ruleList
+        ruleList = list
+        objectWillChange.send()
+        onRuleListChanged?(old, list)
     }
 }

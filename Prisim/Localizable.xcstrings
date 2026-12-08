@@ -1,786 +1,3846 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "Add to Bookmarks" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إضافة إلى الإشارات المرجعية" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Zu Lesezeichen hinzufügen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Añadir a marcadores" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Ajouter aux signets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "बुकमार्क में जोड़ें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ブックマークに追加" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Adicionar aos Favoritos" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Добавить в закладки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "添加到书签" } }
+  "sourceLanguage": "en",
+  "strings": {
+    "Add to Bookmarks": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إضافة إلى الإشارات المرجعية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu Lesezeichen hinzufügen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to Bookmarks"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir a marcadores"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajouter aux signets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बुकमार्क में जोड़ें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブックマークに追加"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adicionar aos Favoritos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить в закладки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加到书签"
+          }
+        }
       }
     },
-    "Appearance" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "المظهر" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Erscheinungsbild" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Apariencia" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Apparence" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "दिखावट" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "外観" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Aparência" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Оформление" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "外观" } }
+    "Appearance": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المظهر"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erscheinungsbild"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appearance"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apariencia"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apparence"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "दिखावट"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外観"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aparência"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оформление"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观"
+          }
+        }
       }
     },
-    "Back" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "رجوع" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Zurück" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Atrás" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Retour" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "पीछे" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "戻る" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Voltar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Назад" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "后退" } }
+    "Back": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "رجوع"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zurück"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atrás"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retour"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पीछे"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "戻る"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voltar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назад"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后退"
+          }
+        }
       }
     },
-    "Block Trackers" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "حظر أدوات التتبع" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Tracker blockieren" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Bloquear rastreadores" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Bloquer les traqueurs" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ट्रैकर ब्लॉक करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "トラッカーをブロック" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Bloquear Rastreadores" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Блокировать трекеры" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阻止跟踪器" } }
+    "Block Trackers": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حظر أدوات التتبع"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker blockieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Block Trackers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloquear rastreadores"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloquer les traqueurs"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ट्रैकर ब्लॉक करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "トラッカーをブロック"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloquear Rastreadores"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Блокировать трекеры"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阻止跟踪器"
+          }
+        }
       }
     },
-    "Bookmarks" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الإشارات المرجعية" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Lesezeichen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Marcadores" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Signets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "बुकमार्क" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ブックマーク" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Favoritos" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закладки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "书签" } }
+    "Bookmarks": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإشارات المرجعية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesezeichen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmarks"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marcadores"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बुकमार्क"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブックマーク"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favoritos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закладки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书签"
+          }
+        }
       }
     },
-    "Cancel" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إلغاء" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Abbrechen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cancelar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Annuler" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "रद्द करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "キャンセル" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Cancelar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Отменить" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "取消" } }
+    "Cancel": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إلغاء"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abbrechen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annuler"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रद्द करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセル"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
       }
     },
-    "Clear Browsing Data" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مسح بيانات التصفح" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Browserdaten löschen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Borrar datos de navegación" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Effacer les données de navigation" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ब्राउज़िंग डेटा साफ़ करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "閲覧データを消去" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Limpar Dados de Navegação" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Очистить данные браузера" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除浏览数据" } }
+    "Clear Browsing Data": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مسح بيانات التصفح"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browserdaten löschen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Browsing Data"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar datos de navegación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effacer les données de navigation"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ब्राउज़िंग डेटा साफ़ करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閲覧データを消去"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limpar Dados de Navegação"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить данные браузера"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除浏览数据"
+          }
+        }
       }
     },
-    "Clear History" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مسح السجل" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Verlauf löschen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Borrar historial" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Effacer l’historique" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "इतिहास साफ़ करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "履歴を消去" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Limpar Histórico" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Очистить историю" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除历史记录" } }
+    "Clear History": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مسح السجل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verlauf löschen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear History"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar historial"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effacer l’historique"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इतिहास साफ़ करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "履歴を消去"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limpar Histórico"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить историю"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除历史记录"
+          }
+        }
       }
     },
-    "Close" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إغلاق" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Schließen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cerrar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fermer" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "बंद करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "閉じる" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Fechar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закрыть" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭" } }
+    "Close": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إغلاق"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बंद करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閉じる"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
       }
     },
-    "Close All Private Tabs" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إغلاق كل علامات التبويب الخاصة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Alle privaten Tabs schließen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cerrar todas las pestañas privadas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fermer tous les onglets privés" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सभी निजी टैब बंद करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "すべてのプライベートタブを閉じる" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Fechar Todas as Abas Privadas" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закрыть все частные вкладки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭所有无痕标签页" } }
+    "Close All Private Tabs": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إغلاق كل علامات التبويب الخاصة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle privaten Tabs schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close All Private Tabs"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar todas las pestañas privadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer tous les onglets privés"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सभी निजी टैब बंद करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのプライベートタブを閉じる"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar Todas as Abas Privadas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть все частные вкладки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭所有无痕标签页"
+          }
+        }
       }
     },
-    "Close All Tabs" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إغلاق كل علامات التبويب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Alle Tabs schließen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cerrar todas las pestañas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fermer tous les onglets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सभी टैब बंद करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "すべてのタブを閉じる" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Fechar Todas as Abas" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закрыть все вкладки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭所有标签页" } }
+    "Close All Tabs": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إغلاق كل علامات التبويب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Tabs schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close All Tabs"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar todas las pestañas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer tous les onglets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सभी टैब बंद करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのタブを閉じる"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar Todas as Abas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть все вкладки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭所有标签页"
+          }
+        }
       }
     },
-    "Close Tab" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إغلاق علامة التبويب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Tab schließen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cerrar pestaña" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fermer l’onglet" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "टैब बंद करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タブを閉じる" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Fechar Aba" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закрыть вкладку" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭标签页" } }
+    "Close Tab": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إغلاق علامة التبويب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Tab"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar pestaña"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer l’onglet"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टैब बंद करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブを閉じる"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar Aba"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть вкладку"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭标签页"
+          }
+        }
       }
     },
-    "Cookies" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "ملفات تعريف الارتباط" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Cookies" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cookies" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Cookies" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "कुकीज़" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Cookie" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Cookies" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Файлы cookie" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Cookie" } }
+    "Cookies": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ملفات تعريف الارتباط"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कुकीज़"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы cookie"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookie"
+          }
+        }
       }
     },
-    "Copy Link" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "نسخ الرابط" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Link kopieren" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Copiar enlace" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Copier le lien" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "लिंक कॉपी करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リンクをコピー" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Copiar Link" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Скопировать ссылку" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拷贝链接" } }
+    "Copy Link": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ الرابط"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link kopieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Link"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar enlace"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le lien"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लिंक कॉपी करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リンクをコピー"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar Link"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать ссылку"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷贝链接"
+          }
+        }
       }
     },
-    "Customization" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "التخصيص" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Anpassung" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Personalización" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Personnalisation" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "कस्टमाइज़ेशन" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "カスタマイズ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Personalização" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Персонализация" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自定义" } }
+    "Customization": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التخصيص"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anpassung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Customization"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalización"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personnalisation"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कस्टमाइज़ेशन"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタマイズ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalização"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Персонализация"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
       }
     },
-    "Dark" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "داكن" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Dunkel" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Oscuro" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Sombre" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डार्क" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ダーク" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Escuro" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Тёмная" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "深色" } }
+    "Dark": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "داكن"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dunkel"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dark"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sombre"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डार्क"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダーク"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escuro"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тёмная"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色"
+          }
+        }
       }
     },
-    "Delete" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "حذف" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Löschen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Eliminar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Supprimer" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "हटाएँ" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "削除" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Apagar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Удалить" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "删除" } }
+    "Delete": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حذف"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Löschen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हटाएँ"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apagar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
+          }
+        }
       }
     },
-    "Desktop Site" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "موقع سطح المكتب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Desktop-Website" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sitio de escritorio" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Site pour ordinateur" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डेस्कटॉप साइट" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "デスクトップ用Webサイト" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Site para Computador" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Полная версия сайта" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "桌面版网站" } }
+    "Desktop Site": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "موقع سطح المكتب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop-Website"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop Site"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sitio de escritorio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site pour ordinateur"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डेस्कटॉप साइट"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デスクトップ用Webサイト"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site para Computador"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Полная версия сайта"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面版网站"
+          }
+        }
       }
     },
-    "Done" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تم" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Fertig" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Listo" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Terminé" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "हो गया" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "完了" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "OK" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Готово" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "完成" } }
+    "Done": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fertig"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminé"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हो गया"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
       }
     },
-    "Downloads" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "التنزيلات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Downloads" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Descargas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Téléchargements" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डाउनलोड" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ダウンロード" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Downloads" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Загрузки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下载" } }
+    "Downloads": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التنزيلات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descargas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Téléchargements"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डाउनलोड"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロード"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载"
+          }
+        }
       }
     },
-    "Edit" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تعديل" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Bearbeiten" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Editar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Modifier" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "संपादित करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "編集" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Editar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Изменить" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "编辑" } }
+    "Edit": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعديل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bearbeiten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifier"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "संपादित करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑"
+          }
+        }
       }
     },
-    "Enabled" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مُفعَّل" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Aktiviert" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Activado" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Activé" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सक्षम" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "有効" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Ativado" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Включено" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已启用" } }
+    "Enabled": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مُفعَّل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiviert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activé"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सक्षम"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有効"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включено"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
+          }
+        }
       }
     },
-    "Essentials" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الأساسيات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Wesentliches" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Esenciales" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Essentiels" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ज़रूरी" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エッセンシャル" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Essenciais" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Основное" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "常用" } }
+    "Essentials": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الأساسيات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wesentliches"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essentials"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esenciales"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essentiels"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ज़रूरी"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エッセンシャル"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essenciais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основное"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常用"
+          }
+        }
       }
     },
-    "Extensions" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الإضافات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Erweiterungen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Extensiones" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Extensions" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "एक्सटेंशन" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "機能拡張" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Extensões" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Расширения" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "扩展" } }
+    "Extensions": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإضافات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erweiterungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensiones"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "एक्सटेंशन"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "機能拡張"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensões"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расширения"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展"
+          }
+        }
       }
     },
-    "Find on Page" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "البحث في الصفحة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Auf der Seite suchen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Buscar en la página" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Rechercher dans la page" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "पेज पर खोजें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ページ内を検索" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Buscar na Página" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Найти на странице" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在页面上查找" } }
+    "Find on Page": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "البحث في الصفحة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf der Seite suchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find on Page"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar en la página"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rechercher dans la page"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पेज पर खोजें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページ内を検索"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar na Página"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти на странице"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在页面上查找"
+          }
+        }
       }
     },
-    "Forward" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "للأمام" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Vorwärts" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Adelante" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Avancer" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "आगे" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "進む" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Avançar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Вперёд" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "前进" } }
+    "Forward": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "للأمام"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorwärts"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forward"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adelante"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avancer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आगे"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進む"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avançar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вперёд"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前进"
+          }
+        }
       }
     },
-    "Fullscreen" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "ملء الشاشة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Vollbild" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Pantalla completa" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Plein écran" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "फ़ुलस्क्रीन" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "フルスクリーン" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Tela Cheia" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Полноэкранный режим" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全屏" } }
+    "Fullscreen": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ملء الشاشة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vollbild"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fullscreen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pantalla completa"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plein écran"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "फ़ुलस्क्रीन"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フルスクリーン"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tela Cheia"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Полноэкранный режим"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏"
+          }
+        }
       }
     },
-    "History" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "السجل" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Verlauf" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Historial" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Historique" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "इतिहास" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "履歴" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Histórico" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "История" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "历史记录" } }
+    "History": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "السجل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verlauf"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "History"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Historial"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Historique"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इतिहास"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "履歴"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Histórico"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "История"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史记录"
+          }
+        }
       }
     },
-    "Import Extension (.zip / .crx / Folder)" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "استيراد إضافة (.zip / .crx / مجلد)" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Erweiterung importieren (.zip / .crx / Ordner)" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Importar extensión (.zip / .crx / carpeta)" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Importer une extension (.zip / .crx / dossier)" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "एक्सटेंशन इम्पोर्ट करें (.zip / .crx / फ़ोल्डर)" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "機能拡張を読み込む（.zip / .crx / フォルダ）" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Importar Extensão (.zip / .crx / Pasta)" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Импортировать расширение (.zip / .crx / папка)" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "导入扩展（.zip / .crx / 文件夹）" } }
+    "Import Extension (.zip / .crx / Folder)": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استيراد إضافة (.zip / .crx / مجلد)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erweiterung importieren (.zip / .crx / Ordner)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Extension (.zip / .crx / Folder)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar extensión (.zip / .crx / carpeta)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer une extension (.zip / .crx / dossier)"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "एक्सटेंशन इम्पोर्ट करें (.zip / .crx / फ़ोल्डर)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "機能拡張を読み込む（.zip / .crx / フォルダ）"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar Extensão (.zip / .crx / Pasta)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Импортировать расширение (.zip / .crx / папка)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入扩展（.zip / .crx / 文件夹）"
+          }
+        }
       }
     },
-    "Light" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "فاتح" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Hell" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Claro" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Clair" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "लाइट" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ライト" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Claro" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Светлая" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "浅色" } }
+    "Light": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فاتح"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hell"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clair"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लाइट"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライト"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claro"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Светлая"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅色"
+          }
+        }
       }
     },
-    "New Private Tab" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "علامة تبويب خاصة جديدة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Neuer privater Tab" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Nueva pestaña privada" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Nouvel onglet privé" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "नया निजी टैब" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規プライベートタブ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Nova Aba Privada" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Новая частная вкладка" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "新建无痕标签页" } }
+    "New Private Tab": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "علامة تبويب خاصة جديدة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer privater Tab"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Private Tab"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva pestaña privada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouvel onglet privé"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "नया निजी टैब"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新規プライベートタブ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nova Aba Privada"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новая частная вкладка"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建无痕标签页"
+          }
+        }
       }
     },
-    "New Tab" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "علامة تبويب جديدة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Neuer Tab" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Nueva pestaña" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Nouvel onglet" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "नया टैब" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規タブ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Nova Aba" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Новая вкладка" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "新建标签页" } }
+    "New Tab": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "علامة تبويب جديدة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer Tab"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nueva pestaña"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouvel onglet"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "नया टैब"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新規タブ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nova Aba"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новая вкладка"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建标签页"
+          }
+        }
       }
     },
-    "No Open Tabs" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "لا توجد علامات تبويب مفتوحة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Keine offenen Tabs" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "No hay pestañas abiertas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Aucun onglet ouvert" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "कोई टैब खुला नहीं है" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "開いているタブはありません" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Nenhuma Aba Aberta" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нет открытых вкладок" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有打开的标签页" } }
+    "No Open Tabs": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا توجد علامات تبويب مفتوحة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine offenen Tabs"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Open Tabs"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay pestañas abiertas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun onglet ouvert"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कोई टैब खुला नहीं है"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開いているタブはありません"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma Aba Aberta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет открытых вкладок"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有打开的标签页"
+          }
+        }
       }
     },
-    "OK" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "حسنًا" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "OK" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Aceptar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "OK" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ठीक है" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "OK" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "OK" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "ОК" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "好" } }
+    "OK": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حسنًا"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aceptar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ठीक है"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ОК"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
+          }
+        }
       }
     },
-    "Open" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "فتح" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Öffnen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Abrir" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Ouvrir" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "खोलें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "開く" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Abrir" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Открыть" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "打开" } }
+    "Open": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खोलें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開く"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
+          }
+        }
       }
     },
-    "Page Tools" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "أدوات الصفحة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Seitenwerkzeuge" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Herramientas de página" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Outils de la page" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "पेज टूल" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ページツール" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Ferramentas da Página" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Инструменты страницы" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "页面工具" } }
+    "Page Tools": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أدوات الصفحة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seitenwerkzeuge"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page Tools"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Herramientas de página"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outils de la page"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पेज टूल"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページツール"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ferramentas da Página"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Инструменты страницы"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "页面工具"
+          }
+        }
       }
     },
-    "Pin to Essentials" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تثبيت في الأساسيات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "An Wesentliches anheften" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Fijar en Esenciales" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Épingler aux Essentiels" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ज़रूरी में पिन करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エッセンシャルにピン留め" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Fixar em Essenciais" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Закрепить в «Основном»" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "固定到常用" } }
+    "Pin to Essentials": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تثبيت في الأساسيات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An Wesentliches anheften"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin to Essentials"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fijar en Esenciales"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Épingler aux Essentiels"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ज़रूरी में पिन करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エッセンシャルにピン留め"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixar em Essenciais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрепить в «Основном»"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定到常用"
+          }
+        }
       }
     },
-    "Privacy" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الخصوصية" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Datenschutz" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Privacidad" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Confidentialité" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "गोपनीयता" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プライバシー" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Privacidade" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Конфиденциальность" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "隐私" } }
+    "Privacy": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخصوصية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenschutz"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacidad"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confidentialité"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "गोपनीयता"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライバシー"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacidade"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конфиденциальность"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私"
+          }
+        }
       }
     },
-    "Private" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "خاص" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Privat" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Privado" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Privé" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "निजी" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プライベート" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Privado" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Частный" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无痕" } }
+    "Private": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خاص"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privé"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "निजी"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライベート"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Частный"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无痕"
+          }
+        }
       }
     },
-    "Private Browsing" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "التصفح الخاص" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Privates Surfen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Navegación privada" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Navigation privée" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "निजी ब्राउज़िंग" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プライベートブラウズ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Navegação Privada" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Частный доступ" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无痕浏览" } }
+    "Private Browsing": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التصفح الخاص"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privates Surfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private Browsing"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navegación privada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation privée"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "निजी ब्राउज़िंग"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライベートブラウズ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navegação Privada"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Частный доступ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无痕浏览"
+          }
+        }
       }
     },
-    "Private Tab" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "علامة تبويب خاصة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Privater Tab" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Pestaña privada" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Onglet privé" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "निजी टैब" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プライベートタブ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Aba Privada" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Частная вкладка" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无痕标签页" } }
+    "Private Tab": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "علامة تبويب خاصة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privater Tab"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private Tab"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pestaña privada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onglet privé"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "निजी टैब"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライベートタブ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aba Privada"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Частная вкладка"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无痕标签页"
+          }
+        }
       }
     },
-    "Reader Mode" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "وضع القارئ" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Lesemodus" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Modo lector" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Mode lecture" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "रीडर मोड" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リーダーモード" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Modo Leitor" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Режим чтения" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读模式" } }
+    "Reader Mode": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "وضع القارئ"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesemodus"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reader Mode"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo lector"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode lecture"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रीडर मोड"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リーダーモード"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo Leitor"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим чтения"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阅读模式"
+          }
+        }
       }
     },
-    "Reload" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إعادة التحميل" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Neu laden" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Volver a cargar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Recharger" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "फिर से लोड करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "再読み込み" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Recarregar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Перезагрузить" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重新载入" } }
+    "Reload": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إعادة التحميل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neu laden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a cargar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recharger"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "फिर से लोड करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再読み込み"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recarregar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перезагрузить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新载入"
+          }
+        }
       }
     },
-    "Reset to Default" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إعادة التعيين إلى الافتراضي" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Auf Standard zurücksetzen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Restablecer valor predeterminado" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Rétablir par défaut" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डिफ़ॉल्ट पर रीसेट करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "デフォルトにリセット" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Redefinir para o Padrão" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Сбросить до стандартного" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "恢复默认" } }
+    "Reset to Default": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إعادة التعيين إلى الافتراضي"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf Standard zurücksetzen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to Default"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restablecer valor predeterminado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rétablir par défaut"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डिफ़ॉल्ट पर रीसेट करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトにリセット"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redefinir para o Padrão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сбросить до стандартного"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        }
       }
     },
-    "Save" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "حفظ" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Sichern" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Guardar" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Enregistrer" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सहेजें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Salvar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Сохранить" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保存" } }
+    "Save": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حفظ"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sichern"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सहेजें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        }
       }
     },
-    "Search Engine" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "محرك البحث" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Suchmaschine" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Motor de búsqueda" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Moteur de recherche" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सर्च इंजन" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "検索エンジン" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Buscador" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Поисковая система" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索引擎" } }
+    "Search Engine": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "محرك البحث"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suchmaschine"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Engine"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor de búsqueda"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moteur de recherche"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्च इंजन"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検索エンジン"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscador"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поисковая система"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索引擎"
+          }
+        }
       }
     },
-    "Search or enter website" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "ابحث أو أدخل موقعًا" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Suchbegriff oder Website eingeben" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Buscar o introducir sitio web" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Rechercher ou saisir un site web" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "खोजें या वेबसाइट दर्ज करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "検索またはWebサイト名を入力" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Buscar ou digitar site" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Поиск или адрес сайта" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索或输入网站" } }
+    "Search or enter website": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ابحث أو أدخل موقعًا"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suchbegriff oder Website eingeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search or enter website"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar o introducir sitio web"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rechercher ou saisir un site web"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खोजें या वेबसाइट दर्ज करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検索またはWebサイト名を入力"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar ou digitar site"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск или адрес сайта"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索或输入网站"
+          }
+        }
       }
     },
-    "Settings" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الإعدادات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Einstellungen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Ajustes" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Réglages" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सेटिंग्स" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "設定" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Ajustes" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Настройки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } }
+    "Settings": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإعدادات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सेटिंग्स"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置"
+          }
+        }
       }
     },
-    "Share" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مشاركة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Teilen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Compartir" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Partager" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "शेयर करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "共有" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Compartilhar" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Поделиться" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "共享" } }
+    "Share": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مشاركة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partager"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "शेयर करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartilhar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поделиться"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享"
+          }
+        }
       }
     },
-    "Site & Privacy" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الموقع والخصوصية" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Website & Datenschutz" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sitio y privacidad" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Site et confidentialité" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "साइट और गोपनीयता" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "サイトとプライバシー" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Site e Privacidade" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Сайт и конфиденциальность" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "网站与隐私" } }
+    "Site & Privacy": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الموقع والخصوصية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Website & Datenschutz"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site & Privacy"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sitio y privacidad"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site et confidentialité"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "साइट और गोपनीयता"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイトとプライバシー"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site e Privacidade"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сайт и конфиденциальность"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站与隐私"
+          }
+        }
       }
     },
-    "Sparkle AI" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } }
+    "Spark AI": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spark AI"
+          }
+        }
       }
     },
-    "System" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "النظام" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "System" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sistema" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Système" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सिस्टम" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "システム" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sistema" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Системная" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "系统" } }
+    "System": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "النظام"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sistema"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Système"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सिस्टम"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システム"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sistema"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Системная"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统"
+          }
+        }
       }
     },
-    "Tab Layout" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تخطيط علامات التبويب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Tab-Layout" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Diseño de pestañas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Disposition des onglets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "टैब लेआउट" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タブのレイアウト" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Layout das Abas" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Вид вкладок" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "标签页布局" } }
+    "Tab Layout": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تخطيط علامات التبويب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab-Layout"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab Layout"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diseño de pestañas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disposition des onglets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टैब लेआउट"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブのレイアウト"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layout das Abas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вид вкладок"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签页布局"
+          }
+        }
       }
     },
-    "Tab Switcher" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مبدّل علامات التبويب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Tab-Übersicht" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Selector de pestañas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Sélecteur d’onglets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "टैब स्विचर" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タブ切り替え" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Alternador de Abas" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Переключатель вкладок" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "标签页切换器" } }
+    "Tab Switcher": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مبدّل علامات التبويب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab-Übersicht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab Switcher"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selector de pestañas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sélecteur d’onglets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टैब स्विचर"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブ切り替え"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alternador de Abas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переключатель вкладок"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签页切换器"
+          }
+        }
       }
     },
-    "Tabs" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "علامات التبويب" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Tabs" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Pestañas" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Onglets" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "टैब" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タブ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Abas" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Вкладки" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "标签页" } }
+    "Tabs": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "علامات التبويب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tabs"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tabs"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pestañas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onglets"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टैब"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вкладки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签页"
+          }
+        }
       }
     },
-    "Theme" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "السمة" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Design" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Tema" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Thème" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "थीम" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "テーマ" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Tema" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Тема" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "主题" } }
+    "Theme": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "السمة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Design"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tema"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thème"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "थीम"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テーマ"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tema"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тема"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题"
+          }
+        }
       }
     },
-    "Unpin from Essentials" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إلغاء التثبيت من الأساسيات" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Von Wesentlichem lösen" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Quitar de Esenciales" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Détacher des Essentiels" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "ज़रूरी से अनपिन करें" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エッセンシャルのピン留めを解除" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Desafixar de Essenciais" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Открепить от «Основного»" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从常用中取消固定" } }
+    "Unpin from Essentials": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إلغاء التثبيت من الأساسيات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Von Wesentlichem lösen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpin from Essentials"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar de Esenciales"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Détacher des Essentiels"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ज़रूरी से अनपिन करें"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エッセンシャルのピン留めを解除"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desafixar de Essenciais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открепить от «Основного»"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从常用中取消固定"
+          }
+        }
       }
     },
-    "Userscripts" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "البرامج النصية للمستخدم" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Userscripts" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Scripts de usuario" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Scripts utilisateur" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "यूज़रस्क्रिप्ट" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ユーザスクリプト" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Scripts de Usuário" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Пользовательские скрипты" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "用户脚本" } }
+    "Userscripts": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "البرامج النصية للمستخدم"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Userscripts"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Userscripts"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scripts de usuario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scripts utilisateur"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यूज़रस्क्रिप्ट"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ユーザスクリプト"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scripts de Usuário"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пользовательские скрипты"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户脚本"
+          }
+        }
       }
     },
-    "Version" : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الإصدار" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Version" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Versión" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Version" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "संस्करण" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "バージョン" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Versão" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Версия" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "版本" } }
+    "Version": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإصدار"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "संस्करण"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バージョン"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Версия"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本"
+          }
+        }
       }
     },
-    "WebExtensions require iOS 18.4 or later." : {
-      "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تتطلب WebExtensions نظام iOS 18.4 أو أحدث." } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "WebExtensions erfordern iOS 18.4 oder neuer." } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Las WebExtensions requieren iOS 18.4 o posterior." } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Les WebExtensions nécessitent iOS 18.4 ou ultérieur." } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "WebExtensions के लिए iOS 18.4 या बाद का संस्करण आवश्यक है।" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "WebExtensionsにはiOS 18.4以降が必要です。" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "WebExtensions exigem o iOS 18.4 ou posterior." } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Для WebExtensions требуется iOS 18.4 или новее." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "WebExtensions 需要 iOS 18.4 或更高版本。" } }
+    "WebExtensions require iOS 18.4 or later.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تتطلب WebExtensions نظام iOS 18.4 أو أحدث."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensions erfordern iOS 18.4 oder neuer."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensions require iOS 18.4 or later."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las WebExtensions requieren iOS 18.4 o posterior."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les WebExtensions nécessitent iOS 18.4 ou ultérieur."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensions के लिए iOS 18.4 या बाद का संस्करण आवश्यक है।"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensionsにはiOS 18.4以降が必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensions exigem o iOS 18.4 ou posterior."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для WebExtensions требуется iOS 18.4 или новее."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebExtensions 需要 iOS 18.4 或更高版本。"
+          }
+        }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

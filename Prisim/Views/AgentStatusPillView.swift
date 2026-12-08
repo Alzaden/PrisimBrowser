@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Slim floating Sparkle status pill (adaptive Light/Dark material) shown while the agent is actively taking over, plus completion/error banners.
+/// Slim floating Spark status pill (adaptive Light/Dark material) shown while the agent is actively taking over, plus completion/error banners.
 struct AgentStatusPillView: View {
     @ObservedObject var controller: AgentTakeoverController
     let onOpenDetails: () -> Void
@@ -37,7 +37,7 @@ struct AgentStatusPillView: View {
                                 .background(Color.red)
                                 .clipShape(Capsule())
                         }
-                        .accessibilityLabel("Stop Sparkle Agent")
+                        .accessibilityLabel("Stop Spark Agent")
                     }
 
                     if !controller.currentReasoning.isEmpty {

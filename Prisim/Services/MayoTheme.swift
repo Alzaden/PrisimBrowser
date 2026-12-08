@@ -1,53 +1,72 @@
 import SwiftUI
 import UIKit
 
-/// Built-in and custom themes for the Sparkle AI drawer.
+/// Built-in and custom themes for the Spark AI drawer: quiet, low-saturation glass tints in the spirit of iOS
+/// (Slate, Frost, Deep Ocean, Sage, Warm Sand) plus Advanced. The raw values are the original preset names
+/// (`midnight`, `winter`, `iridescent`, `forest`, `sunset`, `custom`) so a saved choice carries over.
 enum MayoThemePreset: String, CaseIterable, Identifiable {
-    case iridescent
-    case winter
-    case midnight
-    case forest
-    case sunset
-    case custom
+    case midnight    // Slate (Default)
+    case winter      // Frost
+    case iridescent  // Deep Ocean
+    case forest      // Sage
+    case sunset      // Warm Sand
+    case custom      // Advanced
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .iridescent: return "Iridescent"
-        case .winter: return "Winter Snowflakes"
-        case .midnight: return "Midnight (Default)"
-        case .forest: return "Forest"
-        case .sunset: return "Sunset"
-        case .custom: return "Advanced"
+        case .midnight: return String(localized: "Slate (Default)")
+        case .winter: return String(localized: "Frost")
+        case .iridescent: return String(localized: "Deep Ocean")
+        case .forest: return String(localized: "Sage")
+        case .sunset: return String(localized: "Warm Sand")
+        case .custom: return String(localized: "Advanced")
         }
     }
 
     var systemImage: String {
         switch self {
-        case .iridescent: return "sparkles"
-        case .winter: return "snowflake"
-        case .midnight: return "moon.stars.fill"
+        case .midnight: return "circle.lefthalf.filled"
+        case .winter: return "cloud.fill"
+        case .iridescent: return "water.waves"
         case .forest: return "leaf.fill"
-        case .sunset: return "sun.horizon.fill"
+        case .sunset: return "sun.dust.fill"
         case .custom: return "slider.horizontal.3"
         }
     }
 
     /// Preview swatch color shown in Settings -> Customization.
     var swatchColor: Color {
+        palette.accent
+    }
+
+    /// Muted accent / base colors for the preset (unused for `.custom`, which reads the user's colors).
+    var palette: (accent: Color, deep: Color, darkBase: Color, lightBase: Color) {
         switch self {
-        case .iridescent: return Color(red: 0.42, green: 0.42, blue: 0.98)
-        case .winter: return Color(red: 0.45, green: 0.78, blue: 1.00)
-        case .midnight: return Color(red: 0.16, green: 0.22, blue: 0.45)
-        case .forest: return Color(red: 0.14, green: 0.62, blue: 0.45)
-        case .sunset: return Color(red: 0.98, green: 0.48, blue: 0.36)
-        case .custom: return Color(red: 0.55, green: 0.45, blue: 0.92)
+        case .midnight:
+            return (Color(red: 0.47, green: 0.55, blue: 0.66), Color(red: 0.33, green: 0.39, blue: 0.48),
+                    Color(red: 0.11, green: 0.12, blue: 0.14), Color(red: 0.95, green: 0.95, blue: 0.96))
+        case .winter:
+            return (Color(red: 0.52, green: 0.66, blue: 0.78), Color(red: 0.40, green: 0.52, blue: 0.64),
+                    Color(red: 0.10, green: 0.13, blue: 0.16), Color(red: 0.94, green: 0.96, blue: 0.98))
+        case .iridescent:
+            return (Color(red: 0.30, green: 0.55, blue: 0.64), Color(red: 0.18, green: 0.36, blue: 0.48),
+                    Color(red: 0.05, green: 0.10, blue: 0.14), Color(red: 0.91, green: 0.95, blue: 0.96))
+        case .forest:
+            return (Color(red: 0.48, green: 0.60, blue: 0.50), Color(red: 0.34, green: 0.45, blue: 0.37),
+                    Color(red: 0.09, green: 0.12, blue: 0.10), Color(red: 0.94, green: 0.96, blue: 0.93))
+        case .sunset:
+            return (Color(red: 0.70, green: 0.58, blue: 0.45), Color(red: 0.54, green: 0.43, blue: 0.33),
+                    Color(red: 0.14, green: 0.12, blue: 0.10), Color(red: 0.97, green: 0.95, blue: 0.91))
+        case .custom:
+            return (Color(red: 0.42, green: 0.42, blue: 0.98), Color(red: 0.30, green: 0.30, blue: 0.80),
+                    Color(red: 0.10, green: 0.12, blue: 0.18), Color(red: 0.95, green: 0.95, blue: 0.97))
         }
     }
 }
 
-/// AppStorage keys for Sparkle drawer theming. The `mayo_` key names are kept so saved themes carry over.
+/// AppStorage keys for Spark drawer theming. The `mayo_` key names are kept so saved themes carry over.
 enum MayoThemeKeys {
     static let preset = "mayo_themePreset"
     static let bgHex = "mayo_customBgHex"
@@ -62,11 +81,11 @@ enum MayoThemeKeys {
     /// Drawer theme for a fresh install.
     static let defaultPreset = MayoThemePreset.midnight
 
-    static let defaultBgHex = "#1A1E2E"
+    static let defaultBgHex = "#1C1F24"
     static let defaultBgOpacity = 0.78
     static let defaultTextHex = "#FFFFFF"
-    static let defaultAccentHex = "#6B6BFA"
-    static let defaultBubbleHex = "#3A4266"
+    static let defaultAccentHex = "#7A8CA6"
+    static let defaultBubbleHex = "#3A4250"
     static let defaultImageDimming = 0.38
 }
 
@@ -86,9 +105,39 @@ struct MayoThemeResolved {
     let usesCustomColors: Bool
     let backgroundImage: UIImage?
     let imageDimming: Double
+    /// Strength of the soft blurred glow behind the rim hairline (presets keep it faint for clean glass contrast).
+    var rimGlow: Double = 1
 
     var rimGradient: AngularGradient {
         AngularGradient(colors: rimColors, center: .center)
+    }
+
+    /// A built-in preset: a neutral glass panel with a faint wash of the preset's muted accent, a hairline rim
+    /// (light edge + a touch of accent) and system text colors, adapting to Light and Dark mode.
+    private static func natural(_ preset: MayoThemePreset, colorScheme: ColorScheme) -> MayoThemeResolved {
+        let palette = preset.palette
+        let dark = colorScheme == .dark
+        let edge = Color.white.opacity(dark ? 0.22 : 0.85)
+        let rim = [edge, palette.accent.opacity(dark ? 0.45 : 0.35), Color.white.opacity(dark ? 0.10 : 0.55),
+                   palette.accent.opacity(dark ? 0.30 : 0.25), edge]
+        return MayoThemeResolved(
+            preset: preset,
+            tint: palette.accent,
+            badgeGradient: LinearGradient(colors: [palette.accent, palette.deep],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing),
+            rimColors: rim,
+            tintWashColors: [palette.accent.opacity(dark ? 0.12 : 0.08), palette.accent.opacity(dark ? 0.04 : 0.03), .clear],
+            panelBaseColor: dark ? palette.darkBase : palette.lightBase,
+            panelBaseOpacity: dark ? 0.56 : 0.58,
+            textColor: .primary,
+            secondaryTextColor: .secondary,
+            userBubbleColor: palette.accent.opacity(dark ? 0.22 : 0.13),
+            showSnowflakes: false,
+            usesCustomColors: false,
+            backgroundImage: nil,
+            imageDimming: 0,
+            rimGlow: 0.25
+        )
     }
 
     static func resolve(
@@ -107,114 +156,8 @@ struct MayoThemeResolved {
         _ = imageVersion // Ensures SwiftUI invalidates when the saved image changes.
 
         switch preset {
-        case .iridescent:
-            let rim = MayoStyle.siriColors
-            return MayoThemeResolved(
-                preset: preset,
-                tint: MayoStyle.tint,
-                badgeGradient: MayoStyle.gradient,
-                rimColors: rim,
-                tintWashColors: [rim[3].opacity(0.10), rim[1].opacity(0.06), .clear],
-                panelBaseColor: colorScheme == .dark ? .black : .white,
-                panelBaseOpacity: colorScheme == .dark ? 0.22 : 0.42,
-                textColor: .primary,
-                secondaryTextColor: .secondary,
-                userBubbleColor: Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.07),
-                showSnowflakes: false,
-                usesCustomColors: false,
-                backgroundImage: nil,
-                imageDimming: 0
-            )
-
-        case .winter:
-            let ice = Color(red: 0.36, green: 0.74, blue: 1.00)
-            let frost = Color(red: 0.76, green: 0.92, blue: 1.00)
-            let deepIce = Color(red: 0.22, green: 0.50, blue: 0.94)
-            let rim = [frost, ice, deepIce, Color.white.opacity(0.9), ice, frost]
-            return MayoThemeResolved(
-                preset: preset,
-                tint: ice,
-                badgeGradient: LinearGradient(colors: [ice, deepIce], startPoint: .topLeading, endPoint: .bottomTrailing),
-                rimColors: rim,
-                tintWashColors: [
-                    Color(red: 0.42, green: 0.78, blue: 1.00).opacity(colorScheme == .dark ? 0.22 : 0.18),
-                    Color(red: 0.78, green: 0.93, blue: 1.00).opacity(colorScheme == .dark ? 0.12 : 0.20),
-                    .clear
-                ],
-                panelBaseColor: colorScheme == .dark ? Color(red: 0.06, green: 0.11, blue: 0.20) : Color(red: 0.92, green: 0.97, blue: 1.00),
-                panelBaseOpacity: colorScheme == .dark ? 0.48 : 0.56,
-                textColor: .primary,
-                secondaryTextColor: .secondary,
-                userBubbleColor: ice.opacity(colorScheme == .dark ? 0.22 : 0.14),
-                showSnowflakes: true,
-                usesCustomColors: false,
-                backgroundImage: nil,
-                imageDimming: 0
-            )
-
-        case .midnight:
-            let accent = Color(red: 0.46, green: 0.68, blue: 1.00)
-            let indigo = Color(red: 0.32, green: 0.36, blue: 0.88)
-            let rim = [accent, indigo, Color(red: 0.58, green: 0.48, blue: 1.00), accent]
-            return MayoThemeResolved(
-                preset: preset,
-                tint: accent,
-                badgeGradient: LinearGradient(colors: [indigo, accent], startPoint: .topLeading, endPoint: .bottomTrailing),
-                rimColors: rim,
-                tintWashColors: [indigo.opacity(0.24), accent.opacity(0.10), .clear],
-                panelBaseColor: Color(red: 0.07, green: 0.09, blue: 0.16),
-                panelBaseOpacity: 0.78,
-                textColor: .white,
-                secondaryTextColor: Color.white.opacity(0.72),
-                userBubbleColor: Color.white.opacity(0.14),
-                showSnowflakes: false,
-                usesCustomColors: true,
-                backgroundImage: nil,
-                imageDimming: 0
-            )
-
-        case .forest:
-            let mint = Color(red: 0.22, green: 0.76, blue: 0.55)
-            let pine = Color(red: 0.10, green: 0.52, blue: 0.42)
-            let rim = [mint, pine, Color(red: 0.42, green: 0.88, blue: 0.68), mint]
-            return MayoThemeResolved(
-                preset: preset,
-                tint: mint,
-                badgeGradient: LinearGradient(colors: [mint, pine], startPoint: .topLeading, endPoint: .bottomTrailing),
-                rimColors: rim,
-                tintWashColors: [mint.opacity(0.14), pine.opacity(0.08), .clear],
-                panelBaseColor: colorScheme == .dark ? Color(red: 0.05, green: 0.14, blue: 0.11) : Color(red: 0.92, green: 0.98, blue: 0.95),
-                panelBaseOpacity: colorScheme == .dark ? 0.48 : 0.55,
-                textColor: .primary,
-                secondaryTextColor: .secondary,
-                userBubbleColor: mint.opacity(colorScheme == .dark ? 0.22 : 0.14),
-                showSnowflakes: false,
-                usesCustomColors: false,
-                backgroundImage: nil,
-                imageDimming: 0
-            )
-
-        case .sunset:
-            let coral = Color(red: 1.00, green: 0.46, blue: 0.38)
-            let amber = Color(red: 1.00, green: 0.70, blue: 0.28)
-            let rose = Color(red: 0.92, green: 0.34, blue: 0.62)
-            let rim = [amber, coral, rose, amber]
-            return MayoThemeResolved(
-                preset: preset,
-                tint: coral,
-                badgeGradient: LinearGradient(colors: [amber, rose], startPoint: .topLeading, endPoint: .bottomTrailing),
-                rimColors: rim,
-                tintWashColors: [amber.opacity(0.14), rose.opacity(0.08), .clear],
-                panelBaseColor: colorScheme == .dark ? Color(red: 0.16, green: 0.08, blue: 0.11) : Color(red: 1.00, green: 0.95, blue: 0.92),
-                panelBaseOpacity: colorScheme == .dark ? 0.45 : 0.52,
-                textColor: .primary,
-                secondaryTextColor: .secondary,
-                userBubbleColor: coral.opacity(colorScheme == .dark ? 0.22 : 0.13),
-                showSnowflakes: false,
-                usesCustomColors: false,
-                backgroundImage: nil,
-                imageDimming: 0
-            )
+        case .midnight, .winter, .iridescent, .forest, .sunset:
+            return natural(preset, colorScheme: colorScheme)
 
         case .custom:
             let bg = Color(hex: bgHex) ?? Color(red: 0.10, green: 0.12, blue: 0.18)
@@ -243,7 +186,7 @@ struct MayoThemeResolved {
     }
 }
 
-/// Disk persistence for an optional custom Sparkle drawer background image
+/// Disk persistence for an optional custom Spark drawer background image
 /// (`Application Support/Sparkle/drawer_bg.jpg`; an image saved under the old Mayo folder is still used).
 enum MayoDrawerBackgroundImageStore {
     static var fileURL: URL {
@@ -259,6 +202,12 @@ enum MayoDrawerBackgroundImageStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("drawer_bg.jpg")
+    }
+
+    /// Whether a background image is saved (no read or decode).
+    static var hasStoredImage: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: fileURL.path) || fm.fileExists(atPath: legacyFileURL.path)
     }
 
     static func load() -> UIImage? {
@@ -335,7 +284,7 @@ enum MayoDrawerBackgroundImageStore {
 /// Runs at ~20fps and freezes (still drawn, not animating) under Low Power Mode, Reduce Motion, while the app
 /// isn't active, or when the caller asks (e.g. while the prompt field is focused and the keyboard animates).
 struct MayoSnowflakeOverlay: View {
-    /// Extra pause condition from the host view (the Sparkle prompt field being focused).
+    /// Extra pause condition from the host view (the Spark prompt field being focused).
     var isPaused: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

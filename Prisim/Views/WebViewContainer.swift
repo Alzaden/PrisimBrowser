@@ -15,7 +15,7 @@ import WebKit
 ///   while the page still scrolls edge-to-edge behind the translucent chrome.
 /// - Earlier: the web view's frame ends above the bottom chrome; only the top inset is a content inset.
 ///
-/// Pull to Refresh (opt-in, `ag_pullToRefresh`): the host owns one `UIRefreshControl` and moves it onto
+/// Pull to Refresh (`ag_pullToRefresh`, on by default): the host owns one `UIRefreshControl` and moves it onto
 /// whichever web view it currently hosts, so a tab that wakes with a new web view keeps (or drops) it.
 struct WebViewContainer: UIViewRepresentable {
     let webView: WKWebView
@@ -24,7 +24,7 @@ struct WebViewContainer: UIViewRepresentable {
     /// Runs when the user pulls to refresh; defaults to reloading the hosted web view.
     var onPullToRefresh: (() -> Void)? = nil
 
-    @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = false
+    @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
 
     func makeUIView(context: Context) -> WebViewHostView {
         let container = WebViewHostView()
@@ -50,8 +50,9 @@ struct WebViewContainer: UIViewRepresentable {
 }
 
 final class WebViewHostView: UIView {
-    /// UserDefaults key for the opt-in Pull to Refresh setting (default off).
+    /// UserDefaults key for the Pull to Refresh setting (default on).
     static let pullToRefreshKey = "ag_pullToRefresh"
+    static let pullToRefreshDefault = true
 
     private weak var webView: WKWebView?
     private var top: CGFloat = 0

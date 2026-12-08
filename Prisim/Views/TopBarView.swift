@@ -38,6 +38,8 @@ struct TopBarView: View {
     /// Opens the WebExtensions manager (Site & Privacy menu).
     var onOpenExtensions: () -> Void = {}
     var onOpenTaskManager: () -> Void = {}
+    /// Page Tools → Hide Distracting Items.
+    var onHideDistractingItems: () -> Void = {}
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
     /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
@@ -63,20 +65,35 @@ struct TopBarView: View {
         tab.urlString.lowercased().hasPrefix("https://")
     }
 
-    private var autocompleteSuggestions: [(title: String, url: String)] {
-        let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard isURLFocused, !q.isEmpty else { return [] }
+    /// Bookmark / history matches for the text being typed. Cached in `@State` and recomputed only when the query or
+    /// focus changes (`refreshSuggestions`): the body used to rescan every bookmark and history entry several times
+    /// per render (layout checks and the list itself), on every keystroke. One pass, capped at 5 results.
+    @State private var autocompleteSuggestions: [AddressSuggestion] = []
 
-        var results: [(title: String, url: String)] = []
-        var seen = Set<String>()
-        for bm in bookmarksManager.bookmarks where bm.title.lowercased().contains(q) || bm.urlString.lowercased().contains(q) {
-            if seen.insert(bm.urlString).inserted { results.append((bm.title, bm.urlString)) }
+    private func refreshSuggestions() {
+        let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isURLFocused, !q.isEmpty else {
+            if !autocompleteSuggestions.isEmpty { autocompleteSuggestions = [] }
+            return
         }
-        for entry in historyManager.entries where entry.title.lowercased().contains(q) || entry.urlString.lowercased().contains(q) {
-            if seen.insert(entry.urlString).inserted { results.append((entry.title, entry.urlString)) }
+        func matches(_ text: String) -> Bool {
+            text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        var results: [AddressSuggestion] = []
+        var seen = Set<String>()
+        for bm in bookmarksManager.bookmarks where matches(bm.title) || matches(bm.urlString) {
+            if seen.insert(bm.urlString).inserted { results.append(AddressSuggestion(title: bm.title, url: bm.urlString)) }
             if results.count >= 5 { break }
         }
-        return Array(results.prefix(5))
+        if results.count < 5 {
+            for entry in historyManager.entries where matches(entry.title) || matches(entry.urlString) {
+                if seen.insert(entry.urlString).inserted {
+                    results.append(AddressSuggestion(title: entry.title, url: entry.urlString))
+                }
+                if results.count >= 5 { break }
+            }
+        }
+        if results != autocompleteSuggestions { autocompleteSuggestions = results }
     }
 
     var body: some View {
@@ -110,6 +127,12 @@ struct TopBarView: View {
             isURLFocused = false
             urlInput = tab.urlString
         }
+        // Instant lookups: warm the search engine's DNS / TLS connection as soon as the user starts typing.
+        .onChange(of: isURLFocused) { focused in
+            if focused { SearchPrewarmer.warm(for: tab) }
+            refreshSuggestions()
+        }
+        .onChange(of: urlInput) { _ in refreshSuggestions() }
         .animation(.easeInOut(duration: 0.2), value: isURLFocused)
         // Like Safari, Private Browsing tints the chrome dark regardless of the system appearance.
         .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
@@ -169,11 +192,13 @@ struct TopBarView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 46)
-
-                if tab.isLoading && !isURLFocused {
-                    // Observes only the tab's progress, so progress ticks don't re-render the whole bar.
-                    AddressProgressBar(progressState: tab.progressState)
-                        .padding(.horizontal, 14)
+                // Observes only the tab's progress, so progress ticks don't re-render the whole bar; it fades itself
+                // in and out with the load. An overlay, so it never changes the field's height.
+                .overlay(alignment: .bottom) {
+                    if !isURLFocused {
+                        AddressProgressBar(progressState: tab.progressState)
+                            .padding(.horizontal, 14)
+                    }
                 }
             }
             .background(
@@ -268,7 +293,7 @@ struct TopBarView: View {
         } label: {
             Image(systemName: tab.isDesktopMode ? "desktopcomputer" : "gearshape")
                 .font(.system(size: 16, weight: .medium))
-                .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode ? .accentColor : .primary)
+                .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode || tab.isHidingDistractions ? .accentColor : .primary)
                 .frame(width: 32, height: 36)
                 .overlay(alignment: .topTrailing) { BlockedCountBadge(count: tab.blockedCount) }
         }
@@ -325,9 +350,14 @@ struct TopBarView: View {
         }
     }
 
-    /// Page Tools sub-menu: desktop/mobile site, zoom and fullscreen.
+    /// Page Tools sub-menu: Hide Distracting Items, desktop/mobile site, zoom, fullscreen, Task Manager and the
+    /// per-site Anti-Anti-Adblock switch.
     private var pageToolsMenu: some View {
         Menu {
+            Button(action: onHideDistractingItems) {
+                Label("Hide Distracting Items", systemImage: "eye.slash")
+            }
+            .disabled(tab.urlString.isEmpty || tab.showsFavoritesPage)
             Button(action: { tab.toggleDesktopMode() }) {
                 Label(tab.isDesktopMode ? "Request Mobile Website" : "Request Desktop Website",
                       systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer")
@@ -354,6 +384,15 @@ struct TopBarView: View {
             }
             Button(action: onOpenTaskManager) {
                 Label("Task Manager", systemImage: "cpu")
+            }
+            // Per site (this host only); reloads the tab so the script runs before the site's own code.
+            if tab.currentPageHost != nil, tab.siteSettingsManager != nil {
+                Toggle(isOn: Binding(
+                    get: { tab.isAntiAdblockEnabledForCurrentSite },
+                    set: { tab.setAntiAdblockForCurrentSite($0) }
+                )) {
+                    Label("Anti-Anti-Adblock (Experimental)", systemImage: "shield.slash")
+                }
             }
         } label: {
             Label("Page Tools", systemImage: "wrench.and.screwdriver")
@@ -418,7 +457,7 @@ struct TopBarView: View {
                         )
                         .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
                 }
-                .accessibilityLabel("Sparkle AI")
+                .accessibilityLabel("Spark AI")
             }
 
             Button(action: onOpenBookmarks) {
@@ -512,20 +551,88 @@ struct TopBarView: View {
     ]
 }
 
+/// One address-bar autocomplete row (a bookmark or history match).
+struct AddressSuggestion: Equatable {
+    let title: String
+    let url: String
+}
+
 // MARK: - Loading progress bar
 
-/// The 2.5pt loading bar under the address pill. It alone observes `TabProgressState`, so progress updates
-/// re-render just this view rather than the whole `TopBarView`.
+/// Safari's loading bar under the address pill. It alone observes `TabProgressState`, so progress updates
+/// re-render just this view rather than the whole `TopBarView`. It stays in the hierarchy at all times and
+/// manages its own visibility: the fill eases out towards each new progress value, and when the load ends
+/// (progress reaches 1, `didFinish`, stop or failure) it runs to 100% and then fades out, instead of lingering
+/// or vanishing mid-stride.
 private struct AddressProgressBar: View {
     @ObservedObject var progressState: TabProgressState
+    /// The fill fraction on screen (animated towards `progressState.progress`).
+    @State private var shown: Double = 0
+    @State private var opacity: Double = 0
+    /// Bumped on every load start / finish so a pending fade-out from an earlier load can't hide a newer one.
+    @State private var generation = 0
+
+    private static let height: CGFloat = 2.5
 
     var body: some View {
         GeometryReader { geo in
-            Rectangle()
+            Capsule()
                 .fill(Color.accentColor)
-                .frame(width: geo.size.width * max(0.05, progressState.progress), height: 2.5)
+                .frame(width: max(Self.height, geo.size.width * shown), height: Self.height)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 2.5)
+        .frame(height: Self.height)
+        .clipShape(Capsule())
+        .opacity(opacity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            if progressState.isLoading && progressState.progress < 1 { begin(at: progressState.progress) }
+        }
+        .onChange(of: progressState.isLoading) { loading in
+            if loading { begin(at: progressState.progress) } else { finish() }
+        }
+        .onChange(of: progressState.progress) { progress in
+            if progress >= 1 {
+                finish()
+            } else if progressState.isLoading {
+                if opacity == 0 || progress < shown - 0.2 {
+                    begin(at: progress) // a new load restarted the progress
+                } else if progress > shown {
+                    withAnimation(.easeOut(duration: 0.35)) { shown = progress }
+                }
+            }
+        }
+    }
+
+    /// A load started: show the bar from the left edge (no animation back from a previous 100%).
+    private func begin(at progress: Double) {
+        generation += 1
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            shown = 0
+            opacity = 1
+        }
+        withAnimation(.easeOut(duration: 0.35)) { shown = max(0.08, min(progress, 0.95)) }
+    }
+
+    /// The load finished (or stopped): run to 100%, then fade out and reset.
+    private func finish() {
+        guard opacity > 0 else { return }
+        generation += 1
+        let finishing = generation
+        withAnimation(.easeOut(duration: 0.22)) { shown = 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            guard generation == finishing else { return }
+            withAnimation(.easeOut(duration: 0.3)) { opacity = 0 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                guard generation == finishing else { return }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { shown = 0 }
+            }
+        }
     }
 }
 

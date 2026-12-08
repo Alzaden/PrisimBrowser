@@ -149,12 +149,80 @@ enum SearchEngine: String, CaseIterable, Identifiable {
     }
 }
 
+extension SearchEngine {
+    /// The engine's origin (`https://www.google.com`), used to pre-warm its connection.
+    var origin: URL? {
+        guard let url = searchURL(for: "x"), let scheme = url.scheme, let host = url.host else { return nil }
+        return URL(string: "\(scheme)://\(host)")
+    }
+}
+
+/// Instant address-bar lookups: when the address field gains focus, the default search engine's DNS and TLS
+/// connection are warmed up so the search that follows starts without the handshake.
+///
+/// Two paths, because the app and WebKit's network process don't share sockets: the visible page (when it is a
+/// regular http(s) document) gets a `<link rel="preconnect">` in an isolated content world, so WebKit opens the
+/// connection the tab will actually use; and an ephemeral, cookie-less `HEAD` warms the system DNS cache. Each runs at
+/// most once every 45 seconds per engine; Private tabs skip the app-side request.
+@MainActor
+enum SearchPrewarmer {
+    private static var lastWarm: [String: CFTimeInterval] = [:]
+    private static let world = WKContentWorld.world(name: "PrisimPrewarm")
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 6
+        return URLSession(configuration: config)
+    }()
+
+    static func warm(for tab: BrowserTab) {
+        guard let origin = SearchEngine.current.origin else { return }
+        let key = origin.absoluteString
+        let now = CACurrentMediaTime()
+        if let last = lastWarm[key], now - last < 45 { return }
+        lastWarm[key] = now
+
+        if let webView = tab.liveWebView, let scheme = webView.url?.scheme?.lowercased(),
+           scheme == "https" || scheme == "http" {
+            let js = """
+            (function(o){var h=document.head||document.documentElement;if(!h)return 0;
+            ['preconnect','dns-prefetch'].forEach(function(r){var l=document.createElement('link');l.rel=r;l.href=o;
+            if(r==='preconnect')l.crossOrigin='anonymous';h.appendChild(l);setTimeout(function(){l.remove();},20000);});
+            return 1;})(\(jsStringLiteral(key)))
+            """
+            webView.evaluateJavaScript(js, in: nil, in: world, completionHandler: nil)
+        }
+        // Private tabs only get the in-page preconnect (inside their own non-persistent data store).
+        guard !tab.isPrivate else { return }
+        var request = URLRequest(url: origin)
+        request.httpMethod = "HEAD"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        session.dataTask(with: request).resume()
+    }
+
+    private static func jsStringLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let json = String(data: data, encoding: .utf8) else { return "''" }
+        return String(json.dropFirst().dropLast())
+    }
+}
+
 /// A tab's page-loading progress, published separately from `BrowserTab` so progress ticks only re-render the
 /// progress bar. Small steps are coalesced: a change is published when it moves by at least 0.02, or when it
 /// reaches the start (0) or end (1) of a load, which always publish.
 @MainActor
 final class TabProgressState: ObservableObject {
     @Published var progress: Double = 0
+    /// Mirrors `BrowserTab.isLoading`, so the progress bar can finish and fade out on its own when a load ends
+    /// (`didFinish`, stop, failure) instead of being removed mid-animation.
+    @Published private(set) var isLoading = false
+
+    func setLoading(_ loading: Bool) {
+        guard loading != isLoading else { return }
+        isLoading = loading
+    }
 
     static let minimumStep: Double = 0.02
 
@@ -188,6 +256,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     let webViewConfiguration: WKWebViewConfiguration
     /// Pinned to the Essentials bar in the tab overview (persisted for regular tabs).
     @Published var isEssential: Bool = false
+    /// Hide Distracting Items: true while the user is picking page elements to hide (session-only, never saved).
+    @Published var isHidingDistractions: Bool = false
+    /// Elements hidden on the current page with Hide Distracting Items (reset by a reload or navigation).
+    @Published var hiddenDistractionCount: Int = 0
     /// True while the tab has no loaded page (and usually no web view at all); selecting the tab wakes it.
     @Published var isSleeping: Bool = false
     /// When the tab was last shown (used to decide which tabs go to sleep).
@@ -197,7 +269,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var urlString: String = ""
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
-    @Published var isLoading: Bool = false
+    @Published var isLoading: Bool = false {
+        didSet { progressState.setLoading(isLoading) }
+    }
     /// Loading progress lives in its own observable object so only the progress bar re-renders while a page
     /// loads (not every view observing the tab). See `TabProgressState`.
     let progressState = TabProgressState()
@@ -250,6 +324,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     /// The last main-frame load failed (offline, host not found, ...): `BrowserView` shows an error panel over the
     /// page. Cleared when a page commits. See `BrowserPageError`.
     @Published var pageError: BrowserPageError?
+    /// The tab shows the Favorites start page (On App Launch > Open to Favorites) until something loads in it.
+    @Published var showsFavoritesPage = false
     /// CSS page zoom for this tab (1.0 = 100%). Kept across navigations in the tab, never saved.
     @Published private(set) var pageZoom: Double = 1.0
     /// Text collected for Apple's on-device Translation session; `BrowserView` hands one over (iOS 18+).
@@ -322,6 +398,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             config.websiteDataStore = isPrivate ? .nonPersistent() : .default()
             // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
             ContentBlockerManager.applyMediaPolicy(to: config)
+            // Like Safari: pinch-to-zoom works even where a page caps or disables scaling. This is also what lets
+            // "Disable Input Auto-Zoom" cap the viewport at 1x (no zoom on focus) without blocking pinch.
+            config.ignoresViewportScaleLimits = true
             // With pop-up blocking on, WebKit itself refuses `window.open()` calls made without a user gesture.
             config.preferences.javaScriptCanOpenWindowsAutomatically = !ContentBlockerManager.isBlockPopupsEnabled
             // WebExtensions (iOS 18.4+): one shared controller, so enabling/disabling applies to every open tab.
@@ -445,25 +524,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         loadPage(url)
     }
 
-    /// Bumped by every app-started load, so a Google load still waiting on its cookie is dropped once the user
-    /// has asked for something else.
-    private var loadGeneration = 0
-
-    /// Loads `url`. Google pages first get Google's native dark theme cookie (`GoogleDarkTheme`) in this tab's
-    /// cookie store, so the very first response is already dark; every other URL loads right away.
+    /// Loads `url` right away: `webView.load` fires synchronously, with no cookie-store round trip first (Google is
+    /// no longer forced into its dark theme; sites keep their own look unless Website Dark Mode says otherwise).
     private func loadPage(_ url: URL) {
-        loadGeneration &+= 1
-        guard GoogleDarkTheme.googleSite(for: url) != nil else {
-            webView.load(URLRequest(url: url))
-            return
-        }
-        let generation = loadGeneration
-        let dataStore = webView.configuration.websiteDataStore
-        Task { @MainActor [weak self] in
-            await GoogleDarkTheme.ensureDarkTheme(for: url, in: dataStore)
-            guard let self, self.loadGeneration == generation else { return }
-            self.webView.load(URLRequest(url: url))
-        }
+        if showsFavoritesPage { showsFavoritesPage = false }
+        webView.load(URLRequest(url: url))
     }
 
     /// HTTPS-Only fallback: load the page over plain HTTP after the user confirmed it.
@@ -744,8 +809,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     failOnDeviceTranslation("Couldn't tell what language this page is in.")
                     return
                 }
-                let pageCode = Locale.Language(identifier: language.rawValue).languageCode?.identifier
-                let targetLanguageCode = Locale.Language(identifier: targetCode).languageCode?.identifier
+                let pageCode = compatLanguageCode(language.rawValue)
+                let targetLanguageCode = compatLanguageCode(targetCode)
                 if let pageCode, pageCode == targetLanguageCode {
                     failOnDeviceTranslation("This page is already in \(targetName).")
                     return
@@ -951,6 +1016,8 @@ extension BrowserTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         navigationInFlight = false
+        // Finish the loading bar right away (WebKit's own isLoading / estimatedProgress KVO can trail didFinish).
+        progressState.update(1, force: true)
         pageFinishedAt = CACurrentMediaTime()
         // A page whose own scripts rewrote the root style gets the zoom back once it has settled.
         if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
@@ -1068,8 +1135,12 @@ extension BrowserTab: WKNavigationDelegate {
             }
             return
         }
-        // Per-site Ad & Tracker Blocker switch: attach/detach the rule lists before the new page's requests go out.
-        if isMainFrame { applySiteContentBlocking(for: navigationAction.request.url) }
+        // Per-site switches: attach/detach the anti-adblock-wall script and the rule lists before the new
+        // page's document and requests exist (the script switch can re-attach scripts, so it goes first).
+        if isMainFrame {
+            applySiteAntiAdblock(for: navigationAction.request.url)
+            applySiteContentBlocking(for: navigationAction.request.url)
+        }
         if let host = navigationAction.request.url?.host,
            let jsEnabled = siteSettingsManager?.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate) {
             preferences.allowsContentJavaScript = jsEnabled
@@ -1172,6 +1243,10 @@ extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // A new document: its blocked-tracker count starts from zero.
         resetBlockedResources()
+        // Hide Distracting Items is session-only: a new document (or a reload) shows everything again.
+        if isHidingDistractions { isHidingDistractions = false }
+        if hiddenDistractionCount != 0 { hiddenDistractionCount = 0 }
+        if showsFavoritesPage { showsFavoritesPage = false }
         isReplayingSavedAddress = false
         if let url = webView.url {
             // A document committed, so this address is a page (even if it once served a download).
@@ -1592,6 +1667,8 @@ extension BrowserTab {
         translatedLanguage = nil
         translateError = nil
         onDeviceTranslationJob = nil
+        isHidingDistractions = false
+        hiddenDistractionCount = 0
         pendingInitialURL = savedURL
         replaysSavedAddress = savedURL != nil
         isSleeping = true
@@ -1609,7 +1686,7 @@ final class BrowserTabManager: ObservableObject {
     /// 4 on devices with 4 GB of RAM or less, 6 otherwise.
     static let liveTabLimit: Int = ProcessInfo.processInfo.physicalMemory <= 4 * 1024 * 1024 * 1024 ? 4 : 6
 
-    /// Tabs that must not be put to sleep right now (the tab Sparkle's Browser Use is driving). Set by `BrowserView`.
+    /// Tabs that must not be put to sleep right now (the tab Spark's Browser Use is driving). Set by `BrowserView`.
     var keepsTabAwake: ((BrowserTab) -> Bool)?
     private var memoryWarningObserver: NSObjectProtocol?
 
@@ -1700,10 +1777,12 @@ final class BrowserTabManager: ObservableObject {
         if let restored = TabSessionStore.restoreTabs(behavior: behavior) {
             var restoredTabs = restored.tabs
             var activeID = restored.activeID
-            if behavior == .newTab {
-                // Keep the saved tabs asleep and focus a fresh new tab at the end.
+            if behavior == .newTab || behavior == .favorites {
+                // Keep the saved tabs asleep and focus a fresh tab at the end (Favorites: an empty tab, no website).
                 restoredTabs.forEach { $0.isSleeping = true }
-                let fresh = BrowserTab(isPrivate: false, deferInitialLoad: true)
+                let fresh = behavior == .favorites
+                    ? Self.makeFavoritesTab()
+                    : BrowserTab(isPrivate: false, deferInitialLoad: true)
                 restoredTabs.append(fresh)
                 activeID = fresh.id
             }
@@ -1714,17 +1793,29 @@ final class BrowserTabManager: ObservableObject {
                 tab.isFrontmost = (tab.id == activeID)
             }
             sessionStore.noteRestored(restored.tabs)
+            // Saved previews load (and decode) off the main thread, so launch never waits on them.
+            reloadMissingSnapshots()
             WebExtensionManager.shared.attach(tabManager: self)
             observeMemoryWarnings()
             return
         }
-        let firstTab = BrowserTab(isPrivate: false, deferInitialLoad: true)
+        let firstTab = behavior == .favorites
+            ? Self.makeFavoritesTab()
+            : BrowserTab(isPrivate: false, deferInitialLoad: true)
         self.tabs = [firstTab]
         self.activeTabID = firstTab.id
         firstTab.isFrontmost = true
         firstTab.tabManager = self
         WebExtensionManager.shared.attach(tabManager: self)
         observeMemoryWarnings()
+    }
+
+    /// A blank regular tab that shows the Favorites start page (`ClassicFavoritesStartView`) instead of loading a website.
+    /// It has no address, so it isn't saved; picking a favorite or typing an address loads in it.
+    private static func makeFavoritesTab() -> BrowserTab {
+        let tab = BrowserTab(initialURL: nil, isPrivate: false, deferInitialLoad: true)
+        tab.showsFavoritesPage = true
+        return tab
     }
 
     var activeTab: BrowserTab {

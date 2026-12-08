@@ -116,8 +116,9 @@ enum BlockedResourceReport {
 // MARK: - Known ad / tracker hosts
 
 /// Hosts the Ad & Tracker Blocker blocks outright. Seeded with a compact built-in list and extended (once, lazily on
-/// the first report, off the main thread) with the bundled `tracker_hosts.txt` (one host per line, pre-extracted from
-/// the filter list). Falls back to parsing the host-anchored `block` rules of `ubol_rules.json` if that file is missing.
+/// the first report, off the main thread) with the bundled `tracker_hosts.txt` (one host per line, written by
+/// `scripts/build_filter_lists.py` from the ads + trackers lists). Falls back to parsing the host-anchored `block`
+/// rules of `rules_ads.json` / `rules_trackers.json` if that file is missing.
 /// All state is main-actor isolated; only the file parsing runs in the background.
 @MainActor
 enum TrackerHostList {
@@ -155,7 +156,7 @@ enum TrackerHostList {
         pending.forEach { $0() }
     }
 
-    /// Reads `tracker_hosts.txt`, or (if it isn't bundled) extracts the hosts from `ubol_rules.json`.
+    /// Reads `tracker_hosts.txt`, or (if it isn't bundled) extracts the hosts from the network rule lists.
     nonisolated static func loadBundledHosts() -> Set<String> {
         if let url = Bundle.main.url(forResource: "tracker_hosts", withExtension: "txt"),
            let text = try? String(contentsOf: url, encoding: .utf8) {
@@ -167,9 +168,13 @@ enum TrackerHostList {
             }
             return result
         }
-        guard let url = Bundle.main.url(forResource: "ubol_rules", withExtension: "json"),
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
-        return parseRuleHosts(data)
+        var result = Set<String>()
+        for list in [FilterRuleList.ads, .trackers] {
+            guard let url = Bundle.main.url(forResource: list.resourceName, withExtension: "json"),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
+            result.formUnion(parseRuleHosts(data))
+        }
+        return result
     }
 
     /// True when `host` or one of its parent domains is a known tracker host.
@@ -202,7 +207,16 @@ enum TrackerHostList {
         return result
     }
 
+    /// Host prefix / suffix of the build script's whole-domain rules: `^[^:]+://+([^:/]+\.)?example\.com[/:]`.
+    nonisolated private static let hostRulePrefix = #"^[^:]+://+([^:/]+\.)?"#
+    nonisolated private static let hostRuleSuffix = "[/:]"
+
     nonisolated private static func host(fromURLFilter filter: String, regex: NSRegularExpression) -> String? {
+        if filter.hasPrefix(hostRulePrefix), filter.hasSuffix(hostRuleSuffix) {
+            let escaped = filter.dropFirst(hostRulePrefix.count).dropLast(hostRuleSuffix.count)
+            let host = escaped.replacingOccurrences(of: "\\", with: "").lowercased()
+            return host.range(of: #"^[a-z0-9_-]+(\.[a-z0-9_-]+)+$"#, options: .regularExpression) != nil ? host : nil
+        }
         guard filter.hasPrefix("^") else { return nil }
         let ns = filter as NSString
         guard let match = regex.firstMatch(in: filter, range: NSRange(location: 0, length: ns.length)) else { return nil }
@@ -333,11 +347,16 @@ extension BrowserTab {
         (contentBlocker?.ubolEnabled ?? false) && isContentBlockingEnabledForCurrentSite
     }
 
-    /// Adds or removes the rule lists on this tab's content controller for the site about to be shown.
+    /// Adds or removes the rule lists and the site's scriptlets on this tab's content controller for the site about
+    /// to be shown (called before each main-frame navigation).
     func applySiteContentBlocking(for url: URL?) {
         guard let contentBlocker else { return }
+        let controller = webViewConfiguration.userContentController
         let enabled = SiteContentBlocking.shared.isBlockingEnabled(forHost: url?.host)
-        contentBlocker.setRuleListsEnabled(enabled, on: webViewConfiguration.userContentController)
+        // Scriptlets first: swapping them re-attaches every script, which keeps the rule-list switch as it was.
+        contentBlocker.setScriptlets(forHost: url?.host, on: controller)
+        contentBlocker.setRuleListsEnabled(enabled, on: controller)
+        contentBlocker.noteMainFrameLoad(in: self, blockingEnabled: enabled)
     }
 
     /// Toggle used by the page menu and Site Settings; reloads the page.
@@ -382,5 +401,36 @@ extension BrowserTab {
         guard changed else { return }
         if !newHosts.isEmpty { blockedHosts.append(contentsOf: newHosts) }
         blockedCount = blockedResourceURLs.count
+    }
+}
+
+// MARK: - Per-site Anti-Anti-Adblock
+
+extension BrowserTab {
+    /// Whether Anti-Anti-Adblock (Page Tools) is on for the site this tab shows.
+    var isAntiAdblockEnabledForCurrentSite: Bool {
+        guard let host = currentPageHost, let siteSettingsManager else { return false }
+        return siteSettingsManager.isAntiAdblockEnabled(forHost: host, isPrivate: isPrivate)
+    }
+
+    /// Adds or removes the anti-adblock-wall script on this tab's content controller for the site about to be shown,
+    /// so it only ever runs on sites where it was switched on.
+    func applySiteAntiAdblock(for url: URL?) {
+        guard let contentBlocker else { return }
+        var enabled = false
+        if let host = url?.host, !host.isEmpty, let siteSettingsManager {
+            enabled = siteSettingsManager.isAntiAdblockEnabled(forHost: host, isPrivate: isPrivate)
+        }
+        contentBlocker.setAntiAdblockEnabled(enabled, on: webViewConfiguration.userContentController)
+    }
+
+    /// Page Tools toggle: saves the choice for this site (in memory only from a Private tab) and reloads the tab.
+    func setAntiAdblockForCurrentSite(_ enabled: Bool) {
+        guard let host = currentPageHost, let siteSettingsManager else { return }
+        siteSettingsManager.setAntiAdblockEnabled(enabled, forHost: host, isPrivate: isPrivate)
+        let url = liveWebView?.url ?? URL(string: urlString)
+        applySiteAntiAdblock(for: url)
+        applySiteContentBlocking(for: url)
+        if webView.url != nil { webView.reload() }
     }
 }

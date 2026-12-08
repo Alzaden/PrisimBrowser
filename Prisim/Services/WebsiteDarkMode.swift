@@ -15,8 +15,7 @@ final class WebsiteDarkMode: ObservableObject {
 
     /// Global switch, also bound with `@AppStorage` in Settings.
     nonisolated static let globalKey = "ag_websiteDarkMode"
-    /// Off for a fresh install: sites keep their own look. Google gets its native dark theme instead
-    /// (see `GoogleDarkTheme`).
+    /// Off for a fresh install: sites (Google included) keep their own look. No theme cookie is injected.
     nonisolated static let defaultEnabled = false
     private static let overridesKey = "ag_websiteDarkModeSites"
 
@@ -187,46 +186,5 @@ final class WebsiteDarkMode: ObservableObject {
         }
         guard let script else { return }
         webView.evaluateJavaScript(script, in: nil, in: Self.world, completionHandler: nil)
-    }
-}
-
-/// Google's own (native) dark theme, without Dark Reader. Google keeps the theme choice in its `PREF` cookie
-/// (`f6=400` = dark), so before the app loads a Google page the tab's cookie store gets that flag, unless the
-/// user already made a choice on Google (any `PREF` cookie with an `f6=` value is left alone).
-@MainActor
-enum GoogleDarkTheme {
-    static let cookieName = "PREF"
-    static let darkFlag = "f6=400"
-
-    /// Registrable Google site of the URL (`google.com`, `google.co.uk`, `google.de`), or nil for other sites.
-    static func googleSite(for url: URL) -> String? {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
-        let site = PopupBlocking.siteKey(host)
-        return site.split(separator: ".").first == "google" ? site : nil
-    }
-
-    /// Writes `PREF=f6=400` for the URL's Google site into `dataStore` if no theme choice is stored yet.
-    /// Other values already in an existing `PREF` cookie are kept. No-op for non-Google URLs.
-    static func ensureDarkTheme(for url: URL, in dataStore: WKWebsiteDataStore) async {
-        guard let site = googleSite(for: url) else { return }
-        let store = dataStore.httpCookieStore
-        let prefs = await store.allCookies().filter {
-            $0.name == cookieName && $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == site
-        }
-        let hasThemeChoice = prefs.contains { cookie in
-            cookie.value.split(separator: "&").contains { $0.hasPrefix("f6=") }
-        }
-        guard !hasThemeChoice else { return }
-        let existing = prefs.first?.value ?? ""
-        let value = existing.isEmpty ? darkFlag : existing + "&" + darkFlag
-        guard let cookie = HTTPCookie(properties: [
-            .name: cookieName,
-            .value: value,
-            .domain: "." + site,
-            .path: "/",
-            .expires: Date().addingTimeInterval(365 * 86_400)
-        ]) else { return }
-        await store.setCookie(cookie)
     }
 }

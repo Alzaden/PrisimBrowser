@@ -161,8 +161,12 @@ struct TabSwitcherView: View {
                             essentialsBar
                                 .padding(.top, 12)
                         }
+                        // Once per render, not once per card: `committedGridTabs` re-filters every tab and `gridTabs`
+                        // sorts the drag preview, so building them inside the ForEach made each render O(n²).
+                        let committedOrder = committedGridTabs.map(\.id)
+                        let cards = gridTabs
                         LazyVGrid(columns: columns, spacing: tabLayout.rowSpacing) {
-                            ForEach(gridTabs, id: \.id) { tab in
+                            ForEach(cards, id: \.id) { tab in
                                 TabCardView(
                                     tab: tab,
                                     layout: tabLayout,
@@ -190,7 +194,7 @@ struct TabSwitcherView: View {
                                     of: [UTType.text],
                                     delegate: TabReorderDropDelegate(
                                         targetID: tab.id,
-                                        committedOrder: committedGridTabs.map(\.id),
+                                        committedOrder: committedOrder,
                                         draggingTabID: $draggingTabID,
                                         pendingReorder: $pendingReorder,
                                         onDrop: finishDrag
@@ -402,6 +406,13 @@ private struct TabCardView: View {
                     }
                 }
             }
+            if !hideContent, !tab.urlString.isEmpty {
+                Button {
+                    SecurePasteboard.copyLink(tab.urlString)
+                } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+            }
             Button(role: .destructive, action: onClose) {
                 Label("Close Tab", systemImage: "xmark")
             }
@@ -431,8 +442,11 @@ private struct TabCardView: View {
             .foregroundColor(.secondary)
             .frame(width: layout == .grid4 ? 18 : 24, height: layout == .grid4 ? 18 : 24)
             .background(Circle().fill(Color(.tertiarySystemFill)))
-            // Generous hit area: the whole top-right corner of the header.
+            .accessibilityIdentifier("CloseTabButton")
+            // Generous hit area: the whole top-right corner of the header (and a little of the preview below it),
+            // so a tap near the X never falls through to the card's select / drag recognizers.
             .frame(width: closeHitSize, height: headerHeight, alignment: .center)
+            .padding(.bottom, layout == .grid4 ? 4 : 8)
             .contentShape(Rectangle())
             .highPriorityGesture(TapGesture().onEnded(closeFromButton))
             .padding(.trailing, layout == .grid4 ? 0 : 1)

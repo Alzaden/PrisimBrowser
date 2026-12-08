@@ -1,0 +1,772 @@
+#!/usr/bin/env python3
+"""Builds Prisim's Ad & Tracker Blocker resources from open-source filter lists.
+
+Outputs (in Prisim/Resources/):
+  rules_ads.json         WKContentRuleList: network ad blocking (host + URL-path rules, resource types,
+                         $domain if-/unless-domain, @@ exceptions as ignore-previous-rules).
+  rules_trackers.json    WKContentRuleList: trackers & analytics (host rules are load-type third-party).
+  rules_cosmetic.json    WKContentRuleList: generic + if-domain css-display-none element hiding.
+  rules_annoyances.json  WKContentRuleList: mobile app-install banners, pop-up / promo overlays (optional toggle).
+  rules_scriptlets.json  Per-domain scriptlet table (json-prune, set-constant, abort-on-property-read/-write,
+                         remove-attr, remove-class) for ContentBlockerManager's scriptlet engine.
+  rules_manifest.json    Content hashes + rule counts; the app derives its versioned WKContentRuleListStore
+                         identifiers from these hashes so a list is compiled once per content change.
+  tracker_hosts.txt      Hosts blocked outright (drives the per-tab "trackers blocked" count).
+
+Usage:
+  python3 scripts/build_filter_lists.py            # download (cached for 12 h in build/filter_cache) and build
+  python3 scripts/build_filter_lists.py --offline  # rebuild from the cached downloads only
+
+Sources (all GPLv3 or attribution-only; see THIRD_PARTY_NOTICES.md). Disconnect's list is deliberately not used:
+it is CC BY-NC-SA (non-commercial), which is incompatible with Prisim's GPLv3 licence.
+
+WebKit constraints honoured here: <= 150,000 rules per list (we cap at MAX_RULES), url-filter regexes use only
+the supported subset (no `|`, `{}`, `\\d`, lookarounds, non-ASCII), `if-domain` and `unless-domain` are never
+combined, and no global (unconditioned `.*`) ignore-previous-rules exception is emitted.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+from collections import OrderedDict, defaultdict
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CACHE = os.path.join(ROOT, "build", "filter_cache")
+OUT = os.path.join(ROOT, "Prisim", "Resources")
+MAX_RULES = 140_000          # WebKit hard limit is 150,000; keep headroom.
+SELECTORS_PER_RULE = 40      # one bad selector only disables its own group
+CACHE_SECONDS = 12 * 3600
+
+SOURCES = OrderedDict([
+    ("easylist",           "https://easylist.to/easylist/easylist.txt"),
+    ("easyprivacy",        "https://easylist.to/easylist/easyprivacy.txt"),
+    ("peterlowe",          "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext"),
+    ("adguard_mobile",     "https://filters.adtidy.org/extension/safari/filters/11.txt"),
+    ("adguard_tracking",   "https://filters.adtidy.org/extension/safari/filters/3.txt"),
+    ("adguard_appbanners", "https://filters.adtidy.org/extension/safari/filters/20.txt"),
+    ("adguard_popups",     "https://filters.adtidy.org/extension/safari/filters/19.txt"),
+    ("ubo_filters",        "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
+    ("ubo_privacy",        "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
+])
+
+# Which sources feed which list (in priority order: if a list runs over MAX_RULES, later sources are trimmed).
+ADS_SOURCES = ["easylist", "adguard_mobile", "ubo_filters", "peterlowe"]
+TRACKER_SOURCES = ["easyprivacy", "ubo_privacy", "adguard_tracking"]
+COSMETIC_SOURCES = ["easylist", "adguard_mobile", "ubo_filters"]
+ANNOYANCE_SOURCES = ["adguard_appbanners", "adguard_popups"]
+# AdGuard Tracking Protection's ~110k host rules are mostly long-tail first-party/CNAME hosts that would push the
+# trackers list to WebKit's limit (and multiply first-launch compile time); only its URL-path rules are used.
+PATH_RULES_ONLY = {"adguard_tracking"}
+
+# Prisim's own additions (kept tiny; upstream lists do the heavy lifting).
+EXTRA_SCRIPTLETS = [
+    # Mobile YouTube serves ads inside its player JSON; uBO applies the same prune on m.youtube.com.
+    ("m.youtube.com,music.youtube.com,youtubekids.com,youtube-nocookie.com",
+     ["json-prune", "playerResponse.adPlacements playerResponse.playerAds playerResponse.adSlots adPlacements playerAds adSlots"]),
+]
+EXTRA_ANNOYANCE_SELECTORS = [
+    # Generic "open in app" smart banners.
+    ".smartbanner", "#smartbanner", ".smart-banner", "#smart-banner", ".smartbanner-show",
+    ".app-banner", "#app-banner", ".open-in-app-banner", ".js-smartbanner",
+]
+
+# Common TLDs used to expand uBO/AdGuard entity domains (`example.*`), which WebKit can't express.
+ENTITY_TLDS = ["com", "net", "org", "co.uk", "de", "fr", "it", "es", "nl", "pl", "ca", "com.au", "com.br",
+               "co.jp", "ru", "in", "se", "ch", "at", "be", "pt", "mx", "com.tr", "co", "io", "to", "tv", "cc"]
+
+RESOURCE_TYPES = {
+    "script": ["script"], "image": ["image"], "stylesheet": ["style-sheet"], "css": ["style-sheet"],
+    "font": ["font"], "media": ["media"], "object": ["media"], "xmlhttprequest": ["raw"], "xhr": ["raw"],
+    "subdocument": ["document"], "frame": ["document"], "document": ["document"], "doc": ["document"],
+    "ping": ["raw"], "beacon": ["raw"], "websocket": ["raw"], "other": ["raw"], "popup": ["popup"],
+    "svg": ["svg-document"],
+}
+ALL_TYPES = ["image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "document"]
+IGNORED_OPTIONS = {"important", "badfilter", "all", "1p", "3p", "first-party", "third-party", "strict1p",
+                   "strict3p", "strict-first-party", "strict-third-party", "match-case", "~match-case",
+                   "~third-party", "~first-party", "~1p", "~3p", "_", "empty", "mp4", "inline-script", "inline-font"}
+# Options that change a request instead of blocking it (or need a runtime WebKit can't provide): skip the rule.
+UNSUPPORTED_OPTIONS = {"csp", "removeparam", "queryprune", "redirect-rule", "rewrite", "replace", "header",
+                       "permissions", "cookie", "stealth", "jsonprune", "xmlprune", "hls", "network", "app",
+                       "urltransform", "uritransform", "method", "to", "denyallow", "ipaddress", "genericblock",
+                       "removeheader", "referrerpolicy", "extension", "content", "jsinject", "urlblock", "egg",
+                       "specifichide", "shide", "webrtc", "object-subrequest", "cname", "path", "url"}
+COSMETIC_EXCEPTION_OPTIONS = {"elemhide", "ehide", "generichide", "ghide"}
+DOCUMENT_EXCEPTION_OPTIONS = {"document", "doc", "all"}
+
+# Procedural / uBO-only cosmetic syntax that WebKit's css-display-none can't apply.
+UNSUPPORTED_SELECTOR = re.compile(
+    r":(-abp-|has-text|contains|matches-|upward|xpath|remove|style|min-text-length|watch-attr|others|if\b|"
+    r"if-not|nth-ancestor|properties|matches-path|matches-css|matches-attr|matches-prop|matches-media|"
+    r"shadow|spath|remove-attr|remove-class)", re.I)
+
+SCRIPTLET_ALIASES = {}
+for canonical, names in {
+    "json-prune": ["json-prune"],
+    "set-constant": ["set-constant", "set"],
+    "abort-on-property-read": ["abort-on-property-read", "aopr"],
+    "abort-on-property-write": ["abort-on-property-write", "aopw"],
+    "remove-attr": ["remove-attr", "ra"],
+    "remove-class": ["remove-class", "rc"],
+}.items():
+    for n in names:
+        for v in (n, n + ".js", "ubo-" + n, "ubo-" + n + ".js"):
+            SCRIPTLET_ALIASES[v] = canonical
+SET_CONSTANT_VALUES = {"undefined", "false", "true", "null", "''", '""', "emptyStr", "noopFunc", "trueFunc",
+                       "falseFunc", "emptyArr", "emptyObj", "[]", "{}", "yes", "no", "noopPromiseResolve",
+                       "noopCallbackFunc", "throwFunc", "-1", "0", "1", "on", "off", ""}
+
+
+# ---------------------------------------------------------------------------------------------- download
+
+def fetch(name, url, offline):
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, name + ".txt")
+    fresh = os.path.exists(path) and time.time() - os.path.getmtime(path) < CACHE_SECONDS
+    if not offline and not fresh:
+        req = urllib.request.Request(url, headers={"User-Agent": "Prisim-filter-builder/1.0"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = resp.read()
+        if len(data) < 1000:
+            sys.exit(f"{name}: download looks truncated ({len(data)} bytes)")
+        with open(path, "wb") as f:
+            f.write(data)
+    if not os.path.exists(path):
+        sys.exit(f"{name}: not cached; run without --offline")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().splitlines()
+
+
+# ---------------------------------------------------------------------------------------------- helpers
+
+def is_ascii(s):
+    try:
+        s.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def norm_domain(d):
+    d = d.strip().lower().lstrip(".")
+    if not d or "/" in d or ":" in d or " " in d:
+        return None
+    if not is_ascii(d):
+        try:
+            d = d.encode("idna").decode("ascii")
+        except Exception:
+            return None
+    if not re.fullmatch(r"[a-z0-9*_.-]+", d) or ".." in d:
+        return None
+    return d
+
+
+def expand_domain(d):
+    """`example.*` -> example.com, example.de, ...; anything else unchanged."""
+    if d.endswith(".*"):
+        base = d[:-2]
+        if "*" in base:
+            return []
+        return [base + "." + t for t in ENTITY_TLDS]
+    if "*" in d:
+        return []
+    return [d]
+
+
+def parse_domain_list(spec, sep):
+    """Returns (included, excluded) normalized/expanded domains, or None if unparseable."""
+    inc, exc = [], []
+    for raw in spec.split(sep):
+        raw = raw.strip()
+        if not raw:
+            continue
+        neg = raw.startswith("~")
+        d = norm_domain(raw[1:] if neg else raw)
+        if d is None:
+            if raw.startswith("/"):
+                return None  # regex domains
+            continue
+        (exc if neg else inc).extend(expand_domain(d))
+    return inc, exc
+
+
+def webkit_domains(domains):
+    return sorted({"*" + d for d in domains})
+
+
+HOST_PREFIX = r"^[^:]+://+([^:/]+\.)?"
+SPECIAL = set(".+?()[]{}\\$^|")
+
+
+def pattern_to_regex(pattern):
+    """Converts an ABP network pattern into a WebKit url-filter regex, or None if it can't be expressed."""
+    if not pattern or not is_ascii(pattern):
+        return None
+    if pattern.startswith("/") and pattern.endswith("/") and len(pattern) > 2:
+        return None  # regex rules: WebKit's subset can't express most of them
+    if any(c in pattern for c in "{}[]\\"):
+        return None
+    out = []
+    i = 0
+    if pattern.startswith("||"):
+        out.append(HOST_PREFIX)
+        i = 2
+    elif pattern.startswith("|"):
+        out.append("^")
+        i = 1
+    end_anchor = pattern.endswith("|") and not pattern.endswith("||")
+    body = pattern[i:-1] if end_anchor else pattern[i:]
+    if "|" in body:
+        return None
+    n = len(body)
+    for idx, c in enumerate(body):
+        if c == "*":
+            out.append(".*")
+        elif c == "^":
+            if idx == n - 1:
+                out.append("([/:?&=].*)?$")  # separator or end of the URL
+            else:
+                out.append("[/:?&=]")
+        elif c in SPECIAL:
+            out.append("\\" + c)
+        else:
+            out.append(c.lower() if c.isalpha() else c)
+    if end_anchor and not out[-1].endswith("$"):
+        out.append("$")
+    regex = "".join(out)
+    # Strip redundant leading/trailing wildcards (WebKit matches anywhere).
+    while regex.startswith(".*"):
+        regex = regex[2:]
+    while regex.endswith(".*") and not regex.endswith("\\.*"):
+        regex = regex[:-2]
+    if regex in ("", "^") or len(regex.replace(".*", "")) < 3:
+        return None
+    return regex
+
+
+OPTIONS_RE = re.compile(r"~?[\w-]+(=[^,]*)?(,~?[\w-]+(=[^,]*)?)*")
+HOST_ONLY = re.compile(r"^\|\|([a-z0-9][a-z0-9_.-]*\.[a-z0-9-]+)\^?\|?$", re.I)
+
+
+def host_regex(host):
+    return HOST_PREFIX + re.escape(host).replace("\\-", "-") + "[/:]"
+
+
+# ---------------------------------------------------------------------------------------------- network
+
+class NetworkRule:
+    __slots__ = ("regex", "host", "types", "load", "if_domain", "unless_domain", "case", "exception", "source")
+
+    def key(self):
+        return (self.regex, tuple(self.types or ()), self.load, tuple(self.if_domain or ()),
+                tuple(self.unless_domain or ()), self.case, self.exception)
+
+    def to_json(self):
+        trigger = OrderedDict([("url-filter", self.regex)])
+        if self.case:
+            trigger["url-filter-is-case-sensitive"] = True
+        if self.types:
+            trigger["resource-type"] = list(self.types)
+        if self.load:
+            trigger["load-type"] = [self.load]
+        if self.if_domain:
+            trigger["if-domain"] = webkit_domains(self.if_domain)
+        elif self.unless_domain:
+            trigger["unless-domain"] = webkit_domains(self.unless_domain)
+        action = {"type": "ignore-previous-rules" if self.exception else "block"}
+        return OrderedDict([("trigger", trigger), ("action", action)])
+
+
+def parse_network(line, source, stats):
+    """Parses an ABP/uBO/AdGuard network filter. Returns NetworkRule, ('cosmetic-exception', kind, domains),
+    ('document-exception', domains) or None."""
+    exception = line.startswith("@@")
+    body = line[2:] if exception else line
+    options = []
+    dollar = body.rfind("$")
+    if dollar > 0 and OPTIONS_RE.fullmatch(body[dollar + 1:]):
+        options = [o.strip() for o in body[dollar + 1:].split(",") if o.strip()]
+        body = body[:dollar]
+    rule = NetworkRule()
+    rule.exception = exception
+    rule.source = source
+    rule.case = False
+    rule.load = None
+    rule.types = None
+    rule.if_domain = None
+    rule.unless_domain = None
+    types, neg_types = set(), set()
+    domains = None
+    cosmetic_kind = None
+    document_exception = False
+    for opt in options:
+        name, _, value = opt.partition("=")
+        name = name.lower()
+        neg = name.startswith("~")
+        bare = name[1:] if neg else name
+        if bare in UNSUPPORTED_OPTIONS:
+            stats["skipped-option"] += 1
+            return None
+        if name in ("third-party", "3p", "~first-party", "~1p", "strict3p", "strict-third-party"):
+            rule.load = "third-party"
+        elif name in ("first-party", "1p", "~third-party", "~3p", "strict1p", "strict-first-party"):
+            rule.load = "first-party"
+        elif name == "match-case":
+            rule.case = True
+        elif bare in ("domain", "from"):
+            domains = parse_domain_list(value, "|")
+            if domains is None:
+                return None
+        elif bare in ("redirect",):
+            pass  # block it; WebKit can't substitute a surrogate resource
+        elif exception and bare in COSMETIC_EXCEPTION_OPTIONS:
+            cosmetic_kind = "generic" if bare in ("generichide", "ghide") else "all"
+        elif exception and bare in DOCUMENT_EXCEPTION_OPTIONS:
+            document_exception = True
+        elif bare in RESOURCE_TYPES:
+            (neg_types if neg else types).update(RESOURCE_TYPES[bare])
+        elif bare in IGNORED_OPTIONS or name in IGNORED_OPTIONS:
+            pass
+        else:
+            stats["skipped-unknown-option"] += 1
+            return None
+
+    # Site-wide exceptions (`@@||example.com^$document` / `$elemhide`): turned into if-domain ignores.
+    if cosmetic_kind or document_exception:
+        m = HOST_ONLY.match(body)
+        host = norm_domain(m.group(1)) if m else None
+        site_domains = [host] if host else (domains[0] if domains and domains[0] else None)
+        if not site_domains:
+            return None
+        if document_exception:
+            return ("document-exception", site_domains)
+        return ("cosmetic-exception", cosmetic_kind, site_domains)
+
+    if types and neg_types:
+        types -= neg_types
+    elif neg_types:
+        types = set(ALL_TYPES) - neg_types
+    if types:
+        rule.types = sorted(types)
+    if domains:
+        inc, exc = domains
+        if inc and exc:
+            # WebKit can't combine if-/unless-domain; drop the excluded subdomains only when they are covered.
+            if all(any(e == i or e.endswith("." + i) for i in inc) for e in exc):
+                stats["skipped-mixed-domains"] += 1
+                return None
+        if inc:
+            rule.if_domain = sorted(set(inc))
+        elif exc:
+            rule.unless_domain = sorted(set(exc))
+
+    m = HOST_ONLY.match(body)
+    if m:
+        host = norm_domain(m.group(1))
+        if not host or "*" in host:
+            return None
+        rule.host = host
+        rule.regex = host_regex(host)
+        return rule
+    rule.host = None
+    rule.regex = pattern_to_regex(body)
+    if rule.regex is None:
+        stats["skipped-pattern"] += 1
+        return None
+    return rule
+
+
+def is_cosmetic(line):
+    return any(sep in line for sep in ("##", "#@#", "#?#", "#$#", "#%#", "#@%#", "#@?#", "#@$#", "$$", "$@$"))
+
+
+def collect_network(source_lines, badfilters):
+    """Returns (blocks_by_source, exceptions, cosmetic_exceptions, document_exceptions)."""
+    stats = defaultdict(int)
+    blocks = OrderedDict()
+    exceptions = []
+    cosmetic_exc = {"generic": set(), "all": set()}
+    document_exc = set()
+    for source, lines in source_lines:
+        out = []
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith(("!", "[", "#")) or is_cosmetic(line):
+                continue
+            if source == "peterlowe":
+                host = norm_domain(line)
+                if host and "." in host:
+                    r = parse_network("||" + host + "^", source, stats)
+                    if r:
+                        out.append(r)
+                continue
+            if line in badfilters:
+                stats["badfilter"] += 1
+                continue
+            r = parse_network(line, source, stats)
+            if r is None:
+                continue
+            if isinstance(r, tuple):
+                if r[0] == "document-exception":
+                    document_exc.update(r[1])
+                else:
+                    cosmetic_exc[r[1]].update(r[2])
+                continue
+            if r.host and not r.exception and source in PATH_RULES_ONLY:
+                continue
+            (exceptions if r.exception else out).append(r)
+        blocks[source] = out
+    return blocks, exceptions, cosmetic_exc, document_exc, stats
+
+
+def collect_badfilters(all_lines):
+    bad = set()
+    for lines in all_lines:
+        for line in lines:
+            if "badfilter" in line and "$" in line:
+                head, _, opts = line.rpartition("$")
+                rest = [o for o in opts.split(",") if o.strip() != "badfilter"]
+                bad.add(head + ("$" + ",".join(rest) if rest else ""))
+    return bad
+
+
+def dedupe_hosts(rules):
+    """Drops host rules made redundant by a parent-domain rule with the same conditions; dedupes everything."""
+    plain = {}
+    for r in rules:
+        if r.host and not (r.types or r.if_domain or r.unless_domain or r.case):
+            plain.setdefault(r.load, set()).add(r.host)
+    seen = set()
+    out = []
+    for r in rules:
+        if r.host:
+            labels = r.host.split(".")
+            parents = {".".join(labels[i:]) for i in range(1, len(labels) - 1)}
+            covered = parents & plain.get(r.load, set()) or parents & plain.get(None, set())
+            if r.load and r.host in plain.get(None, set()) and not (r.types or r.if_domain or r.unless_domain):
+                covered = True
+            if covered:
+                continue
+        k = r.key()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(r)
+    return out
+
+
+def build_network_list(name, blocks_by_source, exceptions, document_exc, third_party_hosts=False):
+    rules = []
+    for source, rs in blocks_by_source.items():
+        for r in rs:
+            if third_party_hosts and r.host and r.load is None and not r.if_domain:
+                r.load = "third-party"
+            rules.append(r)
+    rules = dedupe_hosts(rules)
+    exc = dedupe_hosts(exceptions)
+    budget = MAX_RULES - len(exc) - (1 if document_exc else 0)
+    if len(rules) > budget:
+        print(f"  {name}: trimming {len(rules) - budget} lowest-priority rules to stay under {MAX_RULES}")
+        rules = rules[:budget]
+    out = [r.to_json() for r in rules] + [r.to_json() for r in exc]
+    if document_exc:
+        out.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(document_exc)},
+                    "action": {"type": "ignore-previous-rules"}})
+    return out, rules
+
+
+# ---------------------------------------------------------------------------------------------- cosmetic
+
+def selector_ok(sel):
+    if not sel or not is_ascii(sel) or len(sel) > 1000:
+        return False
+    if UNSUPPORTED_SELECTOR.search(sel):
+        return False
+    if sel.startswith(("+js(", "^", "{")) or "{" in sel or "}" in sel:
+        return False
+    if sel.count("(") != sel.count(")") or sel.count("[") != sel.count("]"):
+        return False
+    return True
+
+
+def collect_cosmetic(source_lines):
+    generic = OrderedDict()                 # selector -> None
+    generic_exceptions = defaultdict(set)   # selector -> domains where a generic selector must not apply
+    specific = defaultdict(set)             # selector -> domains
+    exceptions = defaultdict(set)           # selector -> domains (#@#), resolved after collecting everything
+    for source, lines in source_lines:
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("!"):
+                continue
+            m = re.match(r"^([^#]*)#(@?)#(.+)$", line)
+            if not m:
+                continue
+            domains_spec, exc, sel = m.group(1), bool(m.group(2)), m.group(3).strip()
+            if sel.startswith("+js(") or not selector_ok(sel):
+                continue
+            if not domains_spec:
+                if not exc:
+                    generic[sel] = None
+                continue
+            parsed = parse_domain_list(domains_spec, ",")
+            if parsed is None:
+                continue
+            inc, excl = parsed
+            if exc:
+                exceptions[sel].update(inc)
+            elif inc:
+                specific[sel].update(inc)
+            elif excl:
+                generic[sel] = None
+                generic_exceptions[sel].update(excl)
+    for sel, doms in exceptions.items():
+        if sel in generic:
+            generic_exceptions[sel].update(doms)
+        if sel in specific:
+            specific[sel] -= doms
+    return generic, generic_exceptions, specific, {}
+
+
+def chunks(items, n):
+    for i in range(0, len(items), n):
+        yield items[i:i + n]
+
+
+def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosmetic_exc, document_exc):
+    rules = []
+    plain = [s for s in generic if s not in generic_exc]
+    for group in chunks(plain, SELECTORS_PER_RULE):
+        rules.append({"trigger": {"url-filter": ".*"},
+                      "action": {"type": "css-display-none", "selector": ", ".join(group)}})
+    # Generic selectors with per-site exceptions: grouped by their exception sets.
+    by_unless = defaultdict(list)
+    for s in generic:
+        if s in generic_exc and generic_exc[s]:
+            by_unless[tuple(sorted(generic_exc[s]))].append(s)
+    for doms, sels in by_unless.items():
+        for group in chunks(sels, SELECTORS_PER_RULE):
+            rules.append({"trigger": {"url-filter": ".*", "unless-domain": webkit_domains(doms)},
+                          "action": {"type": "css-display-none", "selector": ", ".join(group)}})
+    # $generichide: drop everything above on those sites (site-specific rules come after, so they still apply).
+    if cosmetic_exc.get("generic"):
+        rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(cosmetic_exc["generic"])},
+                      "action": {"type": "ignore-previous-rules"}})
+    by_domains = defaultdict(list)
+    for s, doms in specific.items():
+        doms = set(doms) - specific_exc.get(s, set())
+        if doms:
+            by_domains[tuple(sorted(doms))].append(s)
+    for doms, sels in sorted(by_domains.items()):
+        for group in chunks(sels, SELECTORS_PER_RULE):
+            rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(doms)},
+                          "action": {"type": "css-display-none", "selector": ", ".join(group)}})
+    whole = set(cosmetic_exc.get("all", set())) | set(document_exc)
+    if whole:
+        rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(whole)},
+                      "action": {"type": "ignore-previous-rules"}})
+    if len(rules) > MAX_RULES:
+        sys.exit(f"{name}: {len(rules)} rules exceeds {MAX_RULES}")
+    return rules
+
+
+# ---------------------------------------------------------------------------------------------- scriptlets
+
+def split_ubo_args(s):
+    args, cur, i = [], [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s) and s[i + 1] == ",":
+            cur.append(",")
+            i += 2
+            continue
+        if c == ",":
+            args.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    args.append("".join(cur).strip())
+    out = []
+    for a in args:
+        if a in ("''", '""'):
+            out.append("emptyStr")
+            continue
+        if len(a) >= 2 and a[0] == a[-1] and a[0] in "'\"`":
+            a = a[1:-1]
+        out.append(a)
+    return out
+
+
+def split_adg_args(s):
+    return [m.group(2).replace("\\" + m.group(1), m.group(1))
+            for m in re.finditer(r"""(['"])((?:\\.|(?!\1).)*)\1""", s)]
+
+
+def normalize_scriptlet(args):
+    if not args:
+        return None
+    name = SCRIPTLET_ALIASES.get(args[0].strip().lower())
+    if not name:
+        return None
+    rest = list(args[1:])
+    if name == "set-constant" and len(rest) >= 2 and rest[1] in ("", "''", '""'):
+        rest[1] = "emptyStr"  # an explicit empty-string value, not a missing one
+    while rest and rest[-1] == "":
+        rest.pop()
+    if not rest or not all(is_ascii(a) for a in rest):
+        return None
+    if name == "set-constant":
+        if len(rest) < 2:
+            rest.append("undefined")
+        value = rest[1]
+        if value not in SET_CONSTANT_VALUES and not re.fullmatch(r"-?\d+(\.\d+)?", value):
+            return None
+        rest = rest[:2]
+    elif name == "json-prune":
+        rest = rest[:2]
+    elif name in ("abort-on-property-read", "abort-on-property-write"):
+        rest = rest[:1]
+    elif name in ("remove-attr", "remove-class"):
+        rest = rest[:3]
+    return [name] + rest
+
+
+def collect_scriptlets(source_lines, extra=()):
+    rules = defaultdict(list)       # domain -> [[name, args...]]
+    disabled = defaultdict(list)    # domain -> [scriptlet or None (= all)]
+    for source, lines in source_lines:
+        for line in lines:
+            line = line.strip()
+            m = re.match(r"^([^#]*)#(@?)#\+js\((.*)\)$", line)
+            if m:
+                spec, exc, raw = m.groups()
+                args = split_ubo_args(raw) if raw.strip() else []
+            else:
+                m = re.match(r"^([^#]*)#(@?)%#//scriptlet\((.*)\)$", line)
+                if not m:
+                    continue
+                spec, exc, raw = m.groups()
+                args = split_adg_args(raw)
+            if not spec:
+                continue  # generic scriptlets are left out on purpose (zero cost on unmatched sites)
+            parsed = parse_domain_list(spec, ",")
+            if parsed is None:
+                continue
+            inc = parsed[0]
+            if exc:
+                s = normalize_scriptlet(args) if args else None
+                for d in inc:
+                    disabled[d].append(s)
+                continue
+            s = normalize_scriptlet(args)
+            if not s:
+                continue
+            for d in inc:
+                if s not in rules[d]:
+                    rules[d].append(s)
+    for spec, args in extra:
+        s = normalize_scriptlet(args)
+        for d in spec.split(","):
+            if s and s not in rules[d]:
+                rules[d].append(s)
+    for d, items in disabled.items():
+        if None in items:
+            rules.pop(d, None)
+        elif d in rules:
+            rules[d] = [s for s in rules[d] if s not in items]
+    return OrderedDict(sorted((d, v) for d, v in rules.items() if v))
+
+
+# ---------------------------------------------------------------------------------------------- main
+
+def write_json(name, obj):
+    path = os.path.join(OUT, name)
+    data = json.dumps(obj, separators=(",", ":"), ensure_ascii=True)
+    with open(path, "w", encoding="ascii") as f:
+        f.write(data)
+    return hashlib.sha256(data.encode()).hexdigest()[:16], len(data)
+
+
+def validate(rules, name):
+    for r in rules:
+        t = r["trigger"]
+        f = t["url-filter"]
+        assert is_ascii(f) and "|" not in f and "{" not in f, (name, f)
+        assert not ("if-domain" in t and "unless-domain" in t), (name, r)
+        if r["action"]["type"] == "ignore-previous-rules" and f == ".*":
+            assert "if-domain" in t, (name, "global ignore-previous-rules", r)
+    assert len(rules) <= 150_000, (name, len(rules))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--offline", action="store_true", help="use cached downloads only")
+    args = ap.parse_args()
+
+    lists = OrderedDict((n, fetch(n, u, args.offline)) for n, u in SOURCES.items())
+    for n, l in lists.items():
+        print(f"  {n:20s} {len(l):7d} lines")
+    badfilters = collect_badfilters(lists.values())
+
+    def src(names):
+        return [(n, lists[n]) for n in names]
+
+    all_network_sources = ADS_SOURCES + TRACKER_SOURCES + ANNOYANCE_SOURCES
+    _, all_exceptions, cosmetic_exc, document_exc, _ = collect_network(src(all_network_sources), badfilters)
+    ads_blocks, _, _, _, ads_stats = collect_network(src(ADS_SOURCES), badfilters)
+    trk_blocks, _, _, _, trk_stats = collect_network(src(TRACKER_SOURCES), badfilters)
+    ann_blocks, _, _, _, _ = collect_network(src(ANNOYANCE_SOURCES), badfilters)
+
+    # Exceptions are global in uBO/AdGuard, so each network list carries all of them (scoped by url-filter/domain).
+    ads_json, ads_rules = build_network_list("ads", ads_blocks, all_exceptions, document_exc)
+    # A tracker host that's already blocked in the ads list doesn't need a second rule.
+    ads_hosts = {r.host for r in ads_rules if r.host and not (r.types or r.if_domain or r.unless_domain or r.load)}
+    for s in trk_blocks:
+        trk_blocks[s] = [r for r in trk_blocks[s] if not (r.host and r.host in ads_hosts and not r.if_domain)]
+    trk_json, trk_rules = build_network_list("trackers", trk_blocks, all_exceptions, document_exc,
+                                             third_party_hosts=True)
+
+    g, ge, sp, spe = collect_cosmetic(src(COSMETIC_SOURCES))
+    cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, cosmetic_exc, document_exc)
+
+    ag, age, asp, aspe = collect_cosmetic(src(ANNOYANCE_SOURCES))
+    for s in EXTRA_ANNOYANCE_SELECTORS:
+        ag[s] = None
+    ann_cos = build_cosmetic_list("annoyances", ag, age, asp, aspe, cosmetic_exc, document_exc)
+    # Network rules after the cosmetic ones, so the cosmetic $generichide ignores can't touch them.
+    ann_net, _ = build_network_list("annoyances", ann_blocks, all_exceptions, document_exc)
+    ann_json = ann_cos + ann_net
+
+    scriptlets = collect_scriptlets(src(COSMETIC_SOURCES + TRACKER_SOURCES), EXTRA_SCRIPTLETS)
+    ann_scriptlets = collect_scriptlets(src(ANNOYANCE_SOURCES))
+
+    manifest = OrderedDict([("generated", time.strftime("%Y-%m-%d")), ("lists", OrderedDict())])
+    for name, rules in (("ads", ads_json), ("trackers", trk_json), ("cosmetic", cos_json), ("annoyances", ann_json)):
+        validate(rules, name)
+        sha, size = write_json(f"rules_{name}.json", rules)
+        manifest["lists"][name] = OrderedDict([("sha", sha), ("rules", len(rules)), ("bytes", size)])
+        print(f"  rules_{name}.json: {len(rules):6d} rules, {size / 1e6:.1f} MB")
+    sha, size = write_json("rules_scriptlets.json", {"sites": scriptlets, "annoyances": ann_scriptlets})
+    manifest["scriptlets"] = OrderedDict([("sha", sha), ("sites", len(scriptlets) + len(ann_scriptlets)),
+                                          ("bytes", size)])
+    print(f"  rules_scriptlets.json: {len(scriptlets)} + {len(ann_scriptlets)} sites, {size / 1e3:.0f} KB")
+    write_json("rules_manifest.json", manifest)
+
+    # Hosts blocked outright, for the "trackers blocked" count.
+    hosts = sorted({r.host for r in ads_rules + trk_rules if r.host and not (r.if_domain or r.unless_domain)})
+    with open(os.path.join(OUT, "tracker_hosts.txt"), "w") as f:
+        f.write("# Generated by scripts/build_filter_lists.py — hosts blocked by rules_ads/rules_trackers\n")
+        f.write("\n".join(hosts) + "\n")
+    print(f"  tracker_hosts.txt: {len(hosts)} hosts")
+    for label, st in (("ads", ads_stats), ("trackers", trk_stats)):
+        print(f"  skipped ({label}): " + ", ".join(f"{k}={v}" for k, v in sorted(st.items())))
+
+
+if __name__ == "__main__":
+    main()

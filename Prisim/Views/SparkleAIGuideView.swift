@@ -1,12 +1,12 @@
 import SwiftUI
 
-/// Settings → AI → Sparkle AI Guide: how to run Sparkle for free, how to add API keys, and how the
+/// Settings → AI → Spark AI Guide: how to run Spark for free, how to add API keys, and how the
 /// Antigravity Local / Cloud Bridge works.
 struct SparkleAIGuideView: View {
     var body: some View {
         List {
             Section {
-                Text("Sparkle can chat about the page you're on and, with Browser Use, act on it for you. "
+                Text("Spark can chat about the page you're on and, with Browser Use, act on it for you. "
                      + "Pick where its answers come from in Settings → AI → Provider. Several options cost nothing.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
@@ -18,7 +18,7 @@ struct SparkleAIGuideView: View {
             bridgeSection
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Sparkle AI Guide")
+        .navigationTitle("Spark AI Guide")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -146,7 +146,7 @@ struct SparkleAIGuideView: View {
                 badge: nil,
                 steps: [
                     "ag_bridge.py is a small, zero-dependency Python server that comes with Prisim.",
-                    "Prisim sends it the current page; the bridge asks the Antigravity CLI (antigravity or agy) on that computer and returns Sparkle's next step.",
+                    "Prisim sends it the current page; the bridge asks the Antigravity CLI (antigravity or agy) on that computer and returns Spark's next step.",
                     "It uses your Antigravity models and quota, so there's no API key to add in Prisim. Your quota shows in Settings → AI."
                 ]
             )

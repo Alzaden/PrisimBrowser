@@ -5,15 +5,25 @@ import Translation
 /// Main browser shell: Safari-style chrome (top or bottom address bar), regular/private WKWebView tabs, and the AI assistant UI.
 struct BrowserView: View {
     @StateObject private var tabManager = BrowserTabManager()
-    @StateObject private var agentController = AgentTakeoverController()
-    @StateObject private var speechManager = SpeechRecognizerManager()
+    // Owned here but *not observed* by this view (`UnobservedOwner` never publishes): every child that shows their
+    // state observes them itself. Observing them here re-rendered the whole browser (chrome, web view host) on every
+    // Spark step / streamed token, speech transcript update, history write and download progress tick.
+    @StateObject private var agentOwner = UnobservedOwner(AgentTakeoverController())
+    @StateObject private var speechOwner = UnobservedOwner(SpeechRecognizerManager())
     @StateObject private var contentBlocker = ContentBlockerManager()
     @StateObject private var userscriptManager = UserscriptManager()
-    @StateObject private var bookmarksManager = BookmarksManager()
-    @StateObject private var historyManager = HistoryManager()
+    @StateObject private var bookmarksOwner = UnobservedOwner(BookmarksManager())
+    @StateObject private var historyOwner = UnobservedOwner(HistoryManager())
     @StateObject private var macroManager = PromptMacroManager()
-    /// Shared with the app delegate, which hands it background-download events from iOS.
-    @ObservedObject private var downloadManager = DownloadManager.shared
+    private var agentController: AgentTakeoverController { agentOwner.object }
+    private var speechManager: SpeechRecognizerManager { speechOwner.object }
+    private var bookmarksManager: BookmarksManager { bookmarksOwner.object }
+    private var historyManager: HistoryManager { historyOwner.object }
+    /// Shared with the app delegate, which hands it background-download events from iOS. Not observed (see above):
+    /// Downloads, Task Manager and Settings observe it themselves.
+    private let downloadManager = DownloadManager.shared
+    /// Mirror of `agentController.isRunning`, the only piece of Spark state this view's layout depends on.
+    @State private var agentIsRunning = false
     @StateObject private var biometricAuth = BiometricAuthManager()
     @StateObject private var siteSettingsManager = SiteSettingsManager()
     @Environment(\.scenePhase) private var scenePhase
@@ -47,7 +57,7 @@ struct BrowserView: View {
         AIProvider(rawValue: bridgeMode) ?? AgentDefaults.provider
     }
 
-    /// True when "Disable AI in Private Tabs" is on and the visible tab is private: Sparkle and AI
+    /// True when "Disable AI in Private Tabs" is on and the visible tab is private: Spark and AI
     /// translation must not read or send anything from this page.
     private var isAIBlockedForActiveTab: Bool {
         disableAIInPrivateTabs && tabManager.activeTab.isPrivate
@@ -125,7 +135,7 @@ struct BrowserView: View {
         Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
     }
 
-    /// Full-screen lock for "Lock Prisim", above the page, the chrome and Sparkle.
+    /// Full-screen lock for "Lock Prisim", above the page, the chrome and Spark.
     @ViewBuilder
     private var appLockOverlay: some View {
         if isAppLocked {
@@ -200,7 +210,7 @@ struct BrowserView: View {
             bookmarksManager: bookmarksManager,
             historyManager: historyManager,
             tabCount: tabManager.tabs.count,
-            isAgentActive: agentController.isRunning || showAgentDrawer,
+            isAgentActive: agentIsRunning || showAgentDrawer,
             isBottomBar: bottomBarEnabled,
             part: part,
             onToggleAgentDrawer: {
@@ -255,6 +265,12 @@ struct BrowserView: View {
             },
             onOpenExtensions: { showExtensions = true },
             onOpenTaskManager: { showTaskManager = true },
+            onHideDistractingItems: {
+                if showFindInPage { closeFindInPage() }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    HideDistractingItems.start(on: tabManager.activeTab)
+                }
+            },
             // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
             isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
         )
@@ -273,11 +289,11 @@ struct BrowserView: View {
 
     /// Tabs whose web view is in the window: only the visible one, so WebKit throttles every background page
     /// (timers, animation frames, rendering). The web views themselves live on in their tabs, so switching back keeps
-    /// the page and its scroll position. A tab Sparkle's Browser Use is driving stays mounted (hidden) until the
+    /// the page and its scroll position. A tab Spark's Browser Use is driving stays mounted (hidden) until the
     /// run ends, so the run isn't throttled when the user switches away.
     private var mountedTabs: [BrowserTab] {
         let activeID = tabManager.activeTab.id
-        let driven = agentController.isRunning ? agentController.drivenWebView : nil
+        let driven = agentIsRunning ? agentController.drivenWebView : nil
         return tabManager.tabs.filter { tab in
             if tab.id == activeID { return true }
             guard let driven, let live = tab.liveWebView else { return false }
@@ -309,6 +325,13 @@ struct BrowserView: View {
             BrowserErrorPanelView(tab: tabManager.activeTab)
                 .padding(.top, topInset)
                 .padding(.bottom, bottomInset)
+            // Favorites page (On App Launch > Open to Favorites) until the tab loads something.
+            ClassicFavoritesStartView(
+                tab: tabManager.activeTab,
+                bookmarksManager: bookmarksManager,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
         }
     }
 
@@ -444,7 +467,7 @@ struct BrowserView: View {
     /// `agentLayer` for the top-address-bar layout. That layout ignores the keyboard (so a focused webpage input
     /// doesn't lift the toolbar), so the layer would otherwise run underneath the keyboard. `visibleBottom` is the
     /// global y where the keyboard (or the bottom safe area) begins; whatever part of the page area lies below it
-    /// is kept clear, so Sparkle always sits above the keyboard.
+    /// is kept clear, so Spark always sits above the keyboard.
     private func keyboardAvoidingAgentLayer(visibleBottom: CGFloat) -> some View {
         GeometryReader { area in
             agentLayer
@@ -452,14 +475,14 @@ struct BrowserView: View {
         }
     }
 
-    /// Shown instead of the Sparkle drawer on a Private tab while "Disable AI in Private Tabs" is on.
+    /// Shown instead of the Spark drawer on a Private tab while "Disable AI in Private Tabs" is on.
     private var privateAIDisabledNotice: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(.purple)
-                Text("Sparkle is off in Private tabs")
+                Text("Spark is off in Private tabs")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -504,13 +527,14 @@ struct BrowserView: View {
                         .ignoresSafeArea()
                     privateLockOverlay.ignoresSafeArea()
                     VStack(spacing: 0) {
-                        // Sparkle fills the space above the bar. While the drawer is open the bar rides the
+                        // Spark fills the space above the bar. While the drawer is open the bar rides the
                         // keyboard, so the drawer always ends above both the bar and the keyboard.
                         agentLayer
                         VStack(spacing: 0) {
                             MediaDownloadBarView(tab: tabManager.activeTab)
                             BlockedRedirectBarView(tab: tabManager.activeTab)
                             TranslateBarView(tab: tabManager.activeTab)
+                            HideDistractionsBar(tab: tabManager.activeTab, floating: false)
                             if showFindInPage { findBar }
                             if chromeCollapsed {
                                 compactAddressBar
@@ -561,6 +585,7 @@ struct BrowserView: View {
                         // `proxy` respects the keyboard, so its bottom edge is the top of the keyboard while it's up.
                         keyboardAvoidingAgentLayer(visibleBottom: proxy.frame(in: .global).maxY)
                     }
+                    HideDistractionsBar(tab: tabManager.activeTab, floating: false)
                     if !chromeCollapsed {
                         safariBar(.toolbarOnly)
                     }
@@ -621,6 +646,9 @@ struct BrowserView: View {
                 ShareSheet(items: [tabManager.activeTab.urlString])
             }
         }
+        // Reading `settingsInitialTab` here makes the body depend on it, so the sheet below is built with the
+        // section `openSettings` just chose (otherwise its content closure can capture a stale value).
+        .onChange(of: settingsInitialTab) { _ in }
         .sheet(isPresented: $showBrowserSettings) {
             BrowserSettingsView(
                 tabManager: tabManager,
@@ -651,7 +679,7 @@ struct BrowserView: View {
                 .overlay { appLockOverlay }
         }
         .sheet(isPresented: $showExtensions) {
-            NavigationStack {
+            CompatNavigationStack {
                 ExtensionsSettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -663,7 +691,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showTaskManager) { taskManagerSheet }
         .onChange(of: aiEnabled) { enabled in
-            // Turning Sparkle off closes the drawer and halts any in-flight run (its status pill is hidden too).
+            // Turning Spark off closes the drawer and halts any in-flight run (its status pill is hidden too).
             guard !enabled else { return }
             speechManager.stopRecording()
             agentController.stopTakeover()
@@ -682,13 +710,13 @@ struct BrowserView: View {
             if !enabled && !lockApp { biometricAuth.clearLockState() }
         }
         .onChange(of: disableAIInPrivateTabs) { disabled in
-            // Turning the switch on while a Private tab is showing halts Sparkle right away.
+            // Turning the switch on while a Private tab is showing halts Spark right away.
             guard disabled, tabManager.activeTab.isPrivate else { return }
             speechManager.stopRecording()
             agentController.stopTakeover()
         }
         .onChange(of: scenePhase) { phase in
-            // Flush any debounced Sparkle chat write before the app can be suspended.
+            // Flush any debounced Spark chat write before the app can be suspended.
             if phase != .active {
                 agentController.flushPendingSave()
                 // Save the open regular tabs before the app can be suspended or quit.
@@ -719,6 +747,10 @@ struct BrowserView: View {
                 break
             }
         }
+        // `$isRunning` publishes in willSet; `drivenWebView` is assigned before it, so `mountedTabs` sees both.
+        .onReceive(agentController.$isRunning.removeDuplicates()) { running in
+            agentIsRunning = running
+        }
         .onReceive(tabManager.activeTab.$httpsUpgradeFailedURL) { url in
             httpsFallbackURL = url
         }
@@ -747,8 +779,8 @@ struct BrowserView: View {
             if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudBridgeURL = AgentDefaults.cloudBridgeURL
             }
-            // The tab Sparkle's Browser Use is driving is never put to sleep mid-run.
-            tabManager.keepsTabAwake = { [weak agentController] tab in
+            // The tab Spark's Browser Use is driving is never put to sleep mid-run.
+            tabManager.keepsTabAwake = { [weak agentController = agentController] tab in
                 guard let agentController, agentController.isRunning,
                       let driven = agentController.drivenWebView, let live = tab.liveWebView else { return false }
                 return live === driven
@@ -780,8 +812,10 @@ struct BrowserView: View {
                 applyAll()
             }
             // Attach userscripts/privacy scripts to the launch tab right away, then wait (briefly) for the
-            // uBOL rule list so the first page is filtered too. A first-launch compile can take a while,
-            // so never hold the initial page for more than ~1.5s; late rules are re-applied automatically.
+            // filter lists so the first page is filtered too. Cached lists load in milliseconds; a first-launch
+            // compile takes longer, so the initial page is never held for more than ~1.5s. Lists attach to open
+            // tabs as each one finishes, and a page that loaded before they were ready reloads once
+            // (`ContentBlockerManager.noteMainFrameLoad`).
             let launchScripts = userscriptManager.buildWKUserScripts()
             tabManager.tabs.forEach { contentBlocker.configure($0, userscripts: launchScripts) }
             Task { @MainActor in
@@ -828,6 +862,10 @@ struct BrowserView: View {
             }
         }
         .onChange(of: tabManager.activeTabID) { _ in
+            // Hide Distracting Items belongs to the page it was started on.
+            for tab in tabManager.tabs where tab.isHidingDistractions && tab.id != tabManager.activeTabID {
+                HideDistractingItems.finish(on: tab)
+            }
             if !tabManager.activeTab.isPrivate {
                 biometricAuth.lock()
             }
@@ -837,6 +875,9 @@ struct BrowserView: View {
         // `activeTab` is a nested ObservableObject, so observe its publisher directly
         // (an `.onChange(of: tabManager.activeTab.isLightPageBackground)` would never re-evaluate).
         .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { _ in
+            updateStatusBarStyle()
+        }
+        .onReceive(tabManager.activeTab.$showsFavoritesPage.removeDuplicates()) { _ in
             updateStatusBarStyle()
         }
         .onChange(of: bottomBarEnabled) { _ in
@@ -940,7 +981,10 @@ struct BrowserView: View {
         // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
         // Otherwise follow the system appearance.
         // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
-        if bottomBarEnabled && !showTabSwitcher {
+        if bottomBarEnabled && !showTabSwitcher && tabManager.activeTab.showsFavoritesPage {
+            // The Favorites page follows the appearance (Private is always dark).
+            StatusBarStyleStore.shared.style = tabManager.activeTab.isPrivate ? .lightContent : .default
+        } else if bottomBarEnabled && !showTabSwitcher {
             let isLight = tabManager.activeTab.isLightPageBackground
             StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
         } else {
@@ -955,7 +999,7 @@ struct BrowserView: View {
     private func wire(_ tab: BrowserTab) {
         tab.downloadManager = downloadManager
         tab.siteSettingsManager = siteSettingsManager
-        tab.onPageVisited = { [weak historyManager] title, url, isPrivate in
+        tab.onPageVisited = { [weak historyManager = historyManager] title, url, isPrivate in
             Task { @MainActor in
                 historyManager?.recordVisit(title: title, urlString: url, isPrivate: isPrivate)
             }
@@ -1265,4 +1309,12 @@ private struct ChromeHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
+}
+
+/// Owns a reference-type model for the lifetime of a view (`@StateObject`) without forwarding its changes: it never
+/// publishes, so the owning view doesn't re-render when the wrapped object does. Views that display the object's
+/// state observe it directly.
+final class UnobservedOwner<Object: AnyObject>: ObservableObject {
+    let object: Object
+    init(_ object: Object) { self.object = object }
 }
