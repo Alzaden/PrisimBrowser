@@ -321,6 +321,7 @@ final class WebExtensionManager: ObservableObject {
             }
         } catch {
             loadErrors[item.id] = error.localizedDescription
+            DiagnosticsManager.shared.recordError("Web extension failed to load: \(error.localizedDescription)", category: "WebExtensions")
         }
     }
 
@@ -353,6 +354,7 @@ final class WebExtensionManager: ObservableObject {
             try data.write(to: Self.indexURL, options: .atomic)
         } catch {
             print("[Extensions] Failed to save index: \(error)")
+            DiagnosticsManager.shared.recordError("Failed to save extension index: \(error.localizedDescription)", category: "WebExtensions")
         }
     }
 }
@@ -1167,5 +1169,18 @@ final class ExtensionPopupViewController: UIViewController, UIAdaptivePresentati
         guard !didClose else { return }
         didClose = true
         onClose()
+    }
+}
+
+// MARK: - Diagnostics (counts and error messages only: no extension names or ids)
+
+extension WebExtensionManager {
+    var diagnosticsLines: [String] {
+        var lines = [
+            "Supported on this OS: \(Self.isSupported ? "yes" : "no (iOS 18.4+)")",
+            "Installed: \(extensions.count) (\(extensions.filter(\.isEnabled).count) enabled), load errors: \(loadErrors.count)",
+        ]
+        for message in loadErrors.values.sorted().prefix(10) { lines.append("Load error: \(message)") }
+        return lines
     }
 }

@@ -588,6 +588,9 @@ final class DownloadManager: NSObject, ObservableObject {
                 replayRequests.removeValue(forKey: record.itemID)
             } else if !downloads[idx].isPaused && !downloads[idx].isCancelled {
                 downloads[idx].errorMessage = errorMessage
+                DiagnosticsManager.shared.recordError(
+                    "Download failed: \(errorMessage ?? "unknown error")\(resumeData != nil ? " (resumable)" : "")", category: "Downloads"
+                )
                 if let resumeData { downloads[idx].resumeData = resumeData }
             }
         } else if let destination {
@@ -720,6 +723,10 @@ final class DownloadManager: NSObject, ObservableObject {
         }
         if let error {
             downloads[idx].errorMessage = error.localizedDescription
+            let nsError = error as NSError
+            DiagnosticsManager.shared.recordError(
+                "WebKit download failed (\(nsError.domain) \(nsError.code)): \(error.localizedDescription)", category: "Downloads"
+            )
         } else {
             downloads[idx].progress = 1.0
             downloads[idx].isCompleted = true
@@ -1028,5 +1035,27 @@ extension DownloadManager: URLSessionDownloadDelegate {
             self.backgroundEventsCompletionHandler = nil
             handler?()
         }
+    }
+}
+
+// MARK: - Diagnostics (counts and error messages only: no file names or URLs)
+
+extension DownloadManager {
+    var diagnosticsLines: [String] {
+        let completed = downloads.filter(\.isCompleted).count
+        let failed = downloads.filter { !$0.isCompleted && $0.errorMessage != nil }
+        let active = downloads.filter(\.isActive).count
+        let paused = downloads.filter(\.isPaused).count
+        let cancelled = downloads.filter(\.isCancelled).count
+        var lines = [
+            "Total: \(downloads.count) (completed \(completed), active \(active), paused \(paused), cancelled \(cancelled), failed \(failed.count))",
+            "Private: \(downloads.filter(\.isPrivate).count), background-session: \(downloads.filter(\.isSessionDownload).count)",
+        ]
+        var counts: [String: Int] = [:]
+        for item in failed { counts[item.errorMessage ?? "?", default: 0] += 1 }
+        for (message, count) in counts.sorted(by: { $0.value > $1.value }).prefix(10) {
+            lines.append("Error ×\(count): \(message)")
+        }
+        return lines
     }
 }
