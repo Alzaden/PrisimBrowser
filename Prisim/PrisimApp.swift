@@ -50,7 +50,8 @@ enum AppDefaults {
             WebsiteDarkMode.globalKey: WebsiteDarkMode.defaultEnabled,
             MayoThemeKeys.preset: MayoThemeKeys.defaultPreset.rawValue,
             WebViewHostView.pullToRefreshKey: WebViewHostView.pullToRefreshDefault,
-            InputAutoZoom.storageKey: InputAutoZoom.defaultEnabled
+            InputAutoZoom.storageKey: InputAutoZoom.defaultEnabled,
+            DiagnosticsManager.enabledKey: DiagnosticsManager.enabledDefault
             // `ag_cookieBannerMode` is not registered: `ContentBlockerManager` migrates the old autoconsent switch.
         ])
     }
@@ -61,6 +62,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         AppDefaults.register()
+        // Session marker (unexpected-exit detection), uncaught-exception handler, lifecycle events.
+        DiagnosticsManager.shared.start()
         // Reattach to the background download session so transfers that ran (or finished) while Prisim was
         // suspended or terminated are listed again and their files moved into Documents/Downloads.
         DownloadManager.shared.reconnectBackgroundSession()

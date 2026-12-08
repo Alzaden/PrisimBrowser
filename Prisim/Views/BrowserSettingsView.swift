@@ -104,6 +104,14 @@ struct BrowserSettingsView: View {
     @State private var lastClearedRange: BrowsingDataTimeRange = .allTime
     @State private var showResetPromptConfirmation = false
 
+    // Diagnostics
+    @AppStorage(DiagnosticsManager.enabledKey) private var diagnosticsEnabled = DiagnosticsManager.enabledDefault
+    @State private var diagnosticsReport: DiagnosticsReportFile?
+    @State private var isExportingDiagnostics = false
+    @State private var diagnosticsExportFailed = false
+    @State private var showClearDiagnosticsConfirmation = false
+    @State private var diagnosticsCleared = false
+
     // Customization
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled = AppDefaults.bottomBarEnabled
     @AppStorage(AppDefaults.appearanceKey) private var appearance = AppDefaults.appearance.rawValue
@@ -208,6 +216,17 @@ struct BrowserSettingsView: View {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     path = [initialTab]
                 }
+                #if DEBUG
+                // `-AGExportDiagnostics YES` / `-AGClearDiagnostics YES` (with `-AGOpenSettingsTab customization`).
+                if path.isEmpty, UserDefaults.standard.bool(forKey: "AGClearDiagnostics") {
+                    DiagnosticsManager.shared.clearData()
+                    diagnosticsCleared = true
+                }
+                if path.isEmpty, UserDefaults.standard.bool(forKey: "AGExportDiagnostics") {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await exportDiagnostics()
+                }
+                #endif
             }
     }
 
@@ -250,6 +269,8 @@ struct BrowserSettingsView: View {
                 }
             }
 
+            diagnosticsSection
+
             Section {
                 ForEach(CommunityLink.allCases) { link in
                     Button {
@@ -278,6 +299,107 @@ struct BrowserSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .sheet(item: $diagnosticsReport) { report in
+            ShareSheet(items: [report.url])
+        }
+        .confirmationDialog(
+            "Clear Diagnostics Data?",
+            isPresented: $showClearDiagnosticsConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Diagnostics Data", role: .destructive) {
+                DiagnosticsManager.shared.clearData()
+                withAnimation { diagnosticsCleared = true }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    withAnimation { diagnosticsCleared = false }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes recorded app events, saved crash reports and exported diagnostics files.")
+        }
+        .alert("Couldn't Export Diagnostics", isPresented: $diagnosticsExportFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    private var diagnosticsSection: some View {
+        Section {
+            Toggle(isOn: $diagnosticsEnabled) {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "stethoscope", color: .gray)
+                    Text("Diagnostics Logging")
+                }
+            }
+            .onChange(of: diagnosticsEnabled) { DiagnosticsManager.shared.enabledDidChange($0) }
+
+            Button {
+                Task { await exportDiagnostics() }
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "square.and.arrow.up", color: .blue)
+                    Text("Export Diagnostics")
+                        .foregroundColor(.primary)
+                    Spacer()
+                    if isExportingDiagnostics { ProgressView() }
+                }
+                .padding(.vertical, 2)
+            }
+            .disabled(isExportingDiagnostics)
+            .accessibilityIdentifier("ExportDiagnostics")
+
+            Button {
+                showClearDiagnosticsConfirmation = true
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "trash.fill", color: .red)
+                    Text(diagnosticsCleared ? "Diagnostics Data Cleared" : "Clear Diagnostics Data")
+                        .foregroundColor(diagnosticsCleared ? .secondary : .red)
+                    Spacer()
+                    if diagnosticsCleared {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("ClearDiagnostics")
+        } header: {
+            Text("Diagnostics")
+        } footer: {
+            Text("Records app errors and events (no browsing history, URLs, cookies or API keys) on this device only. Nothing is sent anywhere unless you share an exported report.")
+        }
+    }
+
+    private func exportDiagnostics() async {
+        isExportingDiagnostics = true
+        defer { isExportingDiagnostics = false }
+        if let url = await DiagnosticsManager.shared.exportReportFile(health: diagnosticsHealth()) {
+            diagnosticsReport = DiagnosticsReportFile(url: url)
+        } else {
+            diagnosticsExportFailed = true
+        }
+    }
+
+    /// Counts and states only: no tab URLs or titles, list sources, file names or extension names.
+    private func diagnosticsHealth() -> DiagnosticsManager.SubsystemHealth {
+        var health = DiagnosticsManager.SubsystemHealth()
+        health.filterLists = contentBlocker.diagnosticsFilterListLines
+        health.customBlocklists = contentBlocker.customBlocklists.diagnosticsLines
+        health.downloads = downloadManager.diagnosticsLines
+        health.webExtensions = WebExtensionManager.shared.diagnosticsLines
+        let tabs = tabManager.tabs
+        let privateCount = tabs.filter(\.isPrivate).count
+        health.tabs = [
+            "Regular: \(tabs.count - privateCount), Private: \(privateCount)",
+            "Sleeping: \(tabs.filter(\.isSleeping).count), live web view limit: \(BrowserTabManager.liveTabLimit)",
+        ]
+        return health
     }
 
     /// "Prisim 1.2 · Open Source", or "Prisim · Open Source" when the bundle has no version.
@@ -1634,4 +1756,10 @@ private struct CustomRulesEditorView: View {
             if !isTooLarge { text = manager.customRulesText }
         }
     }
+}
+
+/// An exported diagnostics report, presented in a share sheet.
+private struct DiagnosticsReportFile: Identifiable {
+    let url: URL
+    var id: String { url.path }
 }

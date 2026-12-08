@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA10000A2C00000100000F06 /* DiagnosticsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000A2C00000100000F06 /* DiagnosticsManager.swift */; };
 		AA1000012C00000100000001 /* PrisimApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000012C00000100000001 /* PrisimApp.swift */; };
 		AA1000022C00000100000001 /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000022C00000100000001 /* BrowserTab.swift */; };
 		AA1000032C00000100000001 /* SpeechRecognizerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000032C00000100000001 /* SpeechRecognizerManager.swift */; };
@@ -60,6 +61,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BB10000A2C00000100000F06 /* DiagnosticsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsManager.swift; sourceTree = "<group>"; };
 		BB1000002C00000100000001 /* Prisim.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Prisim.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB1000012C00000100000001 /* PrisimApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrisimApp.swift; sourceTree = "<group>"; };
 		BB1000022C00000100000001 /* BrowserTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTab.swift; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 				BB1000132C00000100000001 /* UserscriptManager.swift */,
 				BB1000162C00000100000001 /* BrowserDataManagers.swift */,
 				BB1000172C00000100000001 /* DownloadManager.swift */,
+				BB10000A2C00000100000F06 /* DiagnosticsManager.swift */,
 				BB10001B2C00000100000001 /* MayoTheme.swift */,
 				BB10001C2C00000100000001 /* PrivacyServices.swift */,
 				BB10001F2C00000100000001 /* TabPersistence.swift */,
@@ -340,6 +343,7 @@
 				AA1000132C00000100000001 /* UserscriptsView.swift in Sources */,
 				AA1000152C00000100000001 /* BrowserDataManagers.swift in Sources */,
 				AA1000162C00000100000001 /* DownloadManager.swift in Sources */,
+				AA10000A2C00000100000F06 /* DiagnosticsManager.swift in Sources */,
 				AA1000172C00000100000001 /* BrowserLibraryViews.swift in Sources */,
 				AA1000192C00000100000001 /* SparkleChatHistoryView.swift in Sources */,
 				AA10001B2C00000100000001 /* MayoTheme.swift in Sources */,

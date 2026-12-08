@@ -610,6 +610,7 @@ final class ContentBlockerManager: ObservableObject {
         guard let ruleList else {
             failedLists.insert(list)
             Self.logger.error("Filter list \(list.rawValue, privacy: .public) is unavailable")
+            DiagnosticsManager.shared.recordError("Filter list \(list.rawValue) is unavailable", category: "ContentBlocker")
             return
         }
         compiledLists[list] = ruleList
@@ -624,6 +625,10 @@ final class ContentBlockerManager: ObservableObject {
         reloadUnfilteredTabs()
         guard !isWaitingForRuleLists else { return }
         Self.logger.info("Filter lists ready: \(self.requiredLists.map(\.rawValue).joined(separator: ", "), privacy: .public) (\(Int(Date().timeIntervalSince(self.createdAt) * 1000)) ms after launch)")
+        DiagnosticsManager.shared.record(
+            "Filter lists ready: \(requiredLists.map(\.rawValue).joined(separator: ", ")) (\(Int(Date().timeIntervalSince(createdAt) * 1000)) ms after launch)",
+            category: "ContentBlocker"
+        )
         removeStaleRuleListsIfNeeded()
     }
 
@@ -825,6 +830,7 @@ final class ContentBlockerManager: ObservableObject {
         let started = Date()
         if let cached = await lookupRuleList(identifier: identifier) {
             logger.info("Loaded \(identifier, privacy: .public) from cache in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            DiagnosticsManager.shared.record("Loaded \(identifier) from cache", category: "ContentBlocker")
             return cached
         }
         let json: String? = await Task.detached(priority: .userInitiated) { () -> String? in
@@ -833,6 +839,7 @@ final class ContentBlockerManager: ObservableObject {
         }.value
         guard let json else {
             logger.error("Missing bundled resource: \(resourceName, privacy: .public).json")
+            DiagnosticsManager.shared.recordError("Missing bundled resource: \(resourceName).json", category: "ContentBlocker")
             return nil
         }
         _ = await previous?.value
@@ -840,6 +847,9 @@ final class ContentBlockerManager: ObservableObject {
         let list = await compileRuleList(identifier: identifier, json: json)
         if list != nil {
             logger.info("Compiled \(identifier, privacy: .public) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms (0 errors)")
+            DiagnosticsManager.shared.record(
+                "Compiled \(identifier) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms", category: "ContentBlocker"
+            )
         }
         return list
     }
@@ -860,6 +870,9 @@ final class ContentBlockerManager: ObservableObject {
             ) { ruleList, error in
                 if let error {
                     logger.error("Failed to compile \(identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    DiagnosticsManager.shared.recordError(
+                        "Failed to compile \(identifier): \(error.localizedDescription)", category: "ContentBlocker"
+                    )
                 }
                 continuation.resume(returning: ruleList)
             }
@@ -2778,11 +2791,15 @@ final class CustomBlocklistManager: ObservableObject {
                 if let title = converted.title { $0.title = title }
             }
             if recompile { scheduleCompile(immediately: true) }
-            Self.logger.info("Updated custom list \(url.host ?? "", privacy: .public): \(converted.count) rules")
+            Self.logger.info("Updated custom list \(url.host ?? "", privacy: .private): \(converted.count) rules")
+            DiagnosticsManager.shared.record(
+                "Custom list updated: \(converted.count) rules", category: "CustomBlocklists"
+            )
             return nil
         } catch {
             mutate(id) { $0.lastError = error.localizedDescription }
             Self.logger.error("Custom list update failed: \(error.localizedDescription, privacy: .public)")
+            DiagnosticsManager.shared.recordError("Custom list update failed: \(error.localizedDescription)", category: "CustomBlocklists")
             return error
         }
     }
@@ -2947,6 +2964,14 @@ final class CustomBlocklistManager: ObservableObject {
         newStatus.error = error
         status = newStatus
         saveStatus()
+        let summary = "\(newStatus.ruleCount) rules (\(encoded.customCount) custom), \(encoded.skipped) skipped lines, \(used.truncated) truncated"
+        if let error {
+            DiagnosticsManager.shared.recordError("Custom list compile: \(summary); error: \(error)", category: "CustomBlocklists")
+        } else {
+            DiagnosticsManager.shared.record(
+                "Custom list compiled: \(summary) in \(Int(Date().timeIntervalSince(started) * 1000)) ms", category: "CustomBlocklists"
+            )
+        }
         if let list {
             Self.logger.info("Compiled \(Self.identifier, privacy: .public): \(used.ruleCount) rules in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             setRuleList(list)
@@ -2966,5 +2991,48 @@ final class CustomBlocklistManager: ObservableObject {
         ruleList = list
         objectWillChange.send()
         onRuleListChanged?(old, list)
+    }
+}
+
+// MARK: - Diagnostics (no URLs, hosts or list sources)
+
+extension ContentBlockerManager {
+    /// One line per filter list: required / compiled / failed / pending.
+    var diagnosticsFilterListLines: [String] {
+        var lines = ["Ad & Tracker Blocker: \(ubolEnabled ? "on" : "off"), mode \(ubolMode.rawValue), annoyances \(blockAnnoyances ? "on" : "off"), cookie banners \(cookieBannerMode.rawValue)"]
+        let required = Set(requiredLists)
+        for list in FilterRuleList.allCases {
+            let state: String
+            if compiledLists[list] != nil {
+                state = "compiled"
+            } else if failedLists.contains(list) {
+                state = "FAILED"
+            } else if listTasks[list] != nil {
+                state = "loading"
+            } else {
+                state = "not loaded"
+            }
+            lines.append("\(list.rawValue): \(state)\(required.contains(list) ? " (required)" : "")")
+        }
+        return lines
+    }
+}
+
+extension CustomBlocklistManager {
+    /// Counts only: subscription titles and URLs are left out.
+    var diagnosticsLines: [String] {
+        let enabled = subscriptions.filter(\.isEnabled)
+        let failing = subscriptions.filter { $0.lastError != nil }.count
+        var lines = [
+            "Subscriptions: \(subscriptions.count) (\(enabled.count) enabled, \(failing) with update errors)",
+            "Custom rules: \(customRulesEnabled ? "on" : "off")",
+            "Compiled rules: \(status.ruleCount) (\(status.customRuleCount) from custom rules), skipped lines: \(status.skippedLines), truncated: \(status.truncated)",
+            "Compiling: \(isCompiling ? "yes" : "no")",
+        ]
+        if let compiledAt = status.compiledAt {
+            lines.append("Last compiled: \(DiagnosticsManager.timestampFormatter.string(from: compiledAt))")
+        }
+        if let error = status.error { lines.append("Last compile error: \(error)") }
+        return lines
     }
 }
