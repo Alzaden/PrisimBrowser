@@ -18,9 +18,6 @@ final class DiagnosticsManager: @unchecked Sendable {
     static let enabledKey = "ag_diagnosticsEnabled"
     static let enabledDefault = true
 
-    /// Set while the app runs in the foreground; cleared on background / terminate.
-    private static let sessionActiveKey = "ag_diag_sessionActive"
-    private static let sessionStartedKey = "ag_diag_sessionStarted"
     private static let maxEvents = 200
     private static let maxOSLogEntries = 250
     private static let subsystem = "com.alzaden.prisim"
@@ -79,6 +76,11 @@ final class DiagnosticsManager: @unchecked Sendable {
 
     static var lastExceptionURL: URL { diagnosticsDirectory.appendingPathComponent("last_exception.txt") }
 
+    /// Session marker: `active <unix time>` while in the foreground, `clean` after background / terminate,
+    /// missing when unknown (first launch, diagnostics off, or cleared). A file rather than `UserDefaults`: a
+    /// defaults write made just before the process is killed may never reach cfprefsd.
+    static var sessionMarkerURL: URL { diagnosticsDirectory.appendingPathComponent("session_state") }
+
     // MARK: - Lifecycle
 
     /// Call once from `application(_:didFinishLaunchingWithOptions:)`, after `AppDefaults.register()`.
@@ -88,13 +90,15 @@ final class DiagnosticsManager: @unchecked Sendable {
         started = true
         lock.unlock()
 
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: Self.sessionActiveKey) == nil {
-            previousExit = .unknown
-        } else if defaults.bool(forKey: Self.sessionActiveKey) {
-            previousExit = .unexpected(startedAt: defaults.object(forKey: Self.sessionStartedKey) as? Date)
+        if let marker = try? String(contentsOf: Self.sessionMarkerURL, encoding: .utf8) {
+            if marker.hasPrefix("active") {
+                let started = Double(marker.dropFirst("active".count).trimmingCharacters(in: .whitespaces))
+                previousExit = .unexpected(startedAt: started.map(Date.init(timeIntervalSince1970:)))
+            } else {
+                previousExit = .clean
+            }
         } else {
-            previousExit = .clean
+            previousExit = .unknown
         }
 
         NSSetUncaughtExceptionHandler(prisimUncaughtExceptionHandler)
@@ -126,16 +130,16 @@ final class DiagnosticsManager: @unchecked Sendable {
         setSessionActive(true)
     }
 
-    /// Writes the active-session marker (only while diagnostics is on; turning it off removes the marker).
+    /// Writes the session marker file (only while diagnostics is on; turning it off removes the marker).
     private func setSessionActive(_ active: Bool) {
-        let defaults = UserDefaults.standard
+        let fm = FileManager.default
         guard isEnabled else {
-            defaults.removeObject(forKey: Self.sessionActiveKey)
-            defaults.removeObject(forKey: Self.sessionStartedKey)
+            try? fm.removeItem(at: Self.sessionMarkerURL)
             return
         }
-        defaults.set(active, forKey: Self.sessionActiveKey)
-        if active { defaults.set(Date(), forKey: Self.sessionStartedKey) }
+        let text = active ? "active \(Date().timeIntervalSince1970)" : "clean"
+        try? fm.createDirectory(at: Self.diagnosticsDirectory, withIntermediateDirectories: true)
+        try? text.write(to: Self.sessionMarkerURL, atomically: true, encoding: .utf8)
     }
 
     /// Settings toggle changed.
@@ -191,9 +195,6 @@ final class DiagnosticsManager: @unchecked Sendable {
                 try? fm.removeItem(at: file)
             }
         }
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: Self.sessionActiveKey)
-        defaults.removeObject(forKey: Self.sessionStartedKey)
         previousExit = .unknown
         // Re-arm the marker for the current (foreground) session so the next launch can still detect an
         // unexpected exit.
@@ -298,8 +299,10 @@ final class DiagnosticsManager: @unchecked Sendable {
     /// The UI the user currently sees.
     static var uiModeDescription: String {
         guard #available(iOS 16.0, *) else { return "iOS 15 compat (frosted fallback)" }
-        let liquidGlassOn = UserDefaults.standard.object(forKey: GlassSettings.liquidGlassEnabledKey) as? Bool
-            ?? GlassSettings.liquidGlassEnabledDefault
+        let defaults = UserDefaults.standard
+        let liquidGlassOn = defaults.object(forKey: GlassSettings.liquidGlassEnabledKey) == nil
+            ? GlassSettings.liquidGlassEnabledDefault
+            : defaults.bool(forKey: GlassSettings.liquidGlassEnabledKey)
         if GlassSettings.supportsLiquidGlass && liquidGlassOn { return "Liquid Glass" }
         return "Frosted" + (GlassSettings.supportsLiquidGlass ? " (Liquid Glass turned off)" : " (iOS < 26)")
     }
@@ -445,5 +448,4 @@ private func prisimUncaughtExceptionHandler(_ exception: NSException) {
     let url = DiagnosticsManager.lastExceptionURL
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? text.write(to: url, atomically: true, encoding: .utf8)
-    UserDefaults.standard.synchronize()
 }
