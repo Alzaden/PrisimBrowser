@@ -836,8 +836,11 @@ struct TopBarView: View {
                         Label("Forget \(site) in History", systemImage: "clock.badge.xmark")
                     }
                 }
-                Button(action: onOpenExtensions) {
-                    Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                // WebExtensions need iOS 18.4 (Userscripts stay available everywhere).
+                if #available(iOS 18.4, *) {
+                    Button(action: onOpenExtensions) {
+                        Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                    }
                 }
             }
 

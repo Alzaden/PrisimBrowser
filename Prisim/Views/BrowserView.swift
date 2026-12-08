@@ -1020,8 +1020,10 @@ struct BrowserView: View {
                 }
                 withAnimation { showAgentDrawer = true }
             } else if let tab = UserDefaults.standard.string(forKey: "AGOpenSettingsTab")
-                        .flatMap(BrowserSettingsView.SettingsTab.init(rawValue:)) {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        .flatMap(BrowserSettingsView.SettingsTab.init(rawValue:)), tab.isAvailable {
+                // `-AGOpenSettingsDelay <seconds>` (default 2): lets an `-AGOpenURL` page finish first.
+                let delay = max(2, UserDefaults.standard.double(forKey: "AGOpenSettingsDelay"))
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 openSettings(tab)
             }
         }

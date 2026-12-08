@@ -1208,7 +1208,11 @@ extension BrowserTab: WKNavigationDelegate {
         let now = Date()
         recentCrashes = recentCrashes.filter { now.timeIntervalSince($0) < 30 } + [now]
         // A page that keeps crashing (e.g. out of memory) is left for the user to reload manually.
-        guard recentCrashes.count <= 3 else {
+        let willReload = recentCrashes.count <= 3
+        DiagnosticsManager.shared.recordContentProcessTermination(
+            frontmost: isFrontmost, crashesInLast30s: recentCrashes.count, willReload: willReload
+        )
+        guard willReload else {
             print("[BrowserTab] Web content process keeps terminating; not reloading automatically.")
             return
         }
@@ -1389,9 +1393,15 @@ extension BrowserTab: WKNavigationDelegate {
         downloadManager?.track(download, suggestedFilename: suggested, isPrivate: isPrivate)
     }
 
+    /// Host to strip from a WebKit error description before it's logged (never logged itself).
+    private func diagnosticsHost(of webView: WKWebView) -> String? {
+        webView.url?.host ?? URL(string: urlString)?.host
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         navigationInFlight = false
         let nsError = error as NSError
+        DiagnosticsManager.shared.recordNavigationFailure(error, provisional: false, pageHost: diagnosticsHost(of: webView))
         if nsError.code != NSURLErrorCancelled {
             print("[BrowserTab] Navigation failed: \(error.localizedDescription)")
             if let failure = BrowserPageError.forLoadFailure(error) { pageError = failure }
@@ -1401,6 +1411,7 @@ extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         navigationInFlight = false
         let nsError = error as NSError
+        DiagnosticsManager.shared.recordNavigationFailure(error, provisional: true, pageHost: diagnosticsHost(of: webView))
         if nsError.code != NSURLErrorCancelled {
             print("[BrowserTab] Provisional navigation failed: \(error.localizedDescription)")
             let fallbackBefore = httpsUpgradeFailedURL
@@ -1692,9 +1703,16 @@ extension BrowserTab {
 final class BrowserTabManager: ObservableObject {
     /// Saves the open regular tabs (`TabPersistence.swift`).
     let sessionStore = TabSessionStore()
+    /// Devices with about 3 GB of RAM or less (iPhone 8 Plus / X / XR, …): `physicalMemory` reports a little under
+    /// the marketed size, so 3.5 GB separates them from 4 GB models.
+    static let isLowMemoryDevice = ProcessInfo.processInfo.physicalMemory <= 3_500_000_000
     /// Most recently shown tabs (the visible one included) that keep a live web view; older ones sleep.
-    /// 4 on devices with 4 GB of RAM or less, 6 otherwise.
-    static let liveTabLimit: Int = ProcessInfo.processInfo.physicalMemory <= 4 * 1024 * 1024 * 1024 ? 4 : 6
+    /// 2 on ~3 GB devices, 4 on devices with 4 GB of RAM or less, 6 otherwise.
+    static let liveTabLimit: Int = {
+        let memory = ProcessInfo.processInfo.physicalMemory
+        if isLowMemoryDevice { return 2 }
+        return memory <= 4 * 1024 * 1024 * 1024 ? 4 : 6
+    }()
 
     /// Tabs that must not be put to sleep right now (the tab Spark's Browser Use is driving). Set by `BrowserView`.
     var keepsTabAwake: ((BrowserTab) -> Bool)?
@@ -1743,14 +1761,21 @@ final class BrowserTabManager: ObservableObject {
         for tab in awake.dropFirst(max(0, Self.liveTabLimit - 1)) { tab.sleep() }
     }
 
-    /// Memory warning: only the visible tab and the most recently shown other one stay live (no previews are taken
-    /// for the rest), and the decoded previews of the other tabs are dropped once they're safely on disk; they're
-    /// read back lazily (`reloadMissingSnapshots()`) when the Tab Switcher opens.
+    /// Memory warning: only the visible tab and the most recently shown other one stay live (on ~3 GB devices, only
+    /// the visible tab; no previews are taken for the rest), and the decoded previews of the other tabs are dropped
+    /// once they're safely on disk; they're read back lazily (`reloadMissingSnapshots()`) when the Tab Switcher opens.
     func handleMemoryWarning() {
         let others = tabs
             .filter { !$0.isSleeping && $0.id != activeTabID }
             .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
-        for tab in others.dropFirst(1) { tab.sleep(capturingSnapshot: false) }
+        let keep = Self.isLowMemoryDevice ? 0 : 1
+        let sleeping = others.dropFirst(keep)
+        for tab in sleeping { tab.sleep(capturingSnapshot: false) }
+        if !sleeping.isEmpty {
+            DiagnosticsManager.shared.record(
+                "Memory warning: put \(sleeping.count) background tab(s) to sleep", level: .warning, category: "Tabs"
+            )
+        }
         sessionStore.dropPersistedSnapshots(of: tabs.filter { $0.id != activeTabID }, manager: self)
     }
 
