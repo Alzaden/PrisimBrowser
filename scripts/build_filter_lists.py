@@ -59,9 +59,8 @@ ADS_SOURCES = ["easylist", "adguard_mobile", "ubo_filters", "peterlowe"]
 TRACKER_SOURCES = ["easyprivacy", "ubo_privacy", "adguard_tracking"]
 COSMETIC_SOURCES = ["easylist", "adguard_mobile", "ubo_filters"]
 ANNOYANCE_SOURCES = ["adguard_appbanners", "adguard_popups"]
-# AdGuard Tracking Protection's ~110k host rules are mostly long-tail first-party/CNAME hosts that would push the
-# trackers list to WebKit's limit (and multiply first-launch compile time); only its URL-path rules are used.
-PATH_RULES_ONLY = {"adguard_tracking"}
+# AdGuard Tracking Protection is last in TRACKER_SOURCES, so its host rules fill whatever budget EasyPrivacy and
+# uBO Privacy leave under MAX_RULES (build_network_list trims the lowest-priority tail if needed).
 
 # Prisim's own additions (kept tiny; upstream lists do the heavy lifting).
 EXTRA_SCRIPTLETS = [
@@ -97,7 +96,9 @@ UNSUPPORTED_OPTIONS = {"csp", "removeparam", "queryprune", "redirect-rule", "rew
                        "removeheader", "referrerpolicy", "extension", "content", "jsinject", "urlblock", "egg",
                        "specifichide", "shide", "webrtc", "object-subrequest", "cname", "path", "url"}
 COSMETIC_EXCEPTION_OPTIONS = {"elemhide", "ehide", "generichide", "ghide"}
-DOCUMENT_EXCEPTION_OPTIONS = {"document", "doc", "all"}
+# Note: `$all` is NOT here. `@@||host/path$all` allows that URL for every resource type; it is not a site-wide
+# allowlist. Only a host-only `@@||example.com^$document` disables blocking on a whole site.
+DOCUMENT_EXCEPTION_OPTIONS = {"document", "doc"}
 
 # Procedural / uBO-only cosmetic syntax that WebKit's css-display-none can't apply.
 UNSUPPORTED_SELECTOR = re.compile(
@@ -328,6 +329,7 @@ def parse_network(line, source, stats):
             cosmetic_kind = "generic" if bare in ("generichide", "ghide") else "all"
         elif exception and bare in DOCUMENT_EXCEPTION_OPTIONS:
             document_exception = True
+            types.update(RESOURCE_TYPES[bare])  # used if this turns out to be a URL/path rule, not site-wide
         elif bare in RESOURCE_TYPES:
             (neg_types if neg else types).update(RESOURCE_TYPES[bare])
         elif bare in IGNORED_OPTIONS or name in IGNORED_OPTIONS:
@@ -336,16 +338,21 @@ def parse_network(line, source, stats):
             stats["skipped-unknown-option"] += 1
             return None
 
-    # Site-wide exceptions (`@@||example.com^$document` / `$elemhide`): turned into if-domain ignores.
+    # Site-wide exceptions (`@@||example.com^$document` / `$elemhide`): turned into if-domain ignores — but ONLY
+    # when the body is a bare host. A URL/path rule such as `@@||x.com/path$document,domain=google.com` must never
+    # become a site-wide allowlist for its `domain=` (that used to switch off all blocking on google.com).
     if cosmetic_kind or document_exception:
         m = HOST_ONLY.match(body)
         host = norm_domain(m.group(1)) if m else None
-        site_domains = [host] if host else (domains[0] if domains and domains[0] else None)
-        if not site_domains:
-            return None
-        if document_exception:
-            return ("document-exception", site_domains)
-        return ("cosmetic-exception", cosmetic_kind, site_domains)
+        if host and "*" not in host:
+            if document_exception:
+                return ("document-exception", [host])
+            return ("cosmetic-exception", cosmetic_kind, [host])
+        if cosmetic_kind:
+            return None  # page-specific element-hiding exceptions can't be expressed in WebKit
+        # Path-scoped $document exception: keep it as an ordinary ignore rule for document loads of that URL.
+        if body.strip("*|^") == "":
+            return None  # `@@*$document,domain=x` with no URL part would be a whole-site allowlist in disguise
 
     if types and neg_types:
         types -= neg_types
@@ -416,8 +423,6 @@ def collect_network(source_lines, badfilters):
                     document_exc.update(r[1])
                 else:
                     cosmetic_exc[r[1]].update(r[2])
-                continue
-            if r.host and not r.exception and source in PATH_RULES_ONLY:
                 continue
             (exceptions if r.exception else out).append(r)
         blocks[source] = out
@@ -717,30 +722,31 @@ def main():
     def src(names):
         return [(n, lists[n]) for n in names]
 
-    all_network_sources = ADS_SOURCES + TRACKER_SOURCES + ANNOYANCE_SOURCES
-    _, all_exceptions, cosmetic_exc, document_exc, _ = collect_network(src(all_network_sources), badfilters)
-    ads_blocks, _, _, _, ads_stats = collect_network(src(ADS_SOURCES), badfilters)
-    trk_blocks, _, _, _, trk_stats = collect_network(src(TRACKER_SOURCES), badfilters)
-    ann_blocks, _, _, _, _ = collect_network(src(ANNOYANCE_SOURCES), badfilters)
+    # Each list only carries the @@ exceptions (and site-wide $document/$elemhide exceptions) from its own sources,
+    # so one list's allowlist can't weaken another list or eat into its rule budget.
+    ads_blocks, ads_exc, ads_cos_exc, ads_doc_exc, ads_stats = collect_network(src(ADS_SOURCES), badfilters)
+    trk_blocks, trk_exc, _, trk_doc_exc, trk_stats = collect_network(src(TRACKER_SOURCES), badfilters)
+    ann_blocks, ann_exc, ann_cos_exc, ann_doc_exc, _ = collect_network(src(ANNOYANCE_SOURCES), badfilters)
+    print(f"  exceptions: ads={len(ads_exc)} trackers={len(trk_exc)} annoyances={len(ann_exc)}; "
+          f"site-wide $document: ads={len(ads_doc_exc)} trackers={len(trk_doc_exc)} annoyances={len(ann_doc_exc)}")
 
-    # Exceptions are global in uBO/AdGuard, so each network list carries all of them (scoped by url-filter/domain).
-    ads_json, ads_rules = build_network_list("ads", ads_blocks, all_exceptions, document_exc)
+    ads_json, ads_rules = build_network_list("ads", ads_blocks, ads_exc, ads_doc_exc)
     # A tracker host that's already blocked in the ads list doesn't need a second rule.
     ads_hosts = {r.host for r in ads_rules if r.host and not (r.types or r.if_domain or r.unless_domain or r.load)}
     for s in trk_blocks:
         trk_blocks[s] = [r for r in trk_blocks[s] if not (r.host and r.host in ads_hosts and not r.if_domain)]
-    trk_json, trk_rules = build_network_list("trackers", trk_blocks, all_exceptions, document_exc,
+    trk_json, trk_rules = build_network_list("trackers", trk_blocks, trk_exc, trk_doc_exc,
                                              third_party_hosts=True)
 
     g, ge, sp, spe = collect_cosmetic(src(COSMETIC_SOURCES))
-    cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, cosmetic_exc, document_exc)
+    cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, ads_cos_exc, ads_doc_exc)
 
     ag, age, asp, aspe = collect_cosmetic(src(ANNOYANCE_SOURCES))
     for s in EXTRA_ANNOYANCE_SELECTORS:
         ag[s] = None
-    ann_cos = build_cosmetic_list("annoyances", ag, age, asp, aspe, cosmetic_exc, document_exc)
+    ann_cos = build_cosmetic_list("annoyances", ag, age, asp, aspe, ann_cos_exc, ann_doc_exc)
     # Network rules after the cosmetic ones, so the cosmetic $generichide ignores can't touch them.
-    ann_net, _ = build_network_list("annoyances", ann_blocks, all_exceptions, document_exc)
+    ann_net, _ = build_network_list("annoyances", ann_blocks, ann_exc, ann_doc_exc)
     ann_json = ann_cos + ann_net
 
     scriptlets = collect_scriptlets(src(COSMETIC_SOURCES + TRACKER_SOURCES), EXTRA_SCRIPTLETS)
