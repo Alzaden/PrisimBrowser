@@ -651,17 +651,17 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "网站与隐私" } }
       }
     },
-    "Sparkle AI" : {
+    "Spark AI" : {
       "localizations" : {
-        "ar" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Sparkle AI" } }
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Spark AI" } }
       }
     },
     "System" : {

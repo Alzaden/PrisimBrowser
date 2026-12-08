@@ -55,7 +55,7 @@ final class SpeechRecognizerManager: ObservableObject {
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
-            request.addsPunctuation = true
+            if #available(iOS 16.0, *) { request.addsPunctuation = true }
             self.recognitionRequest = request
 
             let inputNode = audioEngine.inputNode

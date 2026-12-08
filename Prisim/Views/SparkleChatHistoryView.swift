@@ -16,7 +16,7 @@ struct MayoChatHistoryView: View {
     @State private var showDeleteAll = false
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if searchQuery.isEmpty {
                     Section {
@@ -27,7 +27,7 @@ struct MayoChatHistoryView: View {
                 if controller.chatSessions.isEmpty {
                     emptyState(icon: "bubble.left.and.bubble.right",
                                title: "No chats yet",
-                               message: "Your conversations with Sparkle will appear here.")
+                               message: "Your conversations with Spark will appear here.")
                 } else if sections.isEmpty {
                     emptyState(icon: "magnifyingglass",
                                title: "No results",
@@ -49,7 +49,7 @@ struct MayoChatHistoryView: View {
             }
             .listStyle(.insetGrouped)
             .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats")
-            .navigationTitle("Sparkle Chats")
+            .navigationTitle("Spark Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -68,7 +68,7 @@ struct MayoChatHistoryView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+                        .compatFontWeight(.semibold)
                 }
             }
             .alert("Rename Chat", isPresented: renameAlertBinding) {
@@ -89,17 +89,16 @@ struct MayoChatHistoryView: View {
             } message: { session in
                 Text("\u{201C}\(session.title)\u{201D} will be permanently removed.")
             }
-            .confirmationDialog("Delete all Sparkle chats?", isPresented: $showDeleteAll, titleVisibility: .visible) {
+            .confirmationDialog("Delete all Spark chats?", isPresented: $showDeleteAll, titleVisibility: .visible) {
                 Button("Delete All Chats", role: .destructive) {
                     withAnimation { controller.deleteAllSessions() }
                 }
             } message: {
-                Text("This permanently removes your entire Sparkle chat history from this device.")
+                Text("This permanently removes your entire Spark chat history from this device.")
             }
         }
         .tint(MayoStyle.tint)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .compatMediumLargeDetents(showsDragIndicator: true)
     }
 
     // MARK: - Rows
@@ -123,7 +122,7 @@ struct MayoChatHistoryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("New Sparkle chat")
+        .accessibilityLabel("New Spark chat")
     }
 
     private func row(_ session: MayoChatSession) -> some View {

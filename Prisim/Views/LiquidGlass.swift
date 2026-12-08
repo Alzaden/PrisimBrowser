@@ -1,0 +1,515 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Liquid Glass (iOS 26) with a customizable frosted fallback (iOS 15–25, or Liquid Glass turned off)
+
+/// Glass settings (Settings → Customization → Glass / Frosted Glass). Read live through `@AppStorage`, so the
+/// chrome updates as soon as a value changes.
+enum GlassSettings {
+    /// iOS 26+: native Liquid Glass when on; the frosted fallback when off. Ignored before iOS 26.
+    static let liquidGlassEnabledKey = "ag_liquidGlassEnabled"
+    static let liquidGlassEnabledDefault = true
+
+    /// `FrostedBlurStyle` raw value.
+    static let frostedBlurKey = "ag_frostedGlassBlur"
+    static let frostedBlurDefault = FrostedBlurStyle.ultraThin.rawValue
+    /// 0…0.6: how much tint color is washed over the material.
+    static let frostedTintOpacityKey = "ag_frostedGlassTintOpacity"
+    static let frostedTintOpacityDefault = 0.0
+    /// "#RRGGBB", or empty for automatic (the system background color: lighter glass in Light mode, darker in Dark).
+    static let frostedTintHexKey = "ag_frostedGlassTintHex"
+    static let frostedTintHexDefault = ""
+    /// 0…2: multiplier on the rim highlight (1 = the original look, 0 = no rim).
+    static let frostedRimKey = "ag_frostedGlassRim"
+    static let frostedRimDefault = 1.0
+
+    /// True when this OS has native Liquid Glass.
+    static var supportsLiquidGlass: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
+    static var registeredDefaults: [String: Any] {
+        [
+            liquidGlassEnabledKey: liquidGlassEnabledDefault,
+            frostedBlurKey: frostedBlurDefault,
+            frostedTintOpacityKey: frostedTintOpacityDefault,
+            frostedTintHexKey: frostedTintHexDefault,
+            frostedRimKey: frostedRimDefault,
+        ]
+    }
+
+    /// Settings → Frosted Glass → Reset.
+    static func resetFrosted() {
+        let defaults = UserDefaults.standard
+        [frostedBlurKey, frostedTintOpacityKey, frostedTintHexKey, frostedRimKey].forEach(defaults.removeObject(forKey:))
+    }
+}
+
+/// Blur strength of the frosted glass.
+enum FrostedBlurStyle: String, CaseIterable, Identifiable {
+    case ultraThin, thin, regular, thick
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ultraThin: return String(localized: "Ultra Thin")
+        case .thin: return String(localized: "Thin")
+        case .regular: return String(localized: "Regular")
+        case .thick: return String(localized: "Thick")
+        }
+    }
+
+    var material: Material {
+        switch self {
+        case .ultraThin: return .ultraThinMaterial
+        case .thin: return .thinMaterial
+        case .regular: return .regularMaterial
+        case .thick: return .thickMaterial
+        }
+    }
+}
+
+/// Shapes the Safari-style chrome uses for its glass.
+enum GlassShape {
+    case capsule
+    case circle
+    case rounded(CGFloat)
+}
+
+extension View {
+    /// iOS 26 with Liquid Glass on: `.glassEffect(.regular[.tint][.interactive()], in: shape)`. Otherwise the
+    /// frosted fallback in the same shape (material + optional tint wash + rim + soft shadow).
+    func liquidGlass(_ shape: GlassShape, interactive: Bool = true, tint: Color? = nil) -> some View {
+        modifier(LiquidGlassModifier(shape: shape, interactive: interactive, tint: tint))
+    }
+
+    /// `glassEffectID` for morphing between glass shapes inside one `GlassContainer`. No-op before iOS 26 and when
+    /// Liquid Glass is turned off (there is no glass to morph).
+    func liquidGlassID(_ id: String, in namespace: Namespace.ID) -> some View {
+        modifier(LiquidGlassIDModifier(id: id, namespace: namespace))
+    }
+}
+
+private struct LiquidGlassModifier: ViewModifier {
+    let shape: GlassShape
+    let interactive: Bool
+    let tint: Color?
+    @AppStorage(GlassSettings.liquidGlassEnabledKey) private var liquidGlassEnabled = GlassSettings.liquidGlassEnabledDefault
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if liquidGlassEnabled {
+                nativeGlass(content)
+            } else {
+                frosted(content)
+            }
+        } else {
+            frosted(content)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func nativeGlass(_ content: Content) -> some View {
+        let glass: Glass = {
+            var g = Glass.regular
+            if let tint { g = g.tint(tint) }
+            return interactive ? g.interactive() : g
+        }()
+        switch shape {
+        case .capsule: content.glassEffect(glass, in: Capsule())
+        case .circle: content.glassEffect(glass, in: Circle())
+        case .rounded(let r): content.glassEffect(glass, in: RoundedRectangle(cornerRadius: r, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func frosted(_ content: Content) -> some View {
+        switch shape {
+        case .capsule: content.modifier(MaterialGlassFallback(shape: Capsule(), tint: tint))
+        case .circle: content.modifier(MaterialGlassFallback(shape: Circle(), tint: tint))
+        case .rounded(let r):
+            content.modifier(MaterialGlassFallback(shape: RoundedRectangle(cornerRadius: r, style: .continuous), tint: tint))
+        }
+    }
+}
+
+private struct LiquidGlassIDModifier: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID
+    @AppStorage(GlassSettings.liquidGlassEnabledKey) private var liquidGlassEnabled = GlassSettings.liquidGlassEnabledDefault
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if liquidGlassEnabled {
+                content.glassEffectID(id, in: namespace)
+            } else {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Frosted stand-in for Liquid Glass: material (Blur Style), an optional tint wash, a light rim and a soft shadow.
+/// `tint` (e.g. the private-mode bar) is drawn nearly opaque on top, as before, and replaces the wash.
+private struct MaterialGlassFallback<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let tint: Color?
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(GlassSettings.frostedBlurKey) private var blurRaw = GlassSettings.frostedBlurDefault
+    @AppStorage(GlassSettings.frostedTintOpacityKey) private var tintOpacity = GlassSettings.frostedTintOpacityDefault
+    @AppStorage(GlassSettings.frostedTintHexKey) private var tintHex = GlassSettings.frostedTintHexDefault
+    @AppStorage(GlassSettings.frostedRimKey) private var rim = GlassSettings.frostedRimDefault
+
+    private var material: Material {
+        (FrostedBlurStyle(rawValue: blurRaw) ?? .ultraThin).material
+    }
+
+    private var washColor: Color {
+        Color(hex: tintHex) ?? Color(.systemBackground)
+    }
+
+    func body(content: Content) -> some View {
+        let dark = colorScheme == .dark
+        let rimScale = min(max(rim, 0), 2)
+        content
+            .background {
+                ZStack {
+                    shape.fill(material)
+                    if let tint {
+                        shape.fill(tint.opacity(0.92))
+                    } else if tintOpacity > 0 {
+                        shape.fill(washColor.opacity(min(tintOpacity, 0.6)))
+                    }
+                }
+                .shadow(color: .black.opacity(dark ? 0.35 : 0.12), radius: 12, x: 0, y: 4)
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(min((dark ? 0.22 : 0.7) * rimScale, 1)),
+                                 Color.white.opacity(min((dark ? 0.06 : 0.15) * rimScale, 1))],
+                        startPoint: .top, endPoint: .bottom
+                    ),
+                    lineWidth: rimScale > 1 ? 0.6 + 0.4 * (rimScale - 1) : 0.6
+                )
+                .opacity(rimScale > 0 ? 1 : 0)
+            )
+            .contentShape(shape)
+    }
+}
+
+/// Live sample for Settings → Frosted Glass: always the frosted style (whatever the Liquid Glass switch says),
+/// over a colorful backdrop so the blur, tint and rim are visible.
+struct FrostedGlassPreview: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.pink, .orange, .yellow, .green, .blue, .purple],
+                           startPoint: .leading, endPoint: .trailing)
+            HStack(spacing: 14) {
+                ForEach(0..<6, id: \.self) { i in
+                    Image(systemName: ["star.fill", "heart.fill", "bolt.fill", "leaf.fill", "moon.fill", "flame.fill"][i])
+                        .font(.title2)
+                        .foregroundColor(.white)
+                }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .modifier(MaterialGlassFallback(shape: Circle(), tint: nil))
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill").font(.caption)
+                    Text(verbatim: "example.com").font(.subheadline)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .modifier(MaterialGlassFallback(shape: Capsule(), tint: nil))
+            }
+            .foregroundColor(.primary)
+            .padding(.horizontal, 14)
+        }
+        .frame(height: 76)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// iOS 26 draws a hard scroll-edge line under the status bar for scroll views that run edge-to-edge; the
+    /// Start Page and Tab Overview don't want it (Safari shows none there).
+    @ViewBuilder
+    func hidesTopScrollEdgeEffect() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            self
+        }
+    }
+}
+
+/// `GlassEffectContainer` on iOS 26 with Liquid Glass on (lets nearby glass blend and morph); a plain wrapper
+/// otherwise, so frosted pieces never get merged into one glass layer.
+struct GlassContainer<Content: View>: View {
+    var spacing: CGFloat = 12
+    @ViewBuilder var content: () -> Content
+    @AppStorage(GlassSettings.liquidGlassEnabledKey) private var liquidGlassEnabled = GlassSettings.liquidGlassEnabledDefault
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            if liquidGlassEnabled {
+                GlassEffectContainer(spacing: spacing) { content() }
+            } else {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+// MARK: - Favicons
+
+/// Small site icons for tab cards and Start Page favorites. Prefers the site's `apple-touch-icon` (an app-like
+/// square tile), then `favicon.ico`. Fetched with an ephemeral session (no cookies), kept in memory, and cached
+/// on disk only for regular (non-private) browsing.
+@MainActor
+final class FaviconStore: ObservableObject {
+    static let shared = FaviconStore()
+
+    @Published private(set) var icons: [String: UIImage] = [:]
+    private var inFlight = Set<String>()
+    private var failed = Set<String>()
+
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.httpAdditionalHeaders = ["Accept": "image/*"]
+        return URLSession(configuration: config)
+    }()
+
+    private nonisolated static var diskDirectory: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Favicons", isDirectory: true)
+    }
+
+    private init() {}
+
+    static func key(for urlString: String) -> String? {
+        guard let host = URL(string: urlString)?.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    func icon(for urlString: String) -> UIImage? {
+        guard let key = Self.key(for: urlString) else { return nil }
+        return icons[key]
+    }
+
+    /// Starts loading the icon for this page's site once; `persist` false keeps it out of the disk cache.
+    func load(for urlString: String, persist: Bool = true) {
+        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host, let key = Self.key(for: urlString),
+              icons[key] == nil, !inFlight.contains(key), !failed.contains(key) else { return }
+        inFlight.insert(key)
+        let fileURL = Self.diskDirectory?.appendingPathComponent(key.replacingOccurrences(of: "/", with: "_") + ".png")
+        let session = self.session
+        Task { @MainActor in
+            defer { inFlight.remove(key) }
+            // Disk read, decode, downscale and PNG encode all run off the main thread (a Start Page or tab overview
+            // full of tiles used to read and decode every cached icon synchronously on the main actor).
+            if let fileURL, let cached = await Self.offMain({ Self.readCached(fileURL) }) {
+                icons[key] = cached
+                return
+            }
+            let candidates = ["https://\(host)/apple-touch-icon.png", "https://\(host)/favicon.ico"]
+            for candidate in candidates {
+                guard let iconURL = URL(string: candidate),
+                      let (data, response) = try? await session.data(from: iconURL),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let image = await Self.offMain({ Self.decoded(data) }) else { continue }
+                icons[key] = image
+                if persist, let fileURL {
+                    Task.detached(priority: .utility) {
+                        guard let png = image.pngData() else { return }
+                        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                                 withIntermediateDirectories: true)
+                        try? png.write(to: fileURL, options: .atomic)
+                    }
+                }
+                return
+            }
+            failed.insert(key)
+        }
+    }
+
+    /// Icons are drawn at most 62pt; anything bigger (512px touch icons are common) is redrawn at 180px so the
+    /// in-memory cache holds small, already-decoded bitmaps.
+    private nonisolated static let maxPixelSize: CGFloat = 180
+
+    private nonisolated static func readCached(_ fileURL: URL) -> UIImage? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return decoded(data)
+    }
+
+    /// Decodes `data` (rejecting icons under 16px), downscaled to `maxPixelSize` and ready for display.
+    private nonisolated static func decoded(_ data: Data) -> UIImage? {
+        guard let image = UIImage(data: data), image.size.width >= 16 else { return nil }
+        let pixelWidth = image.size.width * image.scale
+        if pixelWidth > maxPixelSize {
+            let side = maxPixelSize
+            let size = CGSize(width: side, height: max(1, (image.size.height * side / image.size.width).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+        }
+        return image.preparingForDisplay() ?? image
+    }
+
+    private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated, operation: work).value
+    }
+}
+
+/// A site icon (favicon) or, until one loads, a monogram tile in a colour derived from the site's name.
+struct SiteIconView: View {
+    let urlString: String
+    var title: String = ""
+    var size: CGFloat = 16
+    var cornerRadius: CGFloat? = nil
+    var isPrivate: Bool = false
+    @ObservedObject private var store = FaviconStore.shared
+
+    private var key: String { FaviconStore.key(for: urlString) ?? title.lowercased() }
+
+    private var monogram: String {
+        let source = FaviconStore.key(for: urlString) ?? title
+        return String(source.prefix(1)).uppercased()
+    }
+
+    /// Stable, pleasant colour per site.
+    private var tileColor: Color {
+        let palette: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .teal, .green, .cyan, .mint]
+        let hash = key.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
+        return palette[hash % palette.count]
+    }
+
+    var body: some View {
+        let radius = cornerRadius ?? size * 0.22
+        ZStack {
+            if let image = store.icon(for: urlString) {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color.white)
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .padding(image.size.width >= 120 ? 0 : size * 0.14)
+            } else {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(LinearGradient(colors: [tileColor.opacity(0.85), tileColor],
+                                         startPoint: .top, endPoint: .bottom))
+                Text(monogram.isEmpty ? "•" : monogram)
+                    .font(.system(size: size * 0.48, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .onAppear { store.load(for: urlString, persist: !isPrivate) }
+        .onChange(of: urlString) { store.load(for: $0, persist: !isPrivate) }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Privacy Report
+
+/// Running tally of trackers the content blocker stopped, per day (kept 30 days), for the Start Page's Privacy
+/// Report card ("In the last seven days, Prisim has prevented N trackers from profiling you."). Private tabs add
+/// to the count only; tracker hosts are remembered for regular browsing alone.
+@MainActor
+final class PrivacyReportStore: ObservableObject {
+    static let shared = PrivacyReportStore()
+    private static let storageKey = "ag_privacyReport_v1"
+
+    struct Day: Codable {
+        var count: Int = 0
+        var hosts: [String: Int] = [:]
+    }
+
+    @Published private(set) var days: [String: Day] = [:]
+    private var saveWork: DispatchWorkItem?
+
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([String: Day].self, from: data) {
+            days = decoded
+        }
+        prune()
+    }
+
+    func record(count: Int, hosts: [String], isPrivate: Bool) {
+        guard count > 0 else { return }
+        let key = Self.formatter.string(from: Date())
+        var day = days[key] ?? Day()
+        day.count += count
+        if !isPrivate {
+            for host in hosts { day.hosts[host, default: 0] += 1 }
+        }
+        days[key] = day
+        scheduleSave()
+    }
+
+    private var lastSevenDayKeys: [String] {
+        let cal = Calendar(identifier: .gregorian)
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: -$0, to: Date()) }.map(Self.formatter.string(from:))
+    }
+
+    /// Trackers prevented in the last seven days.
+    var weeklyCount: Int {
+        lastSevenDayKeys.reduce(0) { $0 + (days[$1]?.count ?? 0) }
+    }
+
+    /// The tracker host seen on the most sites/pages this week.
+    var mostContactedTracker: String? {
+        var totals: [String: Int] = [:]
+        for key in lastSevenDayKeys { days[key]?.hosts.forEach { totals[$0.key, default: 0] += $0.value } }
+        return totals.max { $0.value < $1.value }?.key
+    }
+
+    func reset() {
+        days = [:]
+        scheduleSave()
+    }
+
+    private func prune() {
+        let cal = Calendar(identifier: .gregorian)
+        guard let cutoff = cal.date(byAdding: .day, value: -30, to: Date()) else { return }
+        let cutoffKey = Self.formatter.string(from: cutoff)
+        days = days.filter { $0.key >= cutoffKey }
+    }
+
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let data = try? JSONEncoder().encode(self.days) else { return }
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+}

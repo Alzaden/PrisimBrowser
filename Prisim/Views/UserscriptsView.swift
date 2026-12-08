@@ -77,7 +77,7 @@ struct UserscriptsView: View {
                 }
             }
             .sheet(isPresented: $showInstallURLSheet) {
-                NavigationStack {
+                CompatNavigationStack {
                     Form {
                         Section {
                             TextField("https://greasyfork.org/en/scripts/...", text: $installURLText)
@@ -194,7 +194,7 @@ private struct NewUserscriptSheet: View {
     @State private var code = "// Your JavaScript here\n"
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 Section("Metadata") {
                     TextField("Script Name", text: $name)

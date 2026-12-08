@@ -287,35 +287,44 @@ final class DownloadManager: NSObject, ObservableObject {
 
     /// Populates `downloads` with files already saved in `Documents/Downloads` so transfers that completed
     /// while Prisim was suspended or terminated remain visible in Downloads and Task Manager across launches.
+    /// The folder scan (one `resourceValues` call per file) runs off the main thread: `DownloadManager.shared` is
+    /// created while the browser's first view is being built, so a large Downloads folder used to delay launch.
     private func loadExistingDownloads() {
-        let dir = downloadsDirectory
+        Task { @MainActor [weak self] in
+            let found = await Task.detached(priority: .utility) { Self.scanDownloadsDirectory() }.value
+            guard let self else { return }
+            // Anything tracked meanwhile (a finished background transfer delivered at launch) is listed once.
+            let existingPaths = Set(self.downloads.compactMap { $0.destinationURL?.path })
+            let fresh = found.filter { !existingPaths.contains($0.path) }
+            guard !fresh.isEmpty else { return }
+            self.downloads.append(contentsOf: fresh.map { url in
+                DownloadItem(
+                    filename: url.lastPathComponent,
+                    sourceURL: nil,
+                    destinationURL: url,
+                    progress: 1.0,
+                    isCompleted: true,
+                    errorMessage: nil,
+                    isPrivate: false
+                )
+            })
+        }
+    }
+
+    /// Regular files in `Documents/Downloads`, newest first.
+    nonisolated private static func scanDownloadsDirectory() -> [URL] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .creationDateKey, .contentModificationDateKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: dir,
+            at: regularDownloadsDirectory,
             includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles]
-        ) else { return }
-
+        ) else { return [] }
         let dated: [(url: URL, date: Date)] = urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { return nil }
-            let date = values.contentModificationDate ?? values.creationDate ?? .distantPast
-            return (url, date)
+            return (url, values.contentModificationDate ?? values.creationDate ?? .distantPast)
         }
-        .sorted { $0.date > $1.date }
-
-        let existingPaths = Set(downloads.compactMap { $0.destinationURL?.path })
-        for entry in dated where !existingPaths.contains(entry.url.path) {
-            downloads.append(DownloadItem(
-                filename: entry.url.lastPathComponent,
-                sourceURL: nil,
-                destinationURL: entry.url,
-                progress: 1.0,
-                isCompleted: true,
-                errorMessage: nil,
-                isPrivate: false
-            ))
-        }
+        return dated.sorted { $0.date > $1.date }.map(\.url)
     }
 
     var downloadsDirectory: URL { Self.regularDownloadsDirectory }

@@ -43,7 +43,7 @@ struct TaskManagerView: View {
         if embedded {
             content
         } else {
-            NavigationStack { content }
+            CompatNavigationStack { content }
         }
     }
 
@@ -62,7 +62,7 @@ struct TaskManagerView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Done") { close() }
-                    .fontWeight(.semibold)
+                    .compatFontWeight(.semibold)
             }
         }
     }
@@ -399,7 +399,7 @@ struct TaskManagerView: View {
     private var servicesSection: some View {
         Section {
             HStack {
-                Label("Sparkle AI", systemImage: "sparkles")
+                Label("Spark AI", systemImage: "sparkles")
                 Spacer()
                 if agentController.isRunning {
                     Text("Running")

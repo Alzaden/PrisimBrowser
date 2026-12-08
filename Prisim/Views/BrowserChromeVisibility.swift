@@ -46,15 +46,25 @@ final class BrowserChromeState: ObservableObject {
 
     // MARK: Hide on scroll
 
+    /// Spring shared by collapse / expand, so the floating glass bar morphs into (and out of) Safari's compact
+    /// domain pill instead of cross-fading.
+    static let morphAnimation = Animation.spring(response: 0.42, dampingFraction: 0.82)
+
     func expandBars() {
         travel = 0
         guard barsCollapsed else { return }
-        withAnimation(.easeOut(duration: 0.2)) { barsCollapsed = false }
+        withAnimation(Self.morphAnimation) { barsCollapsed = false }
     }
 
     private func collapseBars() {
         guard !barsCollapsed else { return }
-        withAnimation(.easeOut(duration: 0.2)) { barsCollapsed = true }
+        withAnimation(Self.morphAnimation) { barsCollapsed = true }
+    }
+
+    /// Launch argument `-AGCollapseBars YES` (screenshots): shows the minimised bar without a real scroll.
+    func collapseForScreenshot() {
+        guard hideOnScrollEnabled, !isFullscreen else { return }
+        collapseBars()
     }
 
     /// Follows the visible tab's scroll view (call whenever the active tab, or its web view, changes).
@@ -104,7 +114,8 @@ final class BrowserChromeState: ObservableObject {
     }
 }
 
-/// The address bar shrunk while scrolling: the site's name only. Tapping it brings the full bars back.
+/// Top layout only: the address bar shrunk while scrolling, the site's name only. Tapping it brings the full bars
+/// back. (The bottom layout's minimised state is the glass domain pill in `TopBarView`.)
 struct CompactAddressBar: View {
     @ObservedObject var tab: BrowserTab
     let onExpand: () -> Void

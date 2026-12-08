@@ -5,15 +5,25 @@ import Translation
 /// Main browser shell: Safari-style chrome (top or bottom address bar), regular/private WKWebView tabs, and the AI assistant UI.
 struct BrowserView: View {
     @StateObject private var tabManager = BrowserTabManager()
-    @StateObject private var agentController = AgentTakeoverController()
-    @StateObject private var speechManager = SpeechRecognizerManager()
+    // Owned here but *not observed* by this view (`UnobservedOwner` never publishes): every child that shows their
+    // state observes them itself. Observing them here re-rendered the whole browser (chrome, web view host, start
+    // page) on every Spark step / streamed token, speech transcript update, history write and download progress tick.
+    @StateObject private var agentOwner = UnobservedOwner(AgentTakeoverController())
+    @StateObject private var speechOwner = UnobservedOwner(SpeechRecognizerManager())
     @StateObject private var contentBlocker = ContentBlockerManager()
     @StateObject private var userscriptManager = UserscriptManager()
-    @StateObject private var bookmarksManager = BookmarksManager()
-    @StateObject private var historyManager = HistoryManager()
+    @StateObject private var bookmarksOwner = UnobservedOwner(BookmarksManager())
+    @StateObject private var historyOwner = UnobservedOwner(HistoryManager())
     @StateObject private var macroManager = PromptMacroManager()
-    /// Shared with the app delegate, which hands it background-download events from iOS.
-    @ObservedObject private var downloadManager = DownloadManager.shared
+    private var agentController: AgentTakeoverController { agentOwner.object }
+    private var speechManager: SpeechRecognizerManager { speechOwner.object }
+    private var bookmarksManager: BookmarksManager { bookmarksOwner.object }
+    private var historyManager: HistoryManager { historyOwner.object }
+    /// Shared with the app delegate, which hands it background-download events from iOS. Not observed (see above):
+    /// Downloads, Task Manager and Settings observe it themselves.
+    private let downloadManager = DownloadManager.shared
+    /// Mirror of `agentController.isRunning`, the only piece of Spark state this view's layout depends on.
+    @State private var agentIsRunning = false
     @StateObject private var biometricAuth = BiometricAuthManager()
     @StateObject private var siteSettingsManager = SiteSettingsManager()
     @Environment(\.scenePhase) private var scenePhase
@@ -47,7 +57,7 @@ struct BrowserView: View {
         AIProvider(rawValue: bridgeMode) ?? AgentDefaults.provider
     }
 
-    /// True when "Disable AI in Private Tabs" is on and the visible tab is private: Sparkle and AI
+    /// True when "Disable AI in Private Tabs" is on and the visible tab is private: Spark and AI
     /// translation must not read or send anything from this page.
     private var isAIBlockedForActiveTab: Bool {
         disableAIInPrivateTabs && tabManager.activeTab.isPrivate
@@ -125,7 +135,7 @@ struct BrowserView: View {
         Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
     }
 
-    /// Full-screen lock for "Lock Prisim", above the page, the chrome and Sparkle.
+    /// Full-screen lock for "Lock Prisim", above the page, the chrome and Spark.
     @ViewBuilder
     private var appLockOverlay: some View {
         if isAppLocked {
@@ -183,6 +193,19 @@ struct BrowserView: View {
     }
 
     @State private var bottomChromeHeight: CGFloat = 100
+    /// Live horizontal offset of the page while the address capsule is dragged to switch tabs (Safari iOS 26).
+    @State private var tabSwipeOffset: CGFloat = 0
+    /// The capsule's own (smaller) slide during a tab swipe.
+    @State private var capsuleSwipeOffset: CGFloat = 0
+    /// True from a committed tab swipe until its neighbour is swapped in. A new drag in that window is ignored:
+    /// the pending swap would otherwise reset the offset (and jump the page) mid-drag.
+    @State private var isCommittingTabSwipe = false
+    /// Width of the page area, for the tab-swipe distances.
+    @State private var pageWidth: CGFloat = 390
+    /// Space between the sliding page and the neighbouring tab's preview.
+    private static let tabSwipeGap: CGFloat = 36
+    /// Corner radius of the pages while they slide.
+    private static let tabSwipeCornerRadius: CGFloat = 44
     /// True while the address field is being edited (bound into `TopBarView`).
     @State private var isAddressBarFocused: Bool = false
     /// Home-indicator inset, measured with the keyboard excluded (the GeometryReader's own inset includes it).
@@ -197,10 +220,11 @@ struct BrowserView: View {
     private func safariBar(_ part: SafariBarPart) -> some View {
         TopBarView(
             tab: tabManager.activeTab,
+            tabManager: tabManager,
             bookmarksManager: bookmarksManager,
             historyManager: historyManager,
             tabCount: tabManager.tabs.count,
-            isAgentActive: agentController.isRunning || showAgentDrawer,
+            isAgentActive: agentIsRunning || showAgentDrawer,
             isBottomBar: bottomBarEnabled,
             part: part,
             onToggleAgentDrawer: {
@@ -246,8 +270,8 @@ struct BrowserView: View {
                     deepseekAPIKey: secrets.value(.deepseekAPIKey)
                 )
             },
-            onNewTab: { tabManager.addTab(isPrivate: false) },
-            onNewPrivateTab: { tabManager.addTab(isPrivate: true) },
+            onNewTab: { tabManager.addStartPageTab(isPrivate: false) },
+            onNewPrivateTab: { tabManager.addStartPageTab(isPrivate: true) },
             onCloseTab: { tabManager.closeTab(tabManager.activeTab) },
             // Apple's on-device translation never sends page text anywhere, so it's allowed in Private tabs.
             onTranslateOnDevice: { code, name in
@@ -255,6 +279,17 @@ struct BrowserView: View {
             },
             onOpenExtensions: { showExtensions = true },
             onOpenTaskManager: { showTaskManager = true },
+            isCollapsed: part == .full && chromeCollapsed,
+            onExpand: { chrome.expandBars() },
+            onTabSwipeChanged: { dx in tabSwipeChanged(dx) },
+            onTabSwipeEnded: { dx, predicted in tabSwipeEnded(dx, predicted: predicted) },
+            addressSwipeOffset: part == .full ? capsuleSwipeOffset : 0,
+            onHideDistractingItems: {
+                if showFindInPage { closeFindInPage() }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    HideDistractingItems.start(on: tabManager.activeTab)
+                }
+            },
             // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
             isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
         )
@@ -262,6 +297,7 @@ struct BrowserView: View {
 
     private var findBar: some View {
         FindInPageBarView(
+            floating: bottomBarEnabled,
             query: $findQuery,
             matchCount: findMatchCount,
             activeIndex: findActiveIndex,
@@ -273,11 +309,11 @@ struct BrowserView: View {
 
     /// Tabs whose web view is in the window: only the visible one, so WebKit throttles every background page
     /// (timers, animation frames, rendering). The web views themselves live on in their tabs, so switching back keeps
-    /// the page and its scroll position. A tab Sparkle's Browser Use is driving stays mounted (hidden) until the
+    /// the page and its scroll position. A tab Spark's Browser Use is driving stays mounted (hidden) until the
     /// run ends, so the run isn't throttled when the user switches away.
     private var mountedTabs: [BrowserTab] {
         let activeID = tabManager.activeTab.id
-        let driven = agentController.isRunning ? agentController.drivenWebView : nil
+        let driven = agentIsRunning ? agentController.drivenWebView : nil
         return tabManager.tabs.filter { tab in
             if tab.id == activeID { return true }
             guard let driven, let live = tab.liveWebView else { return false }
@@ -309,12 +345,97 @@ struct BrowserView: View {
             BrowserErrorPanelView(tab: tabManager.activeTab)
                 .padding(.top, topInset)
                 .padding(.bottom, bottomInset)
+            // Favorites start page (On App Launch > Open to Favorites) until the tab loads something.
+            // Runs edge-to-edge under the floating glass bar and pads its own content.
+            FavoritesStartView(
+                tab: tabManager.activeTab,
+                bookmarksManager: bookmarksManager,
+                historyManager: historyManager,
+                trackerBlockingOn: contentBlocker.ubolEnabled,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
         }
     }
 
     /// Bars shrink while scrolling down (Hide Toolbar on Scroll), never while the user works in the chrome.
     private var chromeCollapsed: Bool {
         chrome.barsCollapsed && !showFindInPage && !isAddressBarFocused && !showAgentDrawer
+    }
+
+    // MARK: Tab swipe (drag the address capsule sideways)
+
+    /// The previous (-1) / next (+1) tab in the visible tab's space (Private, ungrouped tabs, or its Tab Group).
+    private func adjacentTab(_ step: Int) -> BrowserTab? {
+        let current = tabManager.activeTab
+        let siblings = tabManager.tabs(in: current.space)
+        guard let index = siblings.firstIndex(where: { $0.id == current.id }) else { return nil }
+        let target = index + step
+        return siblings.indices.contains(target) ? siblings[target] : nil
+    }
+
+    /// A finger moving left reveals the next tab; moving right, the previous one.
+    private func swipeStep(for dx: CGFloat) -> Int { dx < 0 ? 1 : -1 }
+
+    /// iOS-style rubber band: resistance grows with distance, never passing `limit`.
+    private func rubberBand(_ x: CGFloat, limit: CGFloat) -> CGFloat {
+        let sign: CGFloat = x < 0 ? -1 : 1
+        let d = max(limit, 1)
+        return sign * (1 - 1 / (abs(x) * 0.55 / d + 1)) * d
+    }
+
+    private func tabSwipeChanged(_ dx: CGFloat) {
+        guard !isCommittingTabSwipe else { return }
+        let hasTarget = adjacentTab(swipeStep(for: dx)) != nil
+        let offset = hasTarget ? dx : rubberBand(dx, limit: pageWidth * 0.5)
+        tabSwipeOffset = offset
+        capsuleSwipeOffset = max(-70, min(70, offset * 0.3))
+    }
+
+    private func tabSwipeEnded(_ dx: CGFloat, predicted: CGFloat) {
+        guard !isCommittingTabSwipe else { return }
+        let step = swipeStep(for: dx)
+        let flung = abs(predicted) > pageWidth * 0.55 && (predicted < 0) == (dx < 0)
+        guard let target = adjacentTab(step), abs(dx) > pageWidth * 0.33 || flung else {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                tabSwipeOffset = 0
+                capsuleSwipeOffset = 0
+            }
+            return
+        }
+        let direction: CGFloat = step == 1 ? -1 : 1
+        isCommittingTabSwipe = true
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) {
+            tabSwipeOffset = direction * (pageWidth + Self.tabSwipeGap)
+            capsuleSwipeOffset = direction * 70
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            // The neighbour's preview now fills the screen: swap in its live page without animation, then bring the
+            // capsule (now showing the new tab) in from the opposite side.
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                tabManager.selectTab(target)
+                tabSwipeOffset = 0
+                capsuleSwipeOffset = -direction * 46
+            }
+            isCommittingTabSwipe = false
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                capsuleSwipeOffset = 0
+            }
+        }
+    }
+
+    /// The neighbouring tab's preview, sliding in beside the page during a tab swipe.
+    @ViewBuilder
+    private var tabSwipeNeighbor: some View {
+        if tabSwipeOffset != 0, let neighbor = adjacentTab(swipeStep(for: tabSwipeOffset)) {
+            let side: CGFloat = tabSwipeOffset < 0 ? 1 : -1
+            TabSwipePreview(tab: neighbor)
+                .clipShape(RoundedRectangle(cornerRadius: Self.tabSwipeCornerRadius, style: .continuous))
+                .offset(x: tabSwipeOffset + side * (pageWidth + Self.tabSwipeGap))
+                .allowsHitTesting(false)
+        }
     }
 
     private var compactAddressBar: some View {
@@ -444,7 +565,7 @@ struct BrowserView: View {
     /// `agentLayer` for the top-address-bar layout. That layout ignores the keyboard (so a focused webpage input
     /// doesn't lift the toolbar), so the layer would otherwise run underneath the keyboard. `visibleBottom` is the
     /// global y where the keyboard (or the bottom safe area) begins; whatever part of the page area lies below it
-    /// is kept clear, so Sparkle always sits above the keyboard.
+    /// is kept clear, so Spark always sits above the keyboard.
     private func keyboardAvoidingAgentLayer(visibleBottom: CGFloat) -> some View {
         GeometryReader { area in
             agentLayer
@@ -452,14 +573,14 @@ struct BrowserView: View {
         }
     }
 
-    /// Shown instead of the Sparkle drawer on a Private tab while "Disable AI in Private Tabs" is on.
+    /// Shown instead of the Spark drawer on a Private tab while "Disable AI in Private Tabs" is on.
     private var privateAIDisabledNotice: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(.purple)
-                Text("Sparkle is off in Private tabs")
+                Text("Spark is off in Private tabs")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -499,27 +620,32 @@ struct BrowserView: View {
                 let keyboardUp = proxy.safeAreaInsets.bottom > bottomHomeInset + 40
                 let barRaised = bottomBarRidesKeyboard && keyboardUp
                 ZStack {
+                    // Behind the sliding pages during a tab swipe.
+                    Color.black.opacity(tabSwipeOffset == 0 ? 0 : 0.92).ignoresSafeArea()
+                    tabSwipeNeighbor.ignoresSafeArea()
                     webViews(topInset: proxy.safeAreaInsets.top,
                              bottomInset: bottomChromeHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: tabSwipeOffset == 0 ? 0 : Self.tabSwipeCornerRadius,
+                                                    style: .continuous))
+                        .offset(x: tabSwipeOffset)
                         .ignoresSafeArea()
                     privateLockOverlay.ignoresSafeArea()
                     VStack(spacing: 0) {
-                        // Sparkle fills the space above the bar. While the drawer is open the bar rides the
+                        // Spark fills the space above the bar. While the drawer is open the bar rides the
                         // keyboard, so the drawer always ends above both the bar and the keyboard.
                         agentLayer
-                        VStack(spacing: 0) {
-                            MediaDownloadBarView(tab: tabManager.activeTab)
-                            BlockedRedirectBarView(tab: tabManager.activeTab)
-                            TranslateBarView(tab: tabManager.activeTab)
+                        // iOS 26 Safari: no toolbar band. Banners and the bar float as glass over the page, which
+                        // runs edge-to-edge underneath (see `WebViewContainer` for the obscured-inset handling).
+                        VStack(spacing: 8) {
+                            MediaDownloadBarView(tab: tabManager.activeTab, floating: true)
+                            BlockedRedirectBarView(tab: tabManager.activeTab, floating: true)
+                            TranslateBarView(tab: tabManager.activeTab, floating: true)
+                            HideDistractionsBar(tab: tabManager.activeTab, floating: true)
                             if showFindInPage { findBar }
-                            if chromeCollapsed {
-                                compactAddressBar
-                            } else {
-                                safariBar(.full)
-                            }
+                            safariBar(.full)
                         }
-                        .padding(.bottom, barRaised ? 6 : max(6, bottomHomeInset - 14))
-                        .background(.bar)
+                        .padding(.top, 8)
+                        .padding(.bottom, barRaised ? 8 : max(8, bottomHomeInset - 12))
                         .background(
                             GeometryReader { g in
                                 Color.clear.preference(key: ChromeHeightKey.self, value: g.size.height)
@@ -532,8 +658,12 @@ struct BrowserView: View {
                 .background(
                     GeometryReader { g in
                         Color.clear
-                            .onAppear { bottomHomeInset = g.safeAreaInsets.bottom }
+                            .onAppear {
+                                bottomHomeInset = g.safeAreaInsets.bottom
+                                pageWidth = g.size.width
+                            }
                             .onChange(of: g.safeAreaInsets.bottom) { bottomHomeInset = $0 }
+                            .onChange(of: g.size.width) { pageWidth = $0 }
                     }
                     .ignoresSafeArea(.keyboard)
                 )
@@ -561,6 +691,7 @@ struct BrowserView: View {
                         // `proxy` respects the keyboard, so its bottom edge is the top of the keyboard while it's up.
                         keyboardAvoidingAgentLayer(visibleBottom: proxy.frame(in: .global).maxY)
                     }
+                    HideDistractionsBar(tab: tabManager.activeTab, floating: false)
                     if !chromeCollapsed {
                         safariBar(.toolbarOnly)
                     }
@@ -587,6 +718,7 @@ struct BrowserView: View {
         .fullScreenCover(isPresented: $showTabSwitcher) {
             TabSwitcherView(
                 tabManager: tabManager,
+                bookmarksManager: bookmarksManager,
                 hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked
             )
             // The overview is a separate presentation, so it needs its own app lock and cover for private previews.
@@ -621,6 +753,9 @@ struct BrowserView: View {
                 ShareSheet(items: [tabManager.activeTab.urlString])
             }
         }
+        // Reading `settingsInitialTab` here makes the body depend on it, so the sheet below is built with the
+        // section `openSettings` just chose (otherwise its content closure can capture a stale value).
+        .onChange(of: settingsInitialTab) { _ in }
         .sheet(isPresented: $showBrowserSettings) {
             BrowserSettingsView(
                 tabManager: tabManager,
@@ -651,7 +786,7 @@ struct BrowserView: View {
                 .overlay { appLockOverlay }
         }
         .sheet(isPresented: $showExtensions) {
-            NavigationStack {
+            CompatNavigationStack {
                 ExtensionsSettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -663,7 +798,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showTaskManager) { taskManagerSheet }
         .onChange(of: aiEnabled) { enabled in
-            // Turning Sparkle off closes the drawer and halts any in-flight run (its status pill is hidden too).
+            // Turning Spark off closes the drawer and halts any in-flight run (its status pill is hidden too).
             guard !enabled else { return }
             speechManager.stopRecording()
             agentController.stopTakeover()
@@ -682,13 +817,13 @@ struct BrowserView: View {
             if !enabled && !lockApp { biometricAuth.clearLockState() }
         }
         .onChange(of: disableAIInPrivateTabs) { disabled in
-            // Turning the switch on while a Private tab is showing halts Sparkle right away.
+            // Turning the switch on while a Private tab is showing halts Spark right away.
             guard disabled, tabManager.activeTab.isPrivate else { return }
             speechManager.stopRecording()
             agentController.stopTakeover()
         }
         .onChange(of: scenePhase) { phase in
-            // Flush any debounced Sparkle chat write before the app can be suspended.
+            // Flush any debounced Spark chat write before the app can be suspended.
             if phase != .active {
                 agentController.flushPendingSave()
                 // Save the open regular tabs before the app can be suspended or quit.
@@ -719,6 +854,10 @@ struct BrowserView: View {
                 break
             }
         }
+        // `$isRunning` publishes in willSet; `drivenWebView` is assigned before it, so `mountedTabs` sees both.
+        .onReceive(agentController.$isRunning.removeDuplicates()) { running in
+            agentIsRunning = running
+        }
         .onReceive(tabManager.activeTab.$httpsUpgradeFailedURL) { url in
             httpsFallbackURL = url
         }
@@ -747,8 +886,8 @@ struct BrowserView: View {
             if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudBridgeURL = AgentDefaults.cloudBridgeURL
             }
-            // The tab Sparkle's Browser Use is driving is never put to sleep mid-run.
-            tabManager.keepsTabAwake = { [weak agentController] tab in
+            // The tab Spark's Browser Use is driving is never put to sleep mid-run.
+            tabManager.keepsTabAwake = { [weak agentController = agentController] tab in
                 guard let agentController, agentController.isRunning,
                       let driven = agentController.drivenWebView, let live = tab.liveWebView else { return false }
                 return live === driven
@@ -780,8 +919,10 @@ struct BrowserView: View {
                 applyAll()
             }
             // Attach userscripts/privacy scripts to the launch tab right away, then wait (briefly) for the
-            // uBOL rule list so the first page is filtered too. A first-launch compile can take a while,
-            // so never hold the initial page for more than ~1.5s; late rules are re-applied automatically.
+            // filter lists so the first page is filtered too. Cached lists load in milliseconds; a first-launch
+            // compile takes longer, so the initial page is never held for more than ~1.5s. Lists attach to open
+            // tabs as each one finishes, and a page that loaded before they were ready reloads once
+            // (`ContentBlockerManager.noteMainFrameLoad`).
             let launchScripts = userscriptManager.buildWKUserScripts()
             tabManager.tabs.forEach { contentBlocker.configure($0, userscripts: launchScripts) }
             Task { @MainActor in
@@ -795,6 +936,22 @@ struct BrowserView: View {
             if let url = UserDefaults.standard.string(forKey: "AGOpenURL"), !url.isEmpty {
                 tabManager.activeTab.navigate(to: url)
             }
+            // Launch arguments `-AGCollapseBars YES` / `-AGEditAddress YES` (screenshots of the minimised glass
+            // pill and of address editing; simctl can't scroll or tap).
+            if UserDefaults.standard.bool(forKey: "AGCollapseBars") {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                // Scrolled into the page first (at the very top the bar always shows in full).
+                _ = try? await tabManager.activeTab.liveWebView?.evaluateJavaScript("window.scrollTo(0, 900); 0")
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                chrome.collapseForScreenshot()
+            }
+            if UserDefaults.standard.bool(forKey: "AGEditAddress") {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                isAddressBarFocused = true
+            }
+            #if DEBUG
+            await runDebugVerificationHooks()
+            #endif
             // Launch argument `-AGOpenTabSwitcher YES` (used by scripts/build_and_verify.sh for screenshots).
             if UserDefaults.standard.bool(forKey: "AGOpenTabSwitcher") {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -828,6 +985,10 @@ struct BrowserView: View {
             }
         }
         .onChange(of: tabManager.activeTabID) { _ in
+            // Hide Distracting Items belongs to the page it was started on.
+            for tab in tabManager.tabs where tab.isHidingDistractions && tab.id != tabManager.activeTabID {
+                HideDistractingItems.finish(on: tab)
+            }
             if !tabManager.activeTab.isPrivate {
                 biometricAuth.lock()
             }
@@ -837,6 +998,9 @@ struct BrowserView: View {
         // `activeTab` is a nested ObservableObject, so observe its publisher directly
         // (an `.onChange(of: tabManager.activeTab.isLightPageBackground)` would never re-evaluate).
         .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { _ in
+            updateStatusBarStyle()
+        }
+        .onReceive(tabManager.activeTab.$showsFavoritesPage.removeDuplicates()) { _ in
             updateStatusBarStyle()
         }
         .onChange(of: bottomBarEnabled) { _ in
@@ -851,6 +1015,45 @@ struct BrowserView: View {
             updateStatusBarStyle()
         }
     }
+
+    #if DEBUG
+    /// Debug-only launch arguments for screenshot verification (simctl can't tap, drag or long-press):
+    /// `-AGExtraTabs "url1,url2"` opens more tabs (the first tab stays selected), `-AGTabGroup <name>` creates a Tab
+    /// Group holding the last extra tab, `-AGHideDistractions YES` starts Hide Distracting Items and selects the
+    /// element at the middle of the page (`-AGHideDistractionsHide YES` also hides it), `-AGTabSwipeOffset <pt>`
+    /// freezes a tab-swipe mid-drag.
+    private func runDebugVerificationHooks() async {
+        let defaults = UserDefaults.standard
+        if let list = defaults.string(forKey: "AGExtraTabs"), !list.isEmpty {
+            let first = tabManager.activeTab
+            let urls = list.split(separator: ",").compactMap { URL(string: String($0)) }
+            for url in urls { tabManager.addTab(url: url) }
+            if let name = defaults.string(forKey: "AGTabGroup"), let last = tabManager.tabs.last {
+                tabManager.createTabGroup(named: name, moving: [last])
+            }
+            tabManager.selectTab(first)
+        }
+        if defaults.bool(forKey: "AGHideDistractions") {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            HideDistractingItems.start(on: tabManager.activeTab)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            let pick = "(function(){var e=document.elementFromPoint(innerWidth/2, innerHeight*0.42); if(e) e.click(); return 0;})()"
+            tabManager.activeTab.liveWebView?.evaluateJavaScript(pick, in: nil, in: HideDistractingItems.world,
+                                                                 completionHandler: nil)
+            if defaults.bool(forKey: "AGHideDistractionsHide") {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                tabManager.activeTab.liveWebView?.evaluateJavaScript(
+                    "window.__prisimHide && window.__prisimHide.hide(); 0", in: nil, in: HideDistractingItems.world,
+                    completionHandler: nil)
+            }
+        }
+        let swipe = defaults.double(forKey: "AGTabSwipeOffset")
+        if swipe != 0 {
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            tabSwipeChanged(CGFloat(swipe))
+        }
+    }
+    #endif
 
     /// Hosts Apple's `.translationTask` for the visible tab (iOS 18+); nothing on older systems.
     @ViewBuilder
@@ -940,7 +1143,10 @@ struct BrowserView: View {
         // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
         // Otherwise follow the system appearance.
         // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
-        if bottomBarEnabled && !showTabSwitcher {
+        if bottomBarEnabled && !showTabSwitcher && tabManager.activeTab.showsFavoritesPage {
+            // The Start Page follows the appearance (Private is always dark).
+            StatusBarStyleStore.shared.style = tabManager.activeTab.isPrivate ? .lightContent : .default
+        } else if bottomBarEnabled && !showTabSwitcher {
             let isLight = tabManager.activeTab.isLightPageBackground
             StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
         } else {
@@ -955,7 +1161,7 @@ struct BrowserView: View {
     private func wire(_ tab: BrowserTab) {
         tab.downloadManager = downloadManager
         tab.siteSettingsManager = siteSettingsManager
-        tab.onPageVisited = { [weak historyManager] title, url, isPrivate in
+        tab.onPageVisited = { [weak historyManager = historyManager] title, url, isPrivate in
             Task { @MainActor in
                 historyManager?.recordVisit(title: title, urlString: url, isPrivate: isPrivate)
             }
@@ -1033,6 +1239,7 @@ struct BrowserView: View {
 
 /// Compact Find-in-Page search bar with match counter and Next/Previous buttons.
 private struct FindInPageBarView: View {
+    var floating: Bool = false
     @Binding var query: String
     let matchCount: Int
     let activeIndex: Int
@@ -1061,8 +1268,8 @@ private struct FindInPageBarView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color(.tertiarySystemFill))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color(.tertiarySystemFill).opacity(floating ? 0.6 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: floating ? 17 : 10, style: .continuous))
 
             Button { onStep(-1) } label: {
                 Image(systemName: "chevron.up")
@@ -1087,13 +1294,38 @@ private struct FindInPageBarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.bar)
+        .modifier(ChromeBannerStyle(floating: floating, cornerRadius: 26, divider: false))
+    }
+}
+
+/// Banners under the address bar: a flat strip in the top layout; a floating glass card above the
+/// bottom glass bar (iOS 26 Safari).
+private struct ChromeBannerStyle: ViewModifier {
+    let floating: Bool
+    var cornerRadius: CGFloat = 20
+    var divider: Bool = true
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if floating {
+            content
+                .liquidGlass(.rounded(cornerRadius), interactive: false)
+                .padding(.horizontal, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if divider {
+            content
+                .background(.bar)
+                .overlay(Divider(), alignment: .bottom)
+        } else {
+            content.background(.bar)
+        }
     }
 }
 
 /// Chrome-style compact in-page translation banner below the top bar.
 private struct TranslateBarView: View {
     @ObservedObject var tab: BrowserTab
+    var floating: Bool = false
 
     var body: some View {
         if tab.isTranslating || tab.translatedLanguage != nil || tab.translateError != nil {
@@ -1138,8 +1370,7 @@ private struct TranslateBarView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.bar)
-            .overlay(Divider(), alignment: .bottom)
+            .modifier(ChromeBannerStyle(floating: floating))
         }
     }
 }
@@ -1176,6 +1407,7 @@ private struct OnDeviceTranslationHost: View {
 /// otherwise only open / play): Download saves it to Downloads, X keeps viewing it in the browser.
 private struct MediaDownloadBarView: View {
     @ObservedObject var tab: BrowserTab
+    var floating: Bool = false
 
     var body: some View {
         if let offer = tab.mediaDownloadOffer {
@@ -1219,8 +1451,7 @@ private struct MediaDownloadBarView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.bar)
-            .overlay(Divider(), alignment: .bottom)
+            .modifier(ChromeBannerStyle(floating: floating))
             .animation(.easeInOut(duration: 0.2), value: offer.isStarted)
         }
     }
@@ -1229,6 +1460,7 @@ private struct MediaDownloadBarView: View {
 /// Shown when pop-up blocking stopped a page from sending the tab to another site without a tap.
 private struct BlockedRedirectBarView: View {
     @ObservedObject var tab: BrowserTab
+    var floating: Bool = false
 
     var body: some View {
         if let url = tab.blockedRedirectURL {
@@ -1254,8 +1486,7 @@ private struct BlockedRedirectBarView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.bar)
-            .overlay(Divider(), alignment: .bottom)
+            .modifier(ChromeBannerStyle(floating: floating))
         }
     }
 }
@@ -1265,4 +1496,36 @@ private struct ChromeHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
+}
+
+/// A tab's last preview (or its Start Page / a placeholder) for the tab-swipe transition.
+private struct TabSwipePreview: View {
+    @ObservedObject var tab: BrowserTab
+
+    var body: some View {
+        ZStack {
+            if tab.showsFavoritesPage && tab.urlString.isEmpty {
+                StartPageBackground(isPrivate: tab.isPrivate)
+            } else if let snapshot = tab.snapshot {
+                Color(.systemBackground)
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
+            } else {
+                Color(.systemBackground)
+                SiteIconView(urlString: tab.urlString, title: tab.title, size: 64, isPrivate: tab.isPrivate)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Owns a reference-type model for the lifetime of a view (`@StateObject`) without forwarding its changes: it never
+/// publishes, so the owning view doesn't re-render when the wrapped object does. Views that display the object's
+/// state observe it directly.
+final class UnobservedOwner<Object: AnyObject>: ObservableObject {
+    let object: Object
+    init(_ object: Object) { self.object = object }
 }

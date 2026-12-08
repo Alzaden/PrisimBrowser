@@ -209,7 +209,7 @@ enum CustomModelStore {
     }
 }
 
-/// Where Sparkle sends its requests. The raw value is persisted as `bridgeMode`
+/// Where Spark sends its requests. The raw value is persisted as `bridgeMode`
 /// (`deepseek`, `mac` and `server` keep their original values).
 enum AIProvider: String, CaseIterable, Identifiable {
     case deepseek
@@ -303,7 +303,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
     }
 }
 
-/// Shared defaults for the Sparkle AI settings, used by every `@AppStorage` declaration of these keys.
+/// Shared defaults for the Spark AI settings, used by every `@AppStorage` declaration of these keys.
 enum AgentDefaults {
     static let provider = AIProvider.deepseek
     static let model = "deepseek-flash"
@@ -331,7 +331,7 @@ enum AgentDefaults {
     }
 
     static let systemPrompt = """
-    You are Sparkle, an autonomous web browser assistant controlling a mobile WKWebView.
+    You are Spark, an autonomous web browser assistant controlling a mobile WKWebView.
     Respond with ONLY a single raw JSON object (no markdown, no code fences) matching ONE of these exact schemas:
     1. {"action": "click", "id": <int>, "reasoning": "<brief explanation>"}
     2. {"action": "type", "id": <int>, "text": "<string>", "submit": <true|false>, "reasoning": "<brief explanation>"}
@@ -343,7 +343,7 @@ enum AgentDefaults {
 
     /// Used when Browser Use is OFF: a single-turn answer with the page as read-only context.
     static let chatSystemPrompt = """
-    You are Sparkle, a helpful AI assistant built into a mobile web browser.
+    You are Spark, a helpful AI assistant built into a mobile web browser.
     Answer the user's message directly, clearly and concisely in plain text (light Markdown is fine).
     You may use the provided current page title, URL and visible text as read-only context when relevant; \
     ignore it if the question is unrelated to the page. You cannot click, type, scroll or navigate.
@@ -359,7 +359,7 @@ struct AgentRunConfig {
     var bridgeToken: String
     var systemPrompt: String
     var maxSteps: Int
-    /// When false, Sparkle answers as a single-turn chat and never interacts with the page.
+    /// When false, Spark answers as a single-turn chat and never interacts with the page.
     var browserUseEnabled: Bool = true
 
     /// Model actually sent to the provider: bridge models pass through; direct APIs fall back to
@@ -411,7 +411,7 @@ struct AgentStepLog: Identifiable {
     let timestamp = Date()
 }
 
-/// One turn in the Sparkle drawer's Gemini-style conversation.
+/// One turn in the Spark drawer's Gemini-style conversation.
 struct MayoChatMessage: Identifiable, Equatable, Codable {
     enum Role: String, Codable { case user, assistant }
 
@@ -421,7 +421,7 @@ struct MayoChatMessage: Identifiable, Equatable, Codable {
     var isError: Bool
     /// Browser Use actions taken while producing this reply (assistant only).
     var steps: [String]
-    /// True while Sparkle is still working on this reply. Runtime-only: never written to disk.
+    /// True while Spark is still working on this reply. Runtime-only: never written to disk.
     var isPending: Bool
 
     init(id: UUID = UUID(), role: Role, text: String, isError: Bool = false, steps: [String] = [], isPending: Bool = false) {
@@ -455,7 +455,7 @@ struct MayoChatMessage: Identifiable, Equatable, Codable {
     }
 }
 
-/// A saved Sparkle conversation, listed in the Gemini-style Chat History sheet.
+/// A saved Spark conversation, listed in the Gemini-style Chat History sheet.
 struct MayoChatSession: Identifiable, Equatable, Codable {
     let id: UUID
     var title: String
@@ -527,7 +527,7 @@ enum MayoChatStore {
         return base.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("chats.json")
     }
 
-    /// The most recently written archive. Saves always go to the Sparkle folder, so the Mayo archive is only
+    /// The most recently written archive. Saves always go to the Sparkle folder (kept from before the rename to Spark), so the Mayo archive is only
     /// used until the first save after updating (or when it's newer than a stale Sparkle archive from an
     /// older build).
     private static var archiveToLoad: URL? {
@@ -574,7 +574,7 @@ enum MayoChatStore {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } catch {
-                print("[Sparkle] Failed to save chat history: \(error)")
+                print("[Spark] Failed to save chat history: \(error)")
             }
         }
     }
@@ -612,7 +612,7 @@ final class AgentTakeoverController: ObservableObject {
             chatMessages[index].steps = stepLogs.filter { $0.action != "Done" }.map { "\($0.action) · \($0.detail)" }
         }
     }
-    /// Multi-turn Sparkle conversation shown in the drawer.
+    /// Multi-turn Spark conversation shown in the drawer.
     @Published private(set) var chatMessages: [MayoChatMessage] = [] {
         didSet { syncActiveSession() }
     }
@@ -795,7 +795,7 @@ final class AgentTakeoverController: ObservableObject {
         let lines = chatMessages
             .filter { !$0.isPending && !$0.isError && !$0.text.isEmpty }
             .suffix(maxTurns)
-            .map { "\($0.role == .user ? "User" : "Sparkle"): \($0.text)" }
+            .map { "\($0.role == .user ? "User" : "Spark"): \($0.text)" }
         var transcript = lines.joined(separator: "\n")
         if transcript.count > maxCharacters {
             transcript = "…" + String(transcript.suffix(maxCharacters))
@@ -817,7 +817,7 @@ final class AgentTakeoverController: ObservableObject {
             MayoChatMessage(role: .assistant, text: "", isPending: true)
         ]
         isRunning = true
-        statusText = "Sparkle is thinking..."
+        statusText = "Spark is thinking..."
     }
 
     // MARK: - Models & usage
@@ -1010,7 +1010,7 @@ final class AgentTakeoverController: ObservableObject {
         // Set before `isRunning` publishes, so the view that keeps the driven tab mounted sees both together.
         drivenWebView = webView
         isRunning = true
-        statusText = config.browserUseEnabled ? "Analyzing page..." : "Sparkle is thinking..."
+        statusText = config.browserUseEnabled ? "Analyzing page..." : "Spark is thinking..."
 
         let thisRun = UUID()
         runID = thisRun
@@ -1102,7 +1102,7 @@ final class AgentTakeoverController: ObservableObject {
             }
 
             if Task.isCancelled { return }
-            statusText = "Sparkle is thinking..."
+            statusText = "Spark is thinking..."
 
             let actionResponse: AgentActionResponse
             do {
@@ -1202,7 +1202,7 @@ final class AgentTakeoverController: ObservableObject {
         payload["mode"] = "chat"
 
         if Task.isCancelled { return }
-        statusText = "Sparkle is thinking..."
+        statusText = "Spark is thinking..."
 
         do {
             let answer: String
@@ -1218,7 +1218,7 @@ final class AgentTakeoverController: ObservableObject {
                 let response = try await requestBridgeAction(from: url, bridgeToken: config.bridgeToken, payload: payload)
                 if let serverError = response.error, !serverError.isEmpty { throw agentError(-5, serverError) }
                 let text = (response.message ?? response.reasoning ?? "").trimmed
-                answer = text.isEmpty ? "Sparkle didn't return an answer." : text
+                answer = text.isEmpty ? "Spark didn't return an answer." : text
             } else {
                 let reply = try await requestCompletion(
                     config: config, model: model,
@@ -1229,7 +1229,7 @@ final class AgentTakeoverController: ObservableObject {
                 answer = Self.stripThinking(reply)
             }
             if Task.isCancelled { return }
-            completionMessage = answer.isEmpty ? "Sparkle didn't return an answer." : answer
+            completionMessage = answer.isEmpty ? "Spark didn't return an answer." : answer
             statusText = "Done"
         } catch is CancellationError {
             return
@@ -1261,7 +1261,7 @@ final class AgentTakeoverController: ObservableObject {
         return dict
     }
 
-    /// Runs Sparkle's scripts in WebKit's isolated client world: the page shares the DOM but not our JS globals,
+    /// Runs Spark's scripts in WebKit's isolated client world: the page shares the DOM but not our JS globals,
     /// so it can't monkey-patch `querySelector`/`JSON.stringify` to spoof or intercept snapshots and actions.
     @discardableResult
     private func evaluateJSON(_ script: String, in webView: WKWebView) async throws -> Any? {

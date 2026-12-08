@@ -1,21 +1,24 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Safari-style tab overview: a two-column grid of tab cards with a bottom toolbar
-/// (New Tab · Tabs/Private picker · Done).
+/// iOS 26 Safari tab overview. Top: circular glass Search and Organize buttons and the ••• menu (Manage Tab Groups,
+/// Select Tabs, Arrange Tabs By, Copy N Links, Add Bookmarks for N Tabs). Middle: rounded preview cards with an X in
+/// the corner and the site icon + title underneath. Bottom: a circular glass +, the Liquid Glass Private | N Tabs
+/// (or Tab Group) pill and the blue ✓ (Done). Search floats a glass Search Tabs bar above the keyboard.
 struct TabSwitcherView: View {
     @ObservedObject var tabManager: BrowserTabManager
+    @ObservedObject var bookmarksManager: BookmarksManager
     /// When true (Face ID lock enabled and not yet unlocked), private tab previews and titles are hidden.
     var hidePrivateContent: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemColorScheme
 
-    enum Mode: String, CaseIterable, Identifiable {
-        case regular = "Tabs"
-        case privateTabs = "Private"
-        var id: String { rawValue }
-    }
-
-    @State private var mode: Mode
+    /// The space being shown: Private, the ungrouped tabs, or a Tab Group.
+    @State private var space: TabSpace
+    /// The non-private space the pill's second segment returns to.
+    @State private var lastNonPrivateSpace: TabSpace
+    /// The sliding selection inside the Private / N Tabs pill.
+    @Namespace private var groupSelection
     @State private var showCloseAllConfirmation = false
     /// The tab card being dragged to a new position.
     @State private var draggingTabID: UUID?
@@ -24,36 +27,69 @@ struct TabSwitcherView: View {
     @State private var pendingReorder: PendingTabReorder?
     /// Stacked (full-width list), 2 Columns (default) or 4 Columns; shared with Settings → Customization.
     @AppStorage(TabLayout.storageKey) private var tabLayoutRaw = TabLayout.defaultLayout.rawValue
+    /// Organize Tabs: Never, or Automatically Create Topics (one section per website).
+    @AppStorage(TabOrganizeMode.storageKey) private var organizeRaw = TabOrganizeMode.never.rawValue
+
+    // Search Tabs
+    @State private var isSearching = false
+    @State private var searchText = ""
+    @FocusState private var searchFocused: Bool
+
+    // Select Tabs
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+
+    // Tab Groups
+    @State private var showManageGroups = false
+    @State private var showNewGroup = false
+    /// The New Tab Group alert moves the selected tabs into the new group (Select Tabs → Move).
+    @State private var newGroupMovesSelection = false
+    /// Short confirmation ("Copied 3 Links") after a ••• menu action.
+    @State private var toast: String?
 
     private var tabLayout: TabLayout { TabLayout(rawValue: tabLayoutRaw) ?? .defaultLayout }
+    private var organizeMode: TabOrganizeMode { TabOrganizeMode(rawValue: organizeRaw) ?? .never }
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: tabLayout.spacing), count: tabLayout.columnCount)
     }
 
-    init(tabManager: BrowserTabManager, hidePrivateContent: Bool = false) {
+    init(tabManager: BrowserTabManager, bookmarksManager: BookmarksManager, hidePrivateContent: Bool = false) {
         self.tabManager = tabManager
+        self.bookmarksManager = bookmarksManager
         self.hidePrivateContent = hidePrivateContent
-        _mode = State(initialValue: tabManager.activeTab.isPrivate ? .privateTabs : .regular)
+        let current = tabManager.activeTab.space
+        _space = State(initialValue: current)
+        _lastNonPrivateSpace = State(initialValue: current == .privateTabs ? .regular : current)
     }
 
-    private var regularTabsLabel: String {
-        let count = tabManager.tabs.filter { !$0.isPrivate }.count
-        return count == 1 ? "1 Tab" : "\(count) Tabs"
-    }
+    private var isPrivateSpace: Bool { space == .privateTabs }
 
     private var visibleTabs: [BrowserTab] {
-        tabManager.tabs.filter { $0.isPrivate == (mode == .privateTabs) }
+        tabManager.tabs(in: space)
+    }
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Search Tabs: matches the title or address (locked Private tabs never match).
+    private func matchesSearch(_ tab: BrowserTab) -> Bool {
+        let q = trimmedQuery
+        guard isSearching, !q.isEmpty else { return true }
+        if tab.isPrivate && hidePrivateContent { return false }
+        return tab.title.localizedCaseInsensitiveContains(q) || tab.urlString.localizedCaseInsensitiveContains(q)
     }
 
     /// Pinned regular tabs, shown in the Essentials bar instead of the grid.
     private var essentialTabs: [BrowserTab] {
-        mode == .regular ? visibleTabs.filter(\.isEssential) : []
+        space == .regular && !isSearching ? visibleTabs.filter(\.isEssential) : []
     }
 
     /// Grid cards in committed order (no pending drag preview applied).
     private var committedGridTabs: [BrowserTab] {
-        mode == .regular ? visibleTabs.filter { !$0.isEssential } : visibleTabs
+        let base = space == .regular && !isSearching ? visibleTabs.filter { !$0.isEssential } : visibleTabs
+        return base.filter(matchesSearch)
     }
 
     /// Grid cards as shown: the committed order, or the drag-preview order while a reorder is pending.
@@ -69,6 +105,24 @@ struct TabSwitcherView: View {
             let rb = rank[b.tab.id] ?? (order.count + b.offset)
             return ra < rb
         }.map(\.tab)
+    }
+
+    /// Automatically Create Topics: the grid split into one section per website, in first-seen order.
+    private var topicSections: [(title: String, tabs: [BrowserTab])] {
+        var order: [String] = []
+        var groups: [String: [BrowserTab]] = [:]
+        for tab in gridTabs {
+            let key: String
+            if tab.isPrivate && hidePrivateContent {
+                key = "Private"
+            } else {
+                key = FaviconStore.key(for: tab.urlString).flatMap { HistoryManager.site(of: $0) }
+                    ?? (tab.showsFavoritesPage ? "Start Page" : "Other")
+            }
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(tab)
+        }
+        return order.map { ($0, groups[$0] ?? []) }
     }
 
     /// Applies a pending drag-to-reorder to `BrowserTabManager` in a single move.
@@ -111,6 +165,29 @@ struct TabSwitcherView: View {
         }
     }
 
+    private func switchSpace(_ newSpace: TabSpace) {
+        guard newSpace != space else { return }
+        finishDrag()
+        selectedIDs = []
+        if newSpace != .privateTabs { lastNonPrivateSpace = newSpace }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { space = newSpace }
+    }
+
+    /// ✓ (Done): back to the browser, on the shown space (a new tab when it's empty), like Safari.
+    private func done() {
+        if tabManager.activeTab.space != space {
+            tabManager.switchToSpace(space)
+        }
+        dismiss()
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeOut(duration: 0.2)) { toast = message }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            if toast == message { withAnimation(.easeIn(duration: 0.2)) { toast = nil } }
+        }
+    }
+
     // MARK: - Essentials Bar
 
     private var essentialsBar: some View {
@@ -148,109 +225,224 @@ struct TabSwitcherView: View {
         }
     }
 
+    // MARK: - Body
+
+    /// Search is open with nothing typed yet: the grid blurs behind the floating Search Tabs bar (IMG_3670).
+    private var isSearchDimmed: Bool { isSearching && trimmedQuery.isEmpty }
+
     var body: some View {
         ZStack {
-            Self.backgroundColor.ignoresSafeArea()
+            background.ignoresSafeArea()
 
             if visibleTabs.isEmpty {
                 emptyState
+            } else if isSearching && !trimmedQuery.isEmpty && gridTabs.isEmpty {
+                noResults
             } else {
-                ScrollViewReader { scroller in
-                    ScrollView {
-                        if !essentialTabs.isEmpty {
-                            essentialsBar
-                                .padding(.top, 12)
-                        }
-                        LazyVGrid(columns: columns, spacing: tabLayout.rowSpacing) {
-                            ForEach(gridTabs, id: \.id) { tab in
-                                TabCardView(
-                                    tab: tab,
-                                    layout: tabLayout,
-                                    isActive: tab.id == tabManager.activeTabID,
-                                    hideContent: tab.isPrivate && hidePrivateContent,
-                                    onSelect: {
-                                        tabManager.selectTab(tab)
-                                        dismiss()
-                                    },
-                                    onClose: {
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                                            tabManager.closeTab(tab)
-                                        }
-                                    },
-                                    onToggleEssential: essentialToggle(for: tab),
-                                    onDragStart: {
-                                        // A previous drag that ended outside the grid still has its preview: keep it.
-                                        commitPendingReorder()
-                                        draggingTabID = tab.id
-                                        return NSItemProvider(object: tab.id.uuidString as NSString)
-                                    }
-                                )
-                                .id(tab.id)
-                                .onDrop(
-                                    of: [UTType.text],
-                                    delegate: TabReorderDropDelegate(
-                                        targetID: tab.id,
-                                        committedOrder: committedGridTabs.map(\.id),
-                                        draggingTabID: $draggingTabID,
-                                        pendingReorder: $pendingReorder,
-                                        onDrop: finishDrag
-                                    )
-                                )
-                                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                            }
-                        }
-                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabLayoutRaw)
-                        .padding(.horizontal, tabLayout == .grid4 ? 10 : 16)
-                        .padding(.top, essentialTabs.isEmpty ? 16 : 8)
-                        .padding(.bottom, 24)
-                    }
-                    // Dropping between cards still ends the drag.
-                    .onDrop(of: [UTType.text], isTargeted: nil) { _ in
-                        finishDrag()
-                        return false
-                    }
-                    .onAppear {
-                        scroller.scrollTo(tabManager.activeTabID, anchor: .center)
-                    }
-                    .onDisappear { finishDrag() }
-                }
+                grid
+                    .blur(radius: isSearchDimmed ? 22 : 0)
+                    .allowsHitTesting(!isSearchDimmed)
+            }
+
+            if isSearchDimmed {
+                Color.black.opacity(0.12)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { endSearch() }
+                    .transition(.opacity)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomToolbar
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isSearching {
+                topBar.transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+        // Floating glass controls: the grid scrolls underneath them (no toolbar band). The Search Tabs bar rides
+        // the keyboard, since a bottom safe-area inset follows it.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Group {
+                if isSearching {
+                    searchBar
+                } else if isSelecting {
+                    selectionToolbar
+                } else {
+                    bottomToolbar
+                }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .liquidGlass(.capsule, interactive: false)
+                    .padding(.top, 70)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isSearching)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isSelecting)
         .confirmationDialog(
-            "Close all \(visibleTabs.count) Private tabs?",
+            isPrivateSpace ? "Close all \(visibleTabs.count) Private tabs?" : "Close all \(visibleTabs.count) tabs?",
             isPresented: $showCloseAllConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Close All Private Tabs", role: .destructive) {
-                withAnimation { tabManager.closeAllPrivateTabs() }
+            Button(isPrivateSpace ? "Close All Private Tabs" : "Close All \(visibleTabs.count) Tabs", role: .destructive) {
+                withAnimation { tabManager.closeAll(in: space) }
             }
             Button("Cancel", role: .cancel) {}
         }
-        .environment(\.colorScheme, mode == .privateTabs ? .dark : systemColorScheme)
+        .sheet(isPresented: $showManageGroups) {
+            ManageTabGroupsView(tabManager: tabManager, space: Binding(
+                get: { space },
+                set: { switchSpace($0) }
+            ))
+        }
+        .newTabGroupAlert(isPresented: $showNewGroup) { name in
+            let moving = newGroupMovesSelection
+                ? tabManager.tabs.filter { selectedIDs.contains($0.id) && !$0.isPrivate }
+                : []
+            let group = tabManager.createTabGroup(named: name, moving: moving)
+            newGroupMovesSelection = false
+            endSelecting()
+            switchSpace(.group(group.id))
+        }
+        .onChange(of: tabManager.tabGroups) { groups in
+            // A deleted group falls back to the ungrouped tabs.
+            if let id = space.groupID, !groups.contains(where: { $0.id == id }) { switchSpace(.regular) }
+            if let id = lastNonPrivateSpace.groupID, !groups.contains(where: { $0.id == id }) { lastNonPrivateSpace = .regular }
+        }
+        .environment(\.colorScheme, isPrivateSpace ? .dark : systemColorScheme)
+        #if DEBUG
+        // Screenshot verification: `-AGTabSwitcherSearch YES` / `-AGTabSwitcherSelect YES`.
+        .onAppear {
+            if UserDefaults.standard.bool(forKey: "AGTabSwitcherSearch") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { startSearch() }
+            } else if UserDefaults.standard.bool(forKey: "AGTabSwitcherSelect") {
+                isSelecting = true
+                selectedIDs = Set(gridTabs.prefix(1).map(\.id))
+            }
+        }
+        #endif
     }
 
-    @Environment(\.colorScheme) private var systemColorScheme
+    /// Safari's soft, blurred-looking backdrop: warm grey in Dark Mode, light grey in Light Mode, deep violet-grey
+    /// in Private.
+    private var background: some View {
+        let colors: [Color]
+        if isPrivateSpace {
+            colors = [Color(red: 0.20, green: 0.17, blue: 0.27), Color(red: 0.09, green: 0.09, blue: 0.12)]
+        } else if systemColorScheme == .dark {
+            colors = [Color(red: 0.25, green: 0.22, blue: 0.20), Color(red: 0.14, green: 0.14, blue: 0.16)]
+        } else {
+            colors = [Color(red: 0.93, green: 0.92, blue: 0.91), Color(red: 0.86, green: 0.86, blue: 0.88)]
+        }
+        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+    }
 
-    /// Clean dark grey in Dark Mode (and Private, which forces dark) instead of pure black;
-    /// the standard grouped background in Light Mode.
-    private static let backgroundColor = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : .systemGroupedBackground
-    })
+    private var grid: some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                if !essentialTabs.isEmpty && !isSelecting {
+                    essentialsBar
+                        .padding(.top, 4)
+                }
+                Group {
+                    if organizeMode == .topics && !isSearching {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(topicSections, id: \.title) { section in
+                                Text(section.title)
+                                    .font(.system(size: 20, weight: .bold))
+                                    .padding(.leading, 4)
+                                cardGrid(section.tabs, reorderable: false)
+                            }
+                        }
+                    } else {
+                        cardGrid(gridTabs, reorderable: !isSearching && !isSelecting)
+                    }
+                }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabLayoutRaw)
+                .padding(.horizontal, tabLayout == .grid4 ? 10 : 18)
+                .padding(.top, essentialTabs.isEmpty ? 8 : 8)
+                .padding(.bottom, 24)
+            }
+            .hidesTopScrollEdgeEffect()
+            // Dropping between cards still ends the drag.
+            .onDrop(of: [UTType.text], isTargeted: nil) { _ in
+                finishDrag()
+                return false
+            }
+            .onAppear {
+                scroller.scrollTo(tabManager.activeTabID, anchor: .center)
+            }
+            .onDisappear { finishDrag() }
+        }
+    }
 
-    // MARK: - Empty State
+    private func cardGrid(_ tabs: [BrowserTab], reorderable: Bool) -> some View {
+        // Once per grid, not once per card: `committedGridTabs` re-filters every tab, so building it inside the
+        // ForEach made each render O(n²) in the number of open tabs.
+        let committedOrder = committedGridTabs.map(\.id)
+        return LazyVGrid(columns: columns, spacing: tabLayout.rowSpacing) {
+            ForEach(tabs, id: \.id) { tab in
+                TabCardView(
+                    tab: tab,
+                    layout: tabLayout,
+                    isActive: tab.id == tabManager.activeTabID,
+                    hideContent: tab.isPrivate && hidePrivateContent,
+                    selection: isSelecting ? selectedIDs.contains(tab.id) : nil,
+                    onSelect: {
+                        if isSelecting {
+                            if selectedIDs.contains(tab.id) { selectedIDs.remove(tab.id) } else { selectedIDs.insert(tab.id) }
+                        } else {
+                            tabManager.selectTab(tab)
+                            dismiss()
+                        }
+                    },
+                    onClose: {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            selectedIDs.remove(tab.id)
+                            tabManager.closeTab(tab)
+                        }
+                    },
+                    onToggleEssential: essentialToggle(for: tab),
+                    onDragStart: reorderable ? {
+                        // A previous drag that ended outside the grid still has its preview: keep it.
+                        commitPendingReorder()
+                        draggingTabID = tab.id
+                        return NSItemProvider(object: tab.id.uuidString as NSString)
+                    } : nil,
+                    moveMenu: tab.isPrivate ? nil : AnyView(moveMenuItems(for: [tab]))
+                )
+                .id(tab.id)
+                .onDrop(
+                    of: [UTType.text],
+                    delegate: TabReorderDropDelegate(
+                        targetID: tab.id,
+                        committedOrder: committedOrder,
+                        draggingTabID: $draggingTabID,
+                        pendingReorder: $pendingReorder,
+                        onDrop: finishDrag
+                    )
+                )
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+    }
+
+    // MARK: - Empty states
 
     @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: mode == .privateTabs ? "hand.raised.fill" : "square.on.square")
+            Image(systemName: isPrivateSpace ? "hand.raised.fill" : "square.on.square")
                 .font(.system(size: 44, weight: .regular))
                 .foregroundColor(.secondary)
-            Text(mode == .privateTabs ? "Private Browsing" : "No Open Tabs")
+            Text(isPrivateSpace ? "Private Browsing" : (space.groupID != nil ? tabManager.title(of: space) : "No Open Tabs"))
                 .font(.title3.weight(.semibold))
-            Text(mode == .privateTabs
+            Text(isPrivateSpace
                  ? "Prisim won't remember the pages you visit, your search history, or AutoFill information after you close a Private tab."
                  : "Tap + to open a new tab.")
                 .font(.subheadline)
@@ -261,92 +453,540 @@ struct TabSwitcherView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Bottom Toolbar
+    private var noResults: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 36))
+                .foregroundColor(.secondary)
+            Text("No Results")
+                .font(.title3.weight(.semibold))
+            Text("No tabs match “\(trimmedQuery)”.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-    private var bottomToolbar: some View {
-        HStack(spacing: 12) {
-            Button {
-                tabManager.addTab(isPrivate: mode == .privateTabs)
-                dismiss()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 22, weight: .regular))
-                    .frame(width: 44, height: 44)
+    // MARK: - Top bar
+
+    private static let circleSize: CGFloat = 46
+
+    private func glassCircleLabel(_ icon: String, size: CGFloat = 19, weight: Font.Weight = .medium) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: size, weight: weight))
+            .foregroundColor(.primary)
+            .frame(width: Self.circleSize, height: Self.circleSize)
+            .contentShape(Circle())
+    }
+
+    @ViewBuilder
+    private var topBar: some View {
+        if isSelecting {
+            HStack {
+                let allIDs = Set(gridTabs.map(\.id))
+                Button {
+                    selectedIDs = selectedIDs.isSuperset(of: allIDs) ? [] : allIDs
+                } label: {
+                    Text(selectedIDs.isSuperset(of: allIDs) && !allIDs.isEmpty ? "Deselect All" : "Select All")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 18)
+                        .frame(height: Self.circleSize)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(.capsule)
+                Spacer()
+                Text(selectedIDs.count == 1 ? "1 Tab Selected" : "\(selectedIDs.count) Tabs Selected")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Color.clear.frame(width: 100, height: 1)
             }
-            .accessibilityLabel(mode == .privateTabs ? "New Private Tab" : "New Tab")
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+        } else {
+            GlassContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button(action: startSearch) {
+                        glassCircleLabel("magnifyingglass")
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlass(.circle)
+                    .accessibilityLabel("Search Tabs")
+                    .accessibilityIdentifier("SearchTabsButton")
 
-            Menu {
+                    organizeMenu
+
+                    Spacer(minLength: 0)
+
+                    moreMenu
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+        }
+    }
+
+    /// Organize Tabs (Automatically Create Topics / Never) and the card layout.
+    private var organizeMenu: some View {
+        Menu {
+            Section("Organize Tabs") {
+                Picker("Organize Tabs", selection: $organizeRaw) {
+                    VStack {
+                        Text("Automatically Create Topics")
+                        Text("Groups related tabs by website.")
+                    }
+                    .tag(TabOrganizeMode.topics.rawValue)
+                    Text("Never").tag(TabOrganizeMode.never.rawValue)
+                }
+                .pickerStyle(.inline)
+            }
+            Section("Layout") {
                 Picker("Tab Layout", selection: $tabLayoutRaw) {
                     ForEach(TabLayout.allCases) { layout in
                         Label(layout.title, systemImage: layout.systemImage).tag(layout.rawValue)
                     }
                 }
-            } label: {
-                Image(systemName: tabLayout.systemImage)
-                    .font(.system(size: 18, weight: .regular))
-                    .frame(width: 36, height: 44)
+                .pickerStyle(.inline)
             }
-            .accessibilityLabel("Tab Layout")
+        } label: {
+            glassCircleLabel("line.3.horizontal.decrease")
+        }
+        .compatFixedMenuOrder()
+        .liquidGlass(.circle)
+        .accessibilityLabel("Organize Tabs")
+        .accessibilityIdentifier("OrganizeTabsButton")
+    }
 
-            Spacer(minLength: 0)
-
-            // Private first, then Normal ("N Tabs"); only the visual order differs from `Mode.allCases`.
-            Picker("Tab Group", selection: $mode.animation(.easeInOut(duration: 0.2))) {
-                ForEach([Mode.privateTabs, Mode.regular]) { m in
-                    Text(m == .regular ? regularTabsLabel : "Private")
-                        .tag(m)
+    /// ••• : Manage Tab Groups, Select Tabs, Arrange Tabs By, Copy N Links, Add Bookmarks for N Tabs.
+    private var moreMenu: some View {
+        let count = visibleTabs.count
+        let linkable = visibleTabs.filter { !$0.urlString.isEmpty }
+        return Menu {
+            Section {
+                Button { showManageGroups = true } label: {
+                    Label("Manage Tab Groups", systemImage: "list.bullet")
                 }
+                Button {
+                    selectedIDs = []
+                    isSelecting = true
+                } label: {
+                    Label("Select Tabs", systemImage: "checkmark.circle")
+                }
+                .disabled(count == 0)
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 220)
-
-            Spacer(minLength: 0)
-
-            if mode == .privateTabs && !visibleTabs.isEmpty {
+            Section {
                 Menu {
-                    Button(role: .destructive) {
-                        showCloseAllConfirmation = true
-                    } label: {
-                        Label("Close All Private Tabs", systemImage: "xmark")
+                    Button { withAnimation { tabManager.arrangeTabs(in: space, by: .title) } } label: {
+                        Label("Title", systemImage: "textformat")
+                    }
+                    Button { withAnimation { tabManager.arrangeTabs(in: space, by: .website) } } label: {
+                        Label("Website", systemImage: "globe")
                     }
                 } label: {
-                    Text("Done")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                } primaryAction: {
-                    dismiss()
+                    Label("Arrange Tabs By", systemImage: "arrow.up.arrow.down")
                 }
-                .accessibilityHint("Long-press to close all Private tabs")
-            } else {
+                .disabled(count < 2)
                 Button {
+                    copyLinks(of: linkable)
+                } label: {
+                    Label(linkable.count == 1 ? "Copy 1 Link" : "Copy \(linkable.count) Links", systemImage: "link")
+                }
+                .disabled(linkable.isEmpty || (isPrivateSpace && hidePrivateContent))
+                if !isPrivateSpace {
+                    Button {
+                        addBookmarks(for: linkable)
+                    } label: {
+                        Label(linkable.count == 1 ? "Add Bookmark for 1 Tab" : "Add Bookmarks for \(linkable.count) Tabs",
+                              systemImage: "book")
+                    }
+                    .disabled(linkable.isEmpty)
+                }
+            }
+            if count > 0 {
+                Section {
+                    Button(role: .destructive) { showCloseAllConfirmation = true } label: {
+                        Label(isPrivateSpace ? "Close All Private Tabs" : "Close All \(count) Tabs", systemImage: "xmark")
+                    }
+                }
+            }
+        } label: {
+            glassCircleLabel("ellipsis", size: 19, weight: .bold)
+        }
+        .compatFixedMenuOrder()
+        .liquidGlass(.circle)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("TabOverviewMoreButton")
+    }
+
+    private func copyLinks(of tabs: [BrowserTab]) {
+        let links = tabs.map(\.urlString).joined(separator: "\n")
+        guard !links.isEmpty else { return }
+        // Local-only (no Universal Clipboard) and expiring, like Copy Link.
+        SecurePasteboard.copyLink(links)
+        showToast(tabs.count == 1 ? "Copied 1 Link" : "Copied \(tabs.count) Links")
+    }
+
+    private func addBookmarks(for tabs: [BrowserTab]) {
+        var added = 0
+        for tab in tabs where !tab.isPrivate && !bookmarksManager.isBookmarked(tab.urlString) {
+            bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
+            added += 1
+        }
+        showToast(added == 0 ? "Already Bookmarked" : (added == 1 ? "Added 1 Bookmark" : "Added \(added) Bookmarks"))
+    }
+
+    // MARK: - Search Tabs
+
+    private func startSearch() {
+        finishDrag()
+        searchText = ""
+        isSearching = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { searchFocused = true }
+    }
+
+    private func endSearch() {
+        searchFocused = false
+        searchText = ""
+        isSearching = false
+    }
+
+    /// The floating glass Search Tabs field with a circular X, above the keyboard (IMG_3670).
+    private var searchBar: some View {
+        GlassContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(.secondary)
+                    TextField("Search Tabs", text: $searchText)
+                        .font(.system(size: 17))
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { searchFocused = false }
+                        .accessibilityIdentifier("SearchTabsField")
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .liquidGlass(.capsule, interactive: false)
+
+                Button(action: endSearch) {
+                    glassCircleLabel("xmark", size: 18, weight: .semibold)
+                        .frame(width: 48, height: 48)
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(.circle)
+                .accessibilityLabel("Cancel Search")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - Bottom toolbar
+
+    private var bottomToolbar: some View {
+        GlassContainer(spacing: 14) {
+            HStack(spacing: 14) {
+                Button {
+                    tabManager.addStartPageTab(isPrivate: isPrivateSpace, groupID: space.groupID)
                     dismiss()
                 } label: {
-                    Text("Done")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "plus")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 50, height: 50)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(.circle)
+                .accessibilityLabel(isPrivateSpace ? "New Private Tab" : "New Tab")
+                .accessibilityIdentifier("NewTabButton")
+
+                Spacer(minLength: 0)
+
+                groupSwitcher
+
+                Spacer(minLength: 0)
+
+                doneButton
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    /// Safari's centred Private | N Tabs pill with a sliding glass selection. The second segment shows the current
+    /// Tab Group's name when one is open. A tap on either segment switches straight to it; press and hold anywhere
+    /// on the pill for the space menu (Private, N Tabs, every Tab Group, New Tab Group, Manage Tab Groups) and tab
+    /// actions (New Tab, New Private Tab, Select Tabs, Close All).
+    private var groupSwitcher: some View {
+        HStack(spacing: 0) {
+            Menu {
+                spaceMenuContent
+            } label: {
+                segmentLabel(selected: isPrivateSpace) {
+                    Text("Private")
+                }
+            } primaryAction: {
+                switchSpace(.privateTabs)
+            }
+            .compatFixedMenuOrder()
+            .accessibilityLabel("Private")
+            .accessibilityAddTraits(isPrivateSpace ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint("Press and hold for Tab Groups and tab actions")
+            .accessibilityIdentifier("PrivateSegment")
+
+            Menu {
+                spaceMenuContent
+            } label: {
+                segmentLabel(selected: !isPrivateSpace) {
+                    Text(tabManager.title(of: lastNonPrivateSpace))
+                }
+            } primaryAction: {
+                switchSpace(lastNonPrivateSpace)
+            }
+            .compatFixedMenuOrder()
+            .accessibilityLabel(tabManager.title(of: lastNonPrivateSpace))
+            .accessibilityAddTraits(!isPrivateSpace ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint("Press and hold for Tab Groups and tab actions")
+            .accessibilityIdentifier("TabsSegment")
+        }
+        .padding(4)
+        .liquidGlass(.capsule)
+        .accessibilityIdentifier("TabGroupSwitcher")
+    }
+
+    /// The pill's hold menu: spaces first (checkmarked), then Tab Group management, then tab actions for the space
+    /// on screen.
+    @ViewBuilder
+    private var spaceMenuContent: some View {
+        Section {
+            groupMenuToggle(.privateTabs, icon: "hand.raised")
+            groupMenuToggle(.regular, icon: "square.on.square")
+            ForEach(tabManager.tabGroups) { group in
+                groupMenuToggle(.group(group.id), icon: "square.on.square.dashed")
+            }
+        }
+        Section {
+            Button {
+                newGroupMovesSelection = false
+                showNewGroup = true
+            } label: {
+                Label("New Empty Tab Group", systemImage: "plus.square.on.square")
+            }
+            if !tabManager.tabGroups.isEmpty {
+                Button { showManageGroups = true } label: {
+                    Label("Manage Tab Groups", systemImage: "list.bullet")
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        Section {
+            Button {
+                tabManager.addStartPageTab(isPrivate: false, groupID: isPrivateSpace ? nil : space.groupID)
+                dismiss()
+            } label: {
+                Label("New Tab", systemImage: "plus.square")
+            }
+            Button {
+                tabManager.addStartPageTab(isPrivate: true, groupID: nil)
+                dismiss()
+            } label: {
+                Label("New Private Tab", systemImage: "plus.square.fill.on.square.fill")
+            }
+            if !visibleTabs.isEmpty {
+                Button {
+                    selectedIDs = []
+                    isSelecting = true
+                } label: {
+                    Label("Select Tabs", systemImage: "checkmark.circle")
+                }
+            }
+        }
+        if !visibleTabs.isEmpty {
+            Section {
+                Button(role: .destructive) { showCloseAllConfirmation = true } label: {
+                    Label(isPrivateSpace ? "Close All Private Tabs" : "Close All \(visibleTabs.count) Tabs",
+                          systemImage: "xmark")
+                }
+            }
+        }
+    }
+
+    private func groupMenuToggle(_ target: TabSpace, icon: String) -> some View {
+        Toggle(isOn: Binding(get: { space == target }, set: { _ in switchSpace(target) })) {
+            Label(tabManager.title(of: target), systemImage: icon)
+        }
+    }
+
+    private func segmentLabel<L: View>(selected: Bool, @ViewBuilder label: () -> L) -> some View {
+        label()
+            .font(.system(size: 17, weight: .semibold))
+            .lineLimit(1)
+            .frame(maxWidth: 150)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundColor(selected ? .primary : .secondary)
+            .padding(.horizontal, 20)
+            .frame(height: 42)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(segmentFill)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                        .shadow(color: .black.opacity(0.10), radius: 4, x: 0, y: 1)
+                        .matchedGeometryEffect(id: "selection", in: groupSelection)
+                }
+            }
+            .contentShape(Capsule())
+    }
+
+    private var segmentFill: Color {
+        isPrivateSpace || systemColorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.95)
+    }
+
+    /// Blue circular ✓ (Done).
+    private var doneButton: some View {
+        Button(action: done) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 50, height: 50)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .liquidGlass(.circle, tint: .accentColor)
+        .accessibilityLabel("Done")
+        .accessibilityIdentifier("DoneButton")
+    }
+
+    // MARK: - Select Tabs
+
+    private func endSelecting() {
+        selectedIDs = []
+        isSelecting = false
+    }
+
+    private var selectedTabs: [BrowserTab] {
+        tabManager.tabs.filter { selectedIDs.contains($0.id) }
+    }
+
+    /// Move to Tab Group items for `tabs` (a card's context menu, or Select Tabs → Move).
+    @ViewBuilder
+    private func moveMenuItems(for tabs: [BrowserTab]) -> some View {
+        Button {
+            selectedIDs = Set(tabs.map(\.id))
+            newGroupMovesSelection = true
+            showNewGroup = true
+        } label: {
+            Label("New Tab Group", systemImage: "plus.square.dashed")
+        }
+        if space != .regular {
+            Button {
+                withAnimation { tabManager.moveTabs(tabs, toGroup: nil) }
+                endSelecting()
+            } label: {
+                Label(tabManager.title(of: .regular), systemImage: "iphone")
+            }
+        }
+        ForEach(tabManager.tabGroups.filter { .group($0.id) != space }) { group in
+            Button {
+                withAnimation { tabManager.moveTabs(tabs, toGroup: group.id) }
+                endSelecting()
+            } label: {
+                Label(group.name, systemImage: "square.on.square")
+            }
+        }
+    }
+
+    private var selectionToolbar: some View {
+        GlassContainer(spacing: 14) {
+            HStack(spacing: 14) {
+                Button(role: .destructive) {
+                    let closing = selectedTabs
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        closing.forEach { tabManager.closeTab($0) }
+                    }
+                    endSelecting()
+                } label: {
+                    Text(selectedIDs.isEmpty ? "Close" : "Close \(selectedIDs.count)")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(selectedIDs.isEmpty ? .secondary : .red)
+                        .padding(.horizontal, 20)
+                        .frame(height: 50)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedIDs.isEmpty)
+                .liquidGlass(.capsule)
+
+                Spacer(minLength: 0)
+
+                if !isPrivateSpace {
+                    Menu {
+                        moveMenuItems(for: selectedTabs)
+                    } label: {
+                        Label("Move", systemImage: "arrow.up.forward.square")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(selectedIDs.isEmpty ? .secondary : .primary)
+                            .padding(.horizontal, 20)
+                            .frame(height: 50)
+                            .contentShape(Capsule())
+                    }
+                    .disabled(selectedIDs.isEmpty)
+                    .liquidGlass(.capsule)
+                }
+
+                Spacer(minLength: 0)
+
+                Button(action: endSelecting) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 50, height: 50)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(.circle, tint: .accentColor)
+                .accessibilityLabel("Done Selecting")
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 }
 
-/// A single Safari-style tab card: header (icon, title, close) above a page preview.
+/// A Safari iOS 26 tab card: a rounded page preview with a dark glass X in its top-right corner, and the site icon
+/// and title underneath.
 private struct TabCardView: View {
     @ObservedObject var tab: BrowserTab
     var layout: TabLayout = .defaultLayout
     let isActive: Bool
     let hideContent: Bool
+    /// nil outside Select Tabs; otherwise whether this card is selected.
+    var selection: Bool? = nil
     let onSelect: () -> Void
     let onClose: () -> Void
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
     /// Long-press drag-to-reorder. Attached to the card underneath the X, so it never competes for the X's touch.
     var onDragStart: (() -> NSItemProvider)? = nil
+    /// Move to Tab Group items for the context menu (nil for Private tabs).
+    var moveMenu: AnyView? = nil
 
     /// Live horizontal swipe; resets with a spring when the finger lifts or the gesture is cancelled
     /// (e.g. when a long-press drag-to-reorder takes over the touch).
@@ -361,36 +1001,36 @@ private struct TabCardView: View {
         var dx: CGFloat = 0
     }
 
-    private var cornerRadius: CGFloat { layout == .grid4 ? 10 : 14 }
-    private var headerHeight: CGFloat { layout == .grid4 ? 26 : 34 }
-    private var closeHitSize: CGFloat { layout == .grid4 ? 30 : 44 }
+    /// iOS 26 Safari's soft, large card corners.
+    private var cornerRadius: CGFloat {
+        switch layout {
+        case .grid4: return 14
+        case .grid2: return 24
+        case .stacked: return 28
+        }
+    }
+    private var closeSize: CGFloat { layout == .grid4 ? 20 : 30 }
+    private var closeHitSize: CGFloat { layout == .grid4 ? 32 : 46 }
 
     private var hostLabel: String {
         guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else { return "" }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
+    private var displayTitle: String {
+        if hideContent { return "Private Tab" }
+        if tab.urlString.isEmpty && tab.showsFavoritesPage { return "Start Page" }
+        return tab.title
+    }
+
     private var totalOffset: CGFloat { swipe.dx + dismissOffset }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            preview
+        VStack(spacing: layout == .grid4 ? 5 : 9) {
+            card
+            titleRow
         }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        // The shadow is drawn from the plain card shape (cheap, cacheable) instead of from the whole rendered
-        // card after clipping, which forced an offscreen pass of the preview image. Same silhouette.
-        .background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(isActive ? Color.accentColor : Color(.separator).opacity(0.5),
-                              lineWidth: isActive ? (layout == .grid4 ? 2 : 3) : 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .contextMenu {
             if let onToggleEssential {
@@ -402,42 +1042,121 @@ private struct TabCardView: View {
                     }
                 }
             }
+            if let moveMenu {
+                Menu {
+                    moveMenu
+                } label: {
+                    Label("Move to Tab Group", systemImage: "arrow.up.forward.square")
+                }
+            }
+            if !hideContent, !tab.urlString.isEmpty {
+                Button {
+                    SecurePasteboard.copyLink(tab.urlString)
+                } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+            }
             Button(role: .destructive, action: onClose) {
                 Label("Close Tab", systemImage: "xmark")
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(hideContent ? "Private tab" : tab.title)
-        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityLabel(displayTitle)
+        .accessibilityAddTraits(isActive || selection == true ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Close Tab", onClose)
         .modifier(EssentialAccessibilityAction(isEssential: tab.isEssential, action: onToggleEssential))
         // Long-press reordering and the swipe-to-close drag belong to the card body only. Attached to the whole
         // view (X included) they raced the X for its touch, so a tap on it could be eaten as a drag start.
-        .modifier(OptionalDragSource(provider: onDragStart))
+        .modifier(OptionalDragSource(provider: selection == nil ? onDragStart : nil))
         // Simultaneous so vertical scrolling, tap-to-select and long-press reordering keep working.
-        .simultaneousGesture(swipeGesture)
-        // The X sits on top of the card, outside all of the card's gestures, so one tap always closes.
-        .overlay(alignment: .topTrailing) { closeButton }
+        .simultaneousGesture(swipeGesture, including: selection == nil ? .all : .subviews)
+        // The X sits on top of the preview, outside all of the card's gestures, so one tap always closes.
+        .overlay(alignment: .topTrailing) {
+            if selection == nil { closeButton }
+        }
         .offset(x: totalOffset)
         .opacity(isClosing ? 0 : 1 - min(abs(totalOffset) / 320, 0.75))
         .allowsHitTesting(!isClosing)
+    }
+
+    private var card: some View {
+        preview
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            // The shadow is drawn from the plain card shape (cheap, cacheable) instead of from the rendered preview.
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(.secondarySystemBackground))
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(isActive ? Color.accentColor.opacity(0.9) : Color.white.opacity(0.08),
+                                  lineWidth: isActive ? (layout == .grid4 ? 2 : 2.5) : 0.5)
+            )
+            .overlay(alignment: .bottomTrailing) {
+                if let selected = selection {
+                    ZStack {
+                        Circle()
+                            .fill(selected ? Color.accentColor : Color.black.opacity(0.35))
+                        Circle()
+                            .strokeBorder(Color.white, lineWidth: 2)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                    .frame(width: 26, height: 26)
+                    .padding(10)
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private var titleRow: some View {
+        HStack(spacing: layout == .grid4 ? 4 : 7) {
+            if hideContent || tab.urlString.isEmpty {
+                Image(systemName: tab.isPrivate ? "hand.raised.fill" : "safari")
+                    .font(.system(size: layout == .grid4 ? 10 : 15, weight: .semibold))
+                    .foregroundColor(.secondary)
+            } else {
+                SiteIconView(urlString: tab.urlString, title: tab.title, size: layout == .grid4 ? 12 : 20,
+                             cornerRadius: layout == .grid4 ? 3 : 5, isPrivate: tab.isPrivate)
+                    .overlay(alignment: .bottomTrailing) {
+                        if tab.isSleeping {
+                            Image(systemName: "moon.zzz.fill")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundColor(.secondary)
+                                .offset(x: 3, y: 3)
+                        }
+                    }
+            }
+            Text(displayTitle)
+                .font(.system(size: layout == .grid4 ? 11 : 16, weight: .semibold))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 4)
     }
 
     /// A tap target rather than a `Button`: a high-priority tap fires on touch-up even inside the scroll view and
     /// next to the card's drag / long-press recognizers, with no highlight delay.
     private var closeButton: some View {
         Image(systemName: "xmark")
-            .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
-            .foregroundColor(.secondary)
-            .frame(width: layout == .grid4 ? 18 : 24, height: layout == .grid4 ? 18 : 24)
-            .background(Circle().fill(Color(.tertiarySystemFill)))
-            // Generous hit area: the whole top-right corner of the header.
-            .frame(width: closeHitSize, height: headerHeight, alignment: .center)
+            .font(.system(size: layout == .grid4 ? 9 : 14, weight: .bold))
+            .foregroundColor(.white)
+            .frame(width: closeSize, height: closeSize)
+            .background(Circle().fill(Color.black.opacity(0.55)))
+            .background(Circle().fill(.ultraThinMaterial))
+            .accessibilityIdentifier("CloseTabButton")
+            // Generous hit area: the whole top-right corner of the preview.
+            .frame(width: closeHitSize, height: closeHitSize, alignment: .center)
             .contentShape(Rectangle())
             .highPriorityGesture(TapGesture().onEnded(closeFromButton))
-            .padding(.trailing, layout == .grid4 ? 0 : 1)
+            .padding(layout == .grid4 ? 0 : 2)
             .accessibilityElement()
-            .accessibilityLabel("Close \(hideContent ? "Private Tab" : tab.title)")
+            .accessibilityLabel("Close \(displayTitle)")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { closeFromButton() }
     }
@@ -489,29 +1208,6 @@ private struct TabCardView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: layout == .grid4 ? 3 : 6) {
-            if layout != .grid4 {
-                Image(systemName: tab.isPrivate ? "hand.raised.fill" : (tab.isSleeping ? "moon.zzz" : "globe"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 16)
-            }
-
-            Text(hideContent ? "Private Tab" : tab.title)
-                .font(.system(size: layout == .grid4 ? 10 : 13, weight: .semibold))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 2)
-
-            // Room for the X, which is drawn as an overlay above the card's gestures.
-            Color.clear.frame(width: closeHitSize - (layout == .grid4 ? 6 : 8), height: 1)
-        }
-        .padding(.leading, layout == .grid4 ? 6 : 10)
-        .frame(height: headerHeight)
-    }
-
     private var preview: some View {
         Color(.systemBackground)
             .aspectRatio(layout.previewAspectRatio, contentMode: .fit)
@@ -525,6 +1221,14 @@ private struct TabCardView: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 28))
                 .foregroundColor(.secondary)
+        } else if tab.showsFavoritesPage && tab.urlString.isEmpty {
+            // A Start Page tab: its backdrop and a few tiles, like Safari's blank-tab preview.
+            ZStack {
+                StartPageBackground(isPrivate: tab.isPrivate)
+                Image(systemName: tab.isPrivate ? "hand.raised.fill" : "star.fill")
+                    .font(.system(size: layout == .grid4 ? 16 : 28, weight: .semibold))
+                    .foregroundColor(.secondary.opacity(0.7))
+            }
         } else if let snapshot = tab.snapshot {
             Image(uiImage: snapshot)
                 .resizable()
@@ -532,11 +1236,8 @@ private struct TabCardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
             VStack(spacing: layout == .grid4 ? 4 : 8) {
-                Text(String((hostLabel.isEmpty ? tab.title : hostLabel).prefix(1)).uppercased())
-                    .font(.system(size: layout == .grid4 ? 16 : 30, weight: .bold, design: .rounded))
-                    .foregroundColor(.accentColor)
-                    .frame(width: layout == .grid4 ? 30 : 56, height: layout == .grid4 ? 30 : 56)
-                    .background(RoundedRectangle(cornerRadius: layout == .grid4 ? 7 : 12, style: .continuous).fill(Color(.secondarySystemFill)))
+                SiteIconView(urlString: tab.urlString, title: tab.title, size: layout == .grid4 ? 28 : 56,
+                             isPrivate: tab.isPrivate)
                 if !hostLabel.isEmpty && layout != .grid4 {
                     Text(hostLabel)
                         .font(.caption)

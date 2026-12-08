@@ -12,7 +12,7 @@ struct BookmarksView: View {
     private let columns = [GridItem(.adaptive(minimum: 84), spacing: 14)]
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if !bookmarksManager.bookmarks.isEmpty {
                     Section("Favorites") {
@@ -98,7 +98,7 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if filtered.isEmpty {
                     Text(searchText.isEmpty ? "No browsing history yet." : "No matching history.")
@@ -162,7 +162,7 @@ struct DownloadsView: View {
     @State private var shareURL: URL?
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 if downloadManager.downloads.isEmpty {
                     VStack(spacing: 10) {
@@ -378,7 +378,7 @@ struct ReaderModeView: View {
     @State private var fontSize: CGFloat = 17
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(article.title)
@@ -794,7 +794,7 @@ struct AllSiteSettingsView: View {
 
 // MARK: - Navigation helper
 
-/// Wraps content in a NavigationStack only when presented on its own (e.g. as a sheet).
+/// Wraps content in a NavigationStack (NavigationView on iOS 15) only when presented on its own (e.g. as a sheet).
 /// When pushed from another stack, nesting a second NavigationStack breaks the navigation bar.
 struct OptionalNavigationStack<Content: View>: View {
     let embedded: Bool
@@ -804,7 +804,7 @@ struct OptionalNavigationStack<Content: View>: View {
         if embedded {
             content()
         } else {
-            NavigationStack { content() }
+            CompatNavigationStack { content() }
         }
     }
 }

@@ -44,12 +44,18 @@ enum AppDefaults {
     static let appearance = AppAppearance.dark
 
     static func register() {
-        UserDefaults.standard.register(defaults: [
+        var defaults: [String: Any] = [
             bottomBarEnabledKey: bottomBarEnabled,
             appearanceKey: appearance.rawValue,
             WebsiteDarkMode.globalKey: WebsiteDarkMode.defaultEnabled,
-            MayoThemeKeys.preset: MayoThemeKeys.defaultPreset.rawValue
-        ])
+            MayoThemeKeys.preset: MayoThemeKeys.defaultPreset.rawValue,
+            WebViewHostView.pullToRefreshKey: WebViewHostView.pullToRefreshDefault,
+            InputAutoZoom.storageKey: InputAutoZoom.defaultEnabled
+            // `ag_cookieBannerMode` is not registered: `ContentBlockerManager` migrates the old autoconsent switch.
+        ]
+        // Liquid Glass switch (iOS 26+) and the frosted-glass style.
+        defaults.merge(GlassSettings.registeredDefaults) { current, _ in current }
+        UserDefaults.standard.register(defaults: defaults)
     }
 }
 

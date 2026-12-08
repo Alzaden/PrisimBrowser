@@ -8,9 +8,12 @@ enum SafariBarPart {
     case toolbarOnly   // toolbar only (top layout, bottom of screen)
 }
 
-/// Safari-style browser chrome: rounded address pill (gear page menu, centered domain, reload) and 5-button toolbar (AI in center).
+/// Safari-style browser chrome: rounded address pill (gear page menu, centered domain, Spark, reload) and, in the
+/// bottom layout, Safari iOS 26's floating Back and Tabs circles; the top layout keeps the 5-button toolbar.
 struct TopBarView: View {
     @ObservedObject var tab: BrowserTab
+    /// For the Tabs button's long-press menu (spaces, Tab Groups, close / move / new tab).
+    let tabManager: BrowserTabManager
     @ObservedObject var bookmarksManager: BookmarksManager
     @ObservedObject var historyManager: HistoryManager
 
@@ -38,6 +41,18 @@ struct TopBarView: View {
     /// Opens the WebExtensions manager (Site & Privacy menu).
     var onOpenExtensions: () -> Void = {}
     var onOpenTaskManager: () -> Void = {}
+    /// Bottom glass bar only: Hide Toolbar on Scroll shrank it to Safari's compact domain pill.
+    var isCollapsed: Bool = false
+    /// Bottom glass bar only: tap on the compact pill brings the full bar back.
+    var onExpand: () -> Void = {}
+    /// Bottom glass bar only: live horizontal drag on the address capsule (translation in points).
+    var onTabSwipeChanged: (CGFloat) -> Void = { _ in }
+    /// Bottom glass bar only: the drag ended (translation, predicted end translation).
+    var onTabSwipeEnded: (CGFloat, CGFloat) -> Void = { _, _ in }
+    /// Bottom glass bar only: how far the capsule currently follows a tab-switch swipe.
+    var addressSwipeOffset: CGFloat = 0
+    /// Page Tools → Hide Distracting Items.
+    var onHideDistractingItems: () -> Void = {}
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
     /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
@@ -46,11 +61,25 @@ struct TopBarView: View {
     @State private var urlInput: String = ""
     /// "Forget This Site" (page menu) waiting for confirmation.
     @State private var showForgetSiteConfirmation = false
+    /// Tabs menu → Close All N Tabs, waiting for confirmation.
+    @State private var showCloseAllTabsConfirmation = false
+    /// Tabs menu → Move to Tab Group → New Tab Group: asking for the name.
+    @State private var showNewTabGroupAlert = false
+    /// Axis of the current drag on the address capsule (decided on its first movement).
+    @State private var capsuleDragIsHorizontal: Bool?
+    /// True while a drag on the address capsule is in progress (resets itself if the system cancels the gesture).
+    /// The capsule's inner buttons stop hit-testing while it's set, so a tab swipe never opens the keyboard,
+    /// the page menu or Spark.
+    @GestureState private var isCapsuleDragging = false
+    /// Taps that land right after a capsule drag (the finger lifting inside a button that slid under it) are ignored.
+    @State private var suppressCapsuleTapsUntil = Date.distantPast
     /// Drives both the editing UI and the text field's first-responder state. (Previously a `@FocusState`
     /// gated the field's own existence, so setting it from the pill never focused anything.)
     /// Owned by `BrowserView`, whose bottom layout decides from it whether the bar rides the keyboard.
     @Binding var isURLFocused: Bool
     @Environment(\.colorScheme) private var systemColorScheme
+    /// Morphs the floating glass pieces (back / address / more ↔ compact pill ↔ editing field) on iOS 26.
+    @Namespace private var glassNamespace
 
     private var displayHost: String {
         guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else {
@@ -63,23 +92,82 @@ struct TopBarView: View {
         tab.urlString.lowercased().hasPrefix("https://")
     }
 
-    private var autocompleteSuggestions: [(title: String, url: String)] {
-        let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard isURLFocused, !q.isEmpty else { return [] }
+    /// Bookmark / history matches for the text being typed. Cached in `@State` and recomputed only when the query or
+    /// focus changes (`refreshSuggestions`): the body used to rescan every bookmark and history entry 3–4 times per
+    /// render (layout checks, the list itself and the animation value), on every keystroke.
+    @State private var autocompleteSuggestions: [AddressSuggestion] = []
 
-        var results: [(title: String, url: String)] = []
-        var seen = Set<String>()
-        for bm in bookmarksManager.bookmarks where bm.title.lowercased().contains(q) || bm.urlString.lowercased().contains(q) {
-            if seen.insert(bm.urlString).inserted { results.append((bm.title, bm.urlString)) }
+    private func refreshSuggestions() {
+        let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isURLFocused, !q.isEmpty else {
+            if !autocompleteSuggestions.isEmpty { autocompleteSuggestions = [] }
+            return
         }
-        for entry in historyManager.entries where entry.title.lowercased().contains(q) || entry.urlString.lowercased().contains(q) {
-            if seen.insert(entry.urlString).inserted { results.append((entry.title, entry.urlString)) }
+        func matches(_ text: String) -> Bool {
+            text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        var results: [AddressSuggestion] = []
+        var seen = Set<String>()
+        for bm in bookmarksManager.bookmarks where matches(bm.title) || matches(bm.urlString) {
+            if seen.insert(bm.urlString).inserted { results.append(AddressSuggestion(title: bm.title, url: bm.urlString)) }
             if results.count >= 5 { break }
         }
-        return Array(results.prefix(5))
+        if results.count < 5 {
+            for entry in historyManager.entries where matches(entry.title) || matches(entry.urlString) {
+                if seen.insert(entry.urlString).inserted {
+                    results.append(AddressSuggestion(title: entry.title, url: entry.urlString))
+                }
+                if results.count >= 5 { break }
+            }
+        }
+        if results != autocompleteSuggestions { autocompleteSuggestions = results }
     }
 
     var body: some View {
+        Group {
+            if part == .full && isBottomBar {
+                glassBottomBar
+            } else {
+                classicBar
+            }
+        }
+        // Instant lookups: warm the search engine's DNS / TLS connection as soon as the user starts typing.
+        .onChange(of: isURLFocused) { focused in
+            if focused { SearchPrewarmer.warm(for: tab) }
+            refreshSuggestions()
+        }
+        .onChange(of: urlInput) { _ in refreshSuggestions() }
+        .confirmationDialog(
+            closeAllTitle,
+            isPresented: $showCloseAllTabsConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(closeAllTitle, role: .destructive) {
+                tabManager.closeAll(in: tab.space)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .newTabGroupAlert(isPresented: $showNewTabGroupAlert) { name in
+            tabManager.createTabGroup(named: name, moving: tab.isPrivate ? [] : [tab])
+        }
+    }
+
+    private var closeAllTitle: String {
+        let n = tabManager.tabs(in: tab.space).count
+        return n == 1 ? "Close 1 Tab" : "Close All \(n) Tabs"
+    }
+
+    /// Safari's long-press menu on the Tabs button (shared by both layouts).
+    private var tabsMenuContent: some View {
+        TabsButtonMenuContent(
+            tabManager: tabManager,
+            onRequestCloseAll: { showCloseAllTabsConfirmation = true },
+            onRequestNewGroup: { _ in showNewTabGroupAlert = true }
+        )
+    }
+
+    /// Top-layout chrome (Settings → Address Bar: Top): address pill above the page, toolbar at the bottom.
+    private var classicBar: some View {
         VStack(spacing: 0) {
             if part != .toolbarOnly {
                 if isBottomBar && !autocompleteSuggestions.isEmpty {
@@ -113,6 +201,330 @@ struct TopBarView: View {
         .animation(.easeInOut(duration: 0.2), value: isURLFocused)
         // Like Safari, Private Browsing tints the chrome dark regardless of the system appearance.
         .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
+    }
+
+    // MARK: - iOS 26 Safari floating glass bar (bottom layout)
+
+    private static let glassHeight: CGFloat = 48
+    private static let morph = Animation.spring(response: 0.42, dampingFraction: 0.82)
+
+    /// Safari (iOS 26) "Compact" tab bar: a circular glass Back button, the floating glass address capsule
+    /// (gear page menu · domain · Spark AI in place of dictation · reload) and a circular glass Tabs button.
+    /// Scrolling down morphs it into the small centred domain pill; editing turns it into a search field riding
+    /// the keyboard.
+    private var glassBottomBar: some View {
+        VStack(spacing: 10) {
+            if isURLFocused && !autocompleteSuggestions.isEmpty {
+                suggestionsList
+                    .padding(.vertical, 6)
+                    .liquidGlass(.rounded(24), interactive: false)
+                    .padding(.horizontal, 14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            GlassContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if isURLFocused {
+                        editingCapsule
+                            .liquidGlassID("address", in: glassNamespace)
+                        glassCircleButton("xmark", label: "Cancel") {
+                            urlInput = tab.urlString
+                            isURLFocused = false
+                        }
+                        .liquidGlassID("trailing", in: glassNamespace)
+                    } else if isCollapsed {
+                        compactDomainPill
+                            .liquidGlassID("address", in: glassNamespace)
+                    } else {
+                        backCircle
+                            .liquidGlassID("leading", in: glassNamespace)
+                        addressCapsule
+                            .liquidGlassID("address", in: glassNamespace)
+                        tabsCircle
+                            .liquidGlassID("trailing", in: glassNamespace)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 14)
+        }
+        .animation(Self.morph, value: isCollapsed)
+        .animation(Self.morph, value: isURLFocused)
+        .animation(.easeInOut(duration: 0.2), value: autocompleteSuggestions)
+        .onAppear { urlInput = tab.urlString }
+        .onChange(of: tab.urlString) { newValue in
+            if !isURLFocused { urlInput = newValue }
+        }
+        .onChange(of: tab.id) { _ in
+            isURLFocused = false
+            urlInput = tab.urlString
+        }
+        // Like Safari, Private Browsing darkens the glass regardless of the system appearance.
+        .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
+    }
+
+    /// A 48pt circular glass control (Back, Cancel).
+    private func glassCircleButton(_ icon: String, label: String, enabled: Bool = true,
+                                   action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.6))
+                .frame(width: Self.glassHeight, height: Self.glassHeight)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .liquidGlass(.circle)
+        .accessibilityLabel(label)
+    }
+
+    private var backCircle: some View {
+        glassCircleButton("chevron.backward", label: "Back", enabled: tab.canGoBack) { tab.goBack() }
+            .contextMenu { backHistoryMenu }
+    }
+
+    /// Long-press on Back: recent pages in this tab, like Safari.
+    @ViewBuilder
+    private var backHistoryMenu: some View {
+        if let list = tab.liveWebView?.backForwardList {
+            ForEach(Array(list.backList.reversed().prefix(12).enumerated()), id: \.offset) { _, item in
+                Button {
+                    tab.liveWebView?.go(to: item)
+                } label: {
+                    Text(item.title?.isEmpty == false ? item.title! : (item.url.host ?? item.url.absoluteString))
+                }
+            }
+        }
+    }
+
+    /// Safari's floating address capsule: page menu, centred domain (tap to edit), Spark AI, reload / stop.
+    private var addressCapsule: some View {
+        HStack(spacing: 2) {
+            pageMenu
+                .padding(.leading, 6)
+                .allowsHitTesting(!isCapsuleDragging)
+
+            Button {
+                capsuleTap {
+                    urlInput = tab.urlString
+                    isURLFocused = true
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if tab.isPrivate {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                    } else if isSecure {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    Text(displayHost)
+                        .font(.system(size: 16, weight: tab.urlString.isEmpty ? .regular : .medium))
+                        .foregroundColor(tab.urlString.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .truncationMode(tab.urlString.isEmpty ? .tail : .middle)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.glassHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu { pillPasteMenu }
+            .allowsHitTesting(!isCapsuleDragging)
+            .accessibilityLabel(tab.urlString.isEmpty ? "Search or enter website name" : "Address, \(displayHost)")
+
+            if aiEnabled {
+                sparkleButton
+                    .allowsHitTesting(!isCapsuleDragging)
+            }
+
+            if !tab.urlString.isEmpty {
+                Button { capsuleTap { tab.reloadOrStop() } } label: {
+                    Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .frame(width: 34, height: Self.glassHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(!isCapsuleDragging)
+                .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
+            }
+        }
+        .padding(.trailing, 6)
+        .frame(height: Self.glassHeight)
+        // The capsule itself stays hit-testable while its buttons are switched off mid-drag, so the drag continues.
+        .contentShape(Capsule())
+        // Always present: the bar fades itself in and out (see `AddressProgressBar`). Laid along the capsule's
+        // bottom edge and clipped to the capsule, so its ends follow the rounded corners.
+        .overlay {
+            AddressProgressBar(progressState: tab.progressState)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 1)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .clipShape(Capsule())
+        }
+        .liquidGlass(.capsule)
+        // Follows a tab-switch swipe (the page slides with it in `BrowserView`).
+        .offset(x: addressSwipeOffset)
+        // Safari gestures on the address bar: drag sideways to slide between tabs (live, rubber-banded at the ends),
+        // swipe up for the tab overview. Global space, since the capsule itself moves with the finger.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .updating($isCapsuleDragging) { _, dragging, _ in dragging = true }
+                .onChanged { value in
+                    if capsuleDragIsHorizontal == nil {
+                        let dx = abs(value.translation.width), dy = abs(value.translation.height)
+                        capsuleDragIsHorizontal = dx > dy * 1.2
+                    }
+                    if capsuleDragIsHorizontal == true { onTabSwipeChanged(value.translation.width) }
+                }
+                .onEnded { value in
+                    suppressCapsuleTapsUntil = Date().addingTimeInterval(0.35)
+                    let horizontal = capsuleDragIsHorizontal
+                    capsuleDragIsHorizontal = nil
+                    let dx = value.translation.width, dy = value.translation.height
+                    if horizontal == true {
+                        onTabSwipeEnded(dx, value.predictedEndTranslation.width)
+                    } else if dy < -40, abs(dy) > abs(dx) * 1.5 {
+                        onOpenTabSwitcher()
+                    }
+                }
+        )
+        .onChange(of: isCapsuleDragging) { dragging in
+            if dragging {
+                // Lifting the finger can land a tap in whichever button slid under it.
+                suppressCapsuleTapsUntil = .distantFuture
+                return
+            }
+            suppressCapsuleTapsUntil = Date().addingTimeInterval(0.35)
+            // The system cancelled the drag (no `onEnded`): snap the capsule and page back.
+            DispatchQueue.main.async {
+                if capsuleDragIsHorizontal != nil {
+                    let wasHorizontal = capsuleDragIsHorizontal == true
+                    capsuleDragIsHorizontal = nil
+                    if wasHorizontal { onTabSwipeEnded(0, 0) }
+                }
+            }
+        }
+    }
+
+    /// Runs a capsule button's action only for a clean tap, never at the end of a swipe across the capsule.
+    private func capsuleTap(_ action: () -> Void) {
+        guard !isCapsuleDragging, Date() >= suppressCapsuleTapsUntil else { return }
+        action()
+    }
+
+    /// Spark AI in the spot Safari keeps for dictation.
+    private var sparkleButton: some View {
+        Button { capsuleTap(onToggleAgentDrawer) } label: {
+            Image(systemName: "sparkles")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(
+                    isAgentActive
+                        ? AnyShapeStyle(Color.accentColor)
+                        : AnyShapeStyle(LinearGradient(colors: [.cyan, .blue, .purple],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                )
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: Self.glassHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Spark AI")
+        .accessibilityIdentifier("SparkleButton")
+    }
+
+    /// The minimised bar: a small centred glass pill with the site's name. Tapping it expands the bar again.
+    private var compactDomainPill: some View {
+        Button(action: onExpand) {
+            HStack(spacing: 5) {
+                if tab.isPrivate {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                } else if isSecure {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+                Text(displayHost)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 34)
+            .frame(maxWidth: 220)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .overlay {
+            AddressProgressBar(progressState: tab.progressState)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 0.5)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .clipShape(Capsule())
+        }
+        .liquidGlass(.capsule)
+        .accessibilityLabel("Show Toolbar, \(displayHost)")
+    }
+
+    /// Editing: a wide glass search capsule above the keyboard.
+    private var editingCapsule: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(.secondary)
+            AddressTextField(
+                text: $urlInput,
+                isEditing: $isURLFocused,
+                placeholder: "Search or enter website name",
+                onSubmit: { go(to: $0) }
+            )
+            if aiEnabled {
+                Button {
+                    isURLFocused = false
+                    onToggleAgentDrawer()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(LinearGradient(colors: [.cyan, .blue, .purple],
+                                                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 30, height: Self.glassHeight)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Spark AI")
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .frame(height: Self.glassHeight)
+        .liquidGlass(.capsule)
+    }
+
+    /// Safari's circular glass Tabs button: a tap opens the tab overview; press and hold for the Tabs menu
+    /// (Private / N Tabs / Tab Groups, Close All, Close This Tab, Move to Tab Group, New Private Tab, New Tab).
+    private var tabsCircle: some View {
+        Menu {
+            tabsMenuContent
+        } label: {
+            Image(systemName: "square.on.square")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(.primary)
+                .frame(width: Self.glassHeight, height: Self.glassHeight)
+                .contentShape(Circle())
+        } primaryAction: {
+            onOpenTabSwitcher()
+        }
+        .compatFixedMenuOrder()
+        .liquidGlass(.circle)
+        .accessibilityLabel("Tabs, \(tabCount) \(tabCount == 1 ? "tab" : "tabs")")
+        .accessibilityHint("Press and hold for tab options")
+        .accessibilityIdentifier("TabsButton")
     }
 
     // MARK: - Address Pill
@@ -169,11 +581,13 @@ struct TopBarView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 46)
-
-                if tab.isLoading && !isURLFocused {
-                    // Observes only the tab's progress, so progress ticks don't re-render the whole bar.
-                    AddressProgressBar(progressState: tab.progressState)
-                        .padding(.horizontal, 14)
+                // Observes only the tab's progress, so progress ticks don't re-render the whole bar; it fades itself
+                // in and out with the load. An overlay, so it never changes the field's height.
+                .overlay(alignment: .bottom) {
+                    if !isURLFocused {
+                        AddressProgressBar(progressState: tab.progressState)
+                            .padding(.horizontal, 14)
+                    }
                 }
             }
             .background(
@@ -228,51 +642,63 @@ struct TopBarView: View {
 
     // MARK: - Page Menu (gear)
 
-    /// Kept short (9 rows) so it opens fully on screen from the bottom bar instead of scrolling: quick page
-    /// actions, then two sub-menus (Page Tools, Site & Privacy), then Share / Copy Link / Downloads / Settings.
+    /// The gear menu holds every page, library and settings action: Share / Copy Link / Bookmark as a compact row,
+    /// Page Tools (Hide Distracting Items, Find, Reader, Translate, Zoom, Desktop Site, Website Settings, Userscripts,
+    /// Anti-Anti-Adblock…), Site & Privacy, the library (Bookmarks, History, Downloads), Task Manager and Settings.
     private var pageMenu: some View {
         Menu {
             Section {
-                Button(action: onOpenFindInPage) {
-                    Label("Find on Page", systemImage: "doc.text.magnifyingglass")
+                ControlGroup {
+                    Button(action: onSharePage) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(tab.urlString.isEmpty)
+                    Button {
+                        // Local-only (no Universal Clipboard) and expires after 2 minutes.
+                        SecurePasteboard.copyLink(tab.urlString)
+                    } label: {
+                        Label("Copy Link", systemImage: "link")
+                    }
+                    .disabled(tab.urlString.isEmpty)
+                    Button {
+                        bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
+                    } label: {
+                        let saved = bookmarksManager.isBookmarked(tab.urlString)
+                        Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.fill" : "bookmark")
+                    }
+                    .disabled(tab.urlString.isEmpty)
                 }
-                Button(action: onOpenReaderMode) {
-                    Label("Show Reader", systemImage: "doc.plaintext")
-                }
-                translateMenu
             }
 
             Section {
+                if tab.canGoForward {
+                    Button { tab.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
+                }
                 pageToolsMenu
                 sitePrivacyMenu
             }
 
             Section {
-                Button(action: onSharePage) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                .disabled(tab.urlString.isEmpty)
-                Button {
-                    // Local-only (no Universal Clipboard) and expires after 2 minutes.
-                    SecurePasteboard.copyLink(tab.urlString)
-                } label: {
-                    Label("Copy Link", systemImage: "link")
-                }
-                Button(action: onOpenDownloads) {
-                    Label("Downloads", systemImage: "arrow.down.circle")
-                }
-                Button(action: onOpenSettings) {
-                    Label("Browser Settings", systemImage: "gearshape")
-                }
+                Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
+                Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
+                Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+            }
+
+            Section {
+                Button(action: onOpenTaskManager) { Label("Task Manager", systemImage: "cpu") }
+                Button(action: onOpenSettings) { Label("Browser Settings", systemImage: "gearshape") }
             }
         } label: {
             Image(systemName: tab.isDesktopMode ? "desktopcomputer" : "gearshape")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode ? .accentColor : .primary)
-                .frame(width: 32, height: 36)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode || tab.isHidingDistractions ? .accentColor : .primary)
+                .frame(width: isBottomBar ? 36 : 32, height: 36)
+                .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) { BlockedCountBadge(count: tab.blockedCount) }
         }
+        .compatFixedMenuOrder()
         .accessibilityLabel("Page Menu")
+        .accessibilityIdentifier("PageMenuButton")
         .confirmationDialog(
             "Forget \(tab.currentPageHost.flatMap { SiteContentBlocking.site(of: $0) } ?? "This Site")?",
             isPresented: $showForgetSiteConfirmation,
@@ -325,42 +751,72 @@ struct TopBarView: View {
         }
     }
 
-    /// Page Tools sub-menu: desktop/mobile site, zoom and fullscreen.
+    /// Page Tools sub-menu: Hide Distracting Items, Find on Page, Reader, Translate, Zoom, Desktop / Mobile site,
+    /// Fullscreen, Website Settings, Userscripts and the per-site Anti-Anti-Adblock switch.
     private var pageToolsMenu: some View {
         Menu {
-            Button(action: { tab.toggleDesktopMode() }) {
-                Label(tab.isDesktopMode ? "Request Mobile Website" : "Request Desktop Website",
-                      systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer")
+            Section {
+                Button(action: onHideDistractingItems) {
+                    Label("Hide Distracting Items", systemImage: "eye.slash")
+                }
+                .disabled(tab.urlString.isEmpty || tab.showsFavoritesPage)
+                Button(action: onOpenFindInPage) {
+                    Label("Find on Page", systemImage: "doc.text.magnifyingglass")
+                }
+                Button(action: onOpenReaderMode) {
+                    Label("Show Reader", systemImage: "doc.plaintext")
+                }
+                translateMenu
             }
-            Menu {
-                ForEach(PageZoomScript.levels, id: \.self) { level in
-                    Button {
-                        tab.setPageZoom(level)
-                    } label: {
-                        if abs(level - tab.pageZoom) < 0.001 {
-                            Label(PageZoomScript.percentLabel(level), systemImage: "checkmark")
-                        } else {
-                            Text(PageZoomScript.percentLabel(level))
+            Section {
+                Menu {
+                    ForEach(PageZoomScript.levels, id: \.self) { level in
+                        Button {
+                            tab.setPageZoom(level)
+                        } label: {
+                            if abs(level - tab.pageZoom) < 0.001 {
+                                Label(PageZoomScript.percentLabel(level), systemImage: "checkmark")
+                            } else {
+                                Text(PageZoomScript.percentLabel(level))
+                            }
                         }
                     }
+                } label: {
+                    Label("Page Zoom (\(PageZoomScript.percentLabel(tab.pageZoom)))", systemImage: "textformat.size")
                 }
-            } label: {
-                Label("Page Zoom (\(PageZoomScript.percentLabel(tab.pageZoom)))", systemImage: "textformat.size")
+                Button(action: { tab.toggleDesktopMode() }) {
+                    Label(tab.isDesktopMode ? "Request Mobile Website" : "Request Desktop Website",
+                          systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer")
+                }
+                Button {
+                    BrowserChromeState.shared.enterFullscreen()
+                } label: {
+                    Label("Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
             }
-            Button {
-                BrowserChromeState.shared.enterFullscreen()
-            } label: {
-                Label("Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-            Button(action: onOpenTaskManager) {
-                Label("Task Manager", systemImage: "cpu")
+            Section {
+                Button(action: onOpenSiteSettings) {
+                    Label("Website Settings", systemImage: "gearshape.2")
+                }
+                Button(action: onOpenUserscripts) {
+                    Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
+                }
+                // Per site (this host only); reloads the tab so the script runs before the site's own code.
+                if tab.currentPageHost != nil, tab.siteSettingsManager != nil {
+                    Toggle(isOn: Binding(
+                        get: { tab.isAntiAdblockEnabledForCurrentSite },
+                        set: { tab.setAntiAdblockForCurrentSite($0) }
+                    )) {
+                        Label("Anti-Anti-Adblock (Experimental)", systemImage: "shield.slash")
+                    }
+                }
             }
         } label: {
             Label("Page Tools", systemImage: "wrench.and.screwdriver")
         }
     }
 
-    /// Site & Privacy sub-menu: per-site dark mode, ad & tracker blocking, history, site settings and userscripts.
+    /// Site & Privacy sub-menu: per-site dark mode, Forget in History, extensions, and ad & tracker blocking.
     private var sitePrivacyMenu: some View {
         Menu {
             Section {
@@ -379,12 +835,6 @@ struct TopBarView: View {
                     )) {
                         Label("Forget \(site) in History", systemImage: "clock.badge.xmark")
                     }
-                }
-                Button(action: onOpenSiteSettings) {
-                    Label("Website Settings", systemImage: "gearshape.2")
-                }
-                Button(action: onOpenUserscripts) {
-                    Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
                 }
                 Button(action: onOpenExtensions) {
                     Label("Extensions", systemImage: "puzzlepiece.extension.fill")
@@ -418,7 +868,7 @@ struct TopBarView: View {
                         )
                         .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
                 }
-                .accessibilityLabel("Sparkle AI")
+                .accessibilityLabel("Spark AI")
             }
 
             Button(action: onOpenBookmarks) {
@@ -444,12 +894,7 @@ struct TopBarView: View {
                     .font(.system(size: 21, weight: .regular))
                     .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
             }
-            .contextMenu {
-                Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square.on.square") }
-                Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
-                Divider()
-                Button(role: .destructive, action: onCloseTab) { Label("Close This Tab", systemImage: "xmark") }
-            }
+            .contextMenu { tabsMenuContent }
             .accessibilityLabel("Tabs (\(tabCount))")
         }
         .foregroundColor(.accentColor)
@@ -512,20 +957,88 @@ struct TopBarView: View {
     ]
 }
 
+/// One address-bar autocomplete row (a bookmark or history match).
+struct AddressSuggestion: Equatable {
+    let title: String
+    let url: String
+}
+
 // MARK: - Loading progress bar
 
-/// The 2.5pt loading bar under the address pill. It alone observes `TabProgressState`, so progress updates
-/// re-render just this view rather than the whole `TopBarView`.
+/// Safari's loading bar under the address pill. It alone observes `TabProgressState`, so progress updates
+/// re-render just this view rather than the whole `TopBarView`. It stays in the hierarchy at all times and
+/// manages its own visibility: the fill eases out towards each new progress value, and when the load ends
+/// (progress reaches 1, `didFinish`, stop or failure) it runs to 100% and then fades out, instead of lingering
+/// or vanishing mid-stride.
 private struct AddressProgressBar: View {
     @ObservedObject var progressState: TabProgressState
+    /// The fill fraction on screen (animated towards `progressState.progress`).
+    @State private var shown: Double = 0
+    @State private var opacity: Double = 0
+    /// Bumped on every load start / finish so a pending fade-out from an earlier load can't hide a newer one.
+    @State private var generation = 0
+
+    private static let height: CGFloat = 2.5
 
     var body: some View {
         GeometryReader { geo in
-            Rectangle()
+            Capsule()
                 .fill(Color.accentColor)
-                .frame(width: geo.size.width * max(0.05, progressState.progress), height: 2.5)
+                .frame(width: max(Self.height, geo.size.width * shown), height: Self.height)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 2.5)
+        .frame(height: Self.height)
+        .clipShape(Capsule())
+        .opacity(opacity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            if progressState.isLoading && progressState.progress < 1 { begin(at: progressState.progress) }
+        }
+        .onChange(of: progressState.isLoading) { loading in
+            if loading { begin(at: progressState.progress) } else { finish() }
+        }
+        .onChange(of: progressState.progress) { progress in
+            if progress >= 1 {
+                finish()
+            } else if progressState.isLoading {
+                if opacity == 0 || progress < shown - 0.2 {
+                    begin(at: progress) // a new load restarted the progress
+                } else if progress > shown {
+                    withAnimation(.easeOut(duration: 0.35)) { shown = progress }
+                }
+            }
+        }
+    }
+
+    /// A load started: show the bar from the left edge (no animation back from a previous 100%).
+    private func begin(at progress: Double) {
+        generation += 1
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            shown = 0
+            opacity = 1
+        }
+        withAnimation(.easeOut(duration: 0.35)) { shown = max(0.08, min(progress, 0.95)) }
+    }
+
+    /// The load finished (or stopped): run to 100%, then fade out and reset.
+    private func finish() {
+        guard opacity > 0 else { return }
+        generation += 1
+        let finishing = generation
+        withAnimation(.easeOut(duration: 0.22)) { shown = 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            guard generation == finishing else { return }
+            withAnimation(.easeOut(duration: 0.3)) { opacity = 0 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                guard generation == finishing else { return }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { shown = 0 }
+            }
+        }
     }
 }
 

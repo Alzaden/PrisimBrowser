@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Shared Sparkle branding.
+/// Shared Spark branding.
 enum MayoStyle {
     static let gradient = LinearGradient(
         colors: [Color(red: 0.58, green: 0.38, blue: 0.98), Color(red: 0.24, green: 0.52, blue: 1.0)],
@@ -22,7 +22,7 @@ enum MayoStyle {
     static let siriRing = AngularGradient(colors: siriColors, center: .center)
 }
 
-/// Gradient "Sparkle" badge used in the AI center header and status pill.
+/// Gradient "Spark" badge used in the AI center header and status pill.
 struct MayoBadge: View {
     var size: CGFloat = 34
     var gradient: LinearGradient = MayoStyle.gradient
@@ -39,7 +39,7 @@ struct MayoBadge: View {
     }
 }
 
-/// Sparkle AI center: translucent Siri-style glass panel with provider/model menu, page context,
+/// Spark AI center: translucent Siri-style glass panel with provider/model menu, page context,
 /// step/answer view and a voice-enabled composer whose `+` menu holds Browser Use and saved prompts.
 struct AgentDrawerView: View {
     @Binding var promptText: String
@@ -144,7 +144,7 @@ struct AgentDrawerView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Saved prompts appear in the + menu of the Sparkle text bar.")
+            Text("Saved prompts appear in the + menu of the Spark text bar.")
         }
     }
 
@@ -198,15 +198,17 @@ struct AgentDrawerView: View {
         .clipShape(Self.panelShape)
     }
 
-    /// Glowing rim using the active theme's palette.
+    /// Rim using the active theme's palette: a hairline, plus a soft glow scaled by `rimGlow`.
     private func glassBorder(_ theme: MayoThemeResolved) -> some View {
         ZStack {
+            if theme.rimGlow > 0 {
+                Self.panelShape
+                    .strokeBorder(theme.rimGradient, lineWidth: 2.5)
+                    .blur(radius: 5)
+                    .opacity((colorScheme == .dark ? 0.75 : 0.55) * theme.rimGlow)
+            }
             Self.panelShape
-                .strokeBorder(theme.rimGradient, lineWidth: 2.5)
-                .blur(radius: 5)
-                .opacity(colorScheme == .dark ? 0.75 : 0.55)
-            Self.panelShape
-                .strokeBorder(theme.rimGradient, lineWidth: 1.25)
+                .strokeBorder(theme.rimGradient, lineWidth: theme.rimGlow < 1 ? 1 : 1.25)
                 .opacity(colorScheme == .dark ? 0.9 : 0.8)
         }
         .allowsHitTesting(false)
@@ -219,7 +221,7 @@ struct AgentDrawerView: View {
             MayoBadge(gradient: theme.badgeGradient, tint: theme.tint)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Sparkle")
+                Text("Spark")
                     .font(.headline.weight(.bold))
                     .foregroundColor(theme.textColor)
                 HStack(spacing: 4) {
@@ -261,11 +263,11 @@ struct AgentDrawerView: View {
                 }
             }
 
-            headerButton("gearshape", isActive: false, label: "Sparkle AI Settings", theme: theme) {
+            headerButton("gearshape", isActive: false, label: "Spark AI Settings", theme: theme) {
                 onOpenSettings()
             }
 
-            headerButton("xmark", isActive: false, label: "Close Sparkle", theme: theme) {
+            headerButton("xmark", isActive: false, label: "Close Spark", theme: theme) {
                 speechManager.stopRecording()
                 onDismiss()
             }
@@ -345,7 +347,7 @@ struct AgentDrawerView: View {
             .padding(.vertical, 6)
             .background(theme.tint.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
         }
-        .accessibilityLabel("Sparkle AI model:\(config.provider.displayName), \(selectedModelDisplayName)")
+        .accessibilityLabel("Spark AI model:\(config.provider.displayName), \(selectedModelDisplayName)")
     }
 
     // MARK: - Chat thread
@@ -459,7 +461,7 @@ struct AgentDrawerView: View {
     /// Live progress: animated sparkle dots plus the controller's current status, with a Stop control.
     private func thinkingIndicator(_ theme: MayoThemeResolved) -> some View {
         HStack(spacing: 8) {
-            ThinkingDots()
+            ThinkingDots(gradient: theme.badgeGradient)
             Text(controller.statusText.isEmpty ? "Thinking..." : controller.statusText)
                 .font(.footnote)
                 .foregroundColor(theme.secondaryTextColor)
@@ -476,7 +478,7 @@ struct AgentDrawerView: View {
                     .background(Circle().fill(Color(.tertiarySystemFill)))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop Sparkle Agent")
+            .accessibilityLabel("Stop Spark Agent")
         }
         .padding(.top, 2)
     }
@@ -548,12 +550,22 @@ struct AgentDrawerView: View {
 
     // MARK: - Composer
 
+    /// Grows to 4 lines on iOS 16+; a single-line field on iOS 15 (where Return submits via `.onSubmit`).
+    @ViewBuilder
+    private var promptField: some View {
+        if #available(iOS 16.0, *) {
+            TextField("Ask Spark or tell it what to do...", text: $promptText, axis: .vertical)
+                .lineLimit(1...4)
+        } else {
+            TextField("Ask Spark or tell it what to do...", text: $promptText)
+        }
+    }
+
     private func composer(_ theme: MayoThemeResolved) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
-            plusMenu
+            plusMenu(theme)
 
-            TextField("Ask Sparkle or tell it what to do...", text: $promptText, axis: .vertical)
-                .lineLimit(1...4)
+            promptField
                 .font(.body)
                 .foregroundColor(theme.textColor)
                 .focused($isPromptFocused)
@@ -582,7 +594,7 @@ struct AgentDrawerView: View {
             }
             .buttonStyle(.plain)
             .disabled(trimmedPrompt.isEmpty)
-            .accessibilityLabel("Run Sparkle Agent")
+            .accessibilityLabel("Run Spark Agent")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
@@ -597,7 +609,7 @@ struct AgentDrawerView: View {
     }
 
     /// `+` inside the text bar: Browser Use toggle, saved prompts, and Add Prompt.
-    private var plusMenu: some View {
+    private func plusMenu(_ theme: MayoThemeResolved) -> some View {
         Menu {
             Toggle(isOn: $browserUseEnabled) {
                 Label("Browser Use", systemImage: "globe")
@@ -646,7 +658,7 @@ struct AgentDrawerView: View {
                 .frame(width: 36, height: 36)
                 .background {
                     if browserUseEnabled {
-                        Circle().fill(MayoStyle.gradient)
+                        Circle().fill(theme.badgeGradient)
                     } else {
                         Circle().fill(Color(.tertiarySystemFill))
                     }
@@ -655,14 +667,14 @@ struct AgentDrawerView: View {
                     if browserUseEnabled {
                         Image(systemName: "globe")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(MayoStyle.tint)
+                            .foregroundColor(theme.tint)
                             .frame(width: 14, height: 14)
                             .background(Circle().fill(Color(.systemBackground)))
                             .offset(x: 3, y: -3)
                     }
                 }
         }
-        .menuOrder(.fixed)
+        .compatFixedMenuOrder()
         .accessibilityLabel("Prompts and Browser Use")
         .accessibilityValue(browserUseEnabled ? "Browser Use on" : "Browser Use off")
     }
@@ -836,7 +848,7 @@ struct AgentDrawerView: View {
     }
 }
 
-/// Caches inline-Markdown `AttributedString`s for Sparkle replies, keyed by message ID plus a hash of the text so
+/// Caches inline-Markdown `AttributedString`s for Spark replies, keyed by message ID plus a hash of the text so
 /// a reply that is still streaming is re-parsed whenever its content changes.
 private final class SparkleMarkdownCache {
     private struct Entry {
@@ -862,15 +874,16 @@ private final class SparkleMarkdownCache {
     }
 }
 
-/// Three softly pulsing gradient dots shown while Sparkle is working.
+/// Three softly pulsing gradient dots shown while Spark is working.
 private struct ThinkingDots: View {
+    var gradient: LinearGradient = MayoStyle.gradient
     @State private var animating = false
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(0..<3) { index in
                 Circle()
-                    .fill(MayoStyle.gradient)
+                    .fill(gradient)
                     .frame(width: 6, height: 6)
                     .scaleEffect(animating ? 1.0 : 0.55)
                     .opacity(animating ? 1.0 : 0.4)
@@ -881,6 +894,6 @@ private struct ThinkingDots: View {
             }
         }
         .onAppear { animating = true }
-        .accessibilityLabel("Sparkle is thinking")
+        .accessibilityLabel("Spark is thinking")
     }
 }

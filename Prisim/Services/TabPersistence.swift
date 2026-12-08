@@ -8,6 +8,8 @@ struct PersistedTab: Codable, Equatable {
     var url: String
     var title: String
     var isEssential: Bool
+    /// The Tab Group the tab belongs to (absent in sessions saved before Tab Groups).
+    var groupID: UUID?
 }
 
 /// The open regular tabs, in order, and the selected one. Private tabs are never saved.
@@ -15,6 +17,8 @@ struct PersistedTabSession: Codable, Equatable {
     var version: Int = 1
     var selectedID: UUID?
     var tabs: [PersistedTab]
+    /// Tab Groups, in order (absent in sessions saved before Tab Groups).
+    var groups: [TabGroup]?
 }
 
 /// Settings > Customization > On App Launch (`ag_startupBehavior`). Applied only when tabs are restored at launch.
@@ -23,6 +27,8 @@ enum StartupBehavior: String, CaseIterable, Identifiable {
     case lastPage
     /// Restore the saved regular tabs and focus the last active one, but show the start page in it.
     case lastTab
+    /// Restore the saved regular tabs (asleep) and open and focus a fresh tab showing Favorites (no website loads).
+    case favorites
     /// Restore the saved regular tabs (asleep) and open and focus a fresh new tab.
     case newTab
 
@@ -38,6 +44,7 @@ enum StartupBehavior: String, CaseIterable, Identifiable {
         switch self {
         case .lastPage: return "Open to Last Page / Tabs"
         case .lastTab: return "Open to Same Tab, Home"
+        case .favorites: return "Open to Favorites"
         case .newTab: return "Open to a New Tab"
         }
     }
@@ -75,8 +82,8 @@ final class TabSessionStore {
 
     /// The saved regular tabs, every one asleep except the selected one; nil when there's no usable saved session.
     /// With `.lastTab`, the selected tab keeps its place but opens the start page instead of its saved page.
-    /// (`.newTab` is applied by `BrowserTabManager`, which adds the fresh tab.)
-    static func restoreTabs(behavior: StartupBehavior = .lastPage) -> (tabs: [BrowserTab], activeID: UUID)? {
+    /// (`.newTab` / `.favorites` are applied by `BrowserTabManager`, which adds the fresh tab.)
+    static func restoreTabs(behavior: StartupBehavior = .lastPage) -> (tabs: [BrowserTab], activeID: UUID, groups: [TabGroup])? {
         guard let file = fileURL,
               let data = try? Data(contentsOf: file),
               let session = try? JSONDecoder().decode(PersistedTabSession.self, from: data)
@@ -95,12 +102,15 @@ final class TabSessionStore {
         // A selection that no longer exists (or was never a saved regular tab) falls back to the last regular tab.
         let activeID = session.selectedID.flatMap { id in valid.first(where: { $0.saved.id == id })?.saved.id } ?? last.saved.id
 
+        let groups = session.groups ?? []
+        let groupIDs = Set(groups.map(\.id))
         var tabs: [BrowserTab] = []
         for (saved, url) in valid {
             if behavior == .lastTab && saved.id == activeID {
                 // Same tab, but on the start page (the app's new-tab page), not the saved page.
                 let tab = BrowserTab(isPrivate: false, deferInitialLoad: true, id: saved.id)
                 tab.isEssential = saved.isEssential
+                tab.groupID = saved.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
                 tabs.append(tab)
                 continue
             }
@@ -108,7 +118,9 @@ final class TabSessionStore {
             let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { tab.title = title }
             tab.isEssential = saved.isEssential
-            tab.snapshot = loadSnapshot(for: saved.id)
+            tab.groupID = saved.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
+            // Previews are no longer read here (one synchronous file read per saved tab, on the main thread, during
+            // launch); `BrowserTabManager` loads them off the main thread right after restoring.
             // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
             tab.replaysSavedAddress = true
             tabs.append(tab)
@@ -123,12 +135,14 @@ final class TabSessionStore {
                 tab.lastSelectedAt = now.addingTimeInterval(-Double(tabs.count - offset))
             }
         }
-        return (tabs, activeID)
+        return (tabs, activeID, groups)
     }
 
-    /// Remembers the previews that came from disk, so they aren't written back unchanged.
+    /// Remembers the previews that are on disk for restored tabs, so they aren't written back unchanged once
+    /// `BrowserTabManager.reloadMissingSnapshots()` reads them in (that doesn't bump `snapshotVersion`). A tab with
+    /// no saved preview has no image, so nothing is written for it until a new preview is captured (version bump).
     func noteRestored(_ tabs: [BrowserTab]) {
-        for tab in tabs where tab.snapshot != nil {
+        for tab in tabs {
             writtenSnapshots[tab.id] = tab.snapshotVersion
         }
     }
@@ -175,11 +189,12 @@ final class TabSessionStore {
         let ids = Set(regular.map(\.id))
         observers = observers.filter { ids.contains($0.key) }
         for tab in regular where observers[tab.id] == nil {
-            observers[tab.id] = Publishers.Merge4(
+            observers[tab.id] = Publishers.Merge5(
                 tab.$title.map { _ in () },
                 tab.$urlString.map { _ in () },
                 tab.$isEssential.map { _ in () },
-                tab.$snapshot.map { _ in () }
+                tab.$snapshot.map { _ in () },
+                tab.$groupID.map { _ in () }
             )
             .sink { [weak self, weak manager] _ in
                 Task { @MainActor [weak self, weak manager] in
@@ -208,7 +223,8 @@ final class TabSessionStore {
         var entries: [PersistedTab] = []
         for tab in regular {
             guard let url = tab.restorableURL, Self.isRestorable(url) else { continue }
-            entries.append(PersistedTab(id: tab.id, url: url.absoluteString, title: tab.title, isEssential: tab.isEssential))
+            entries.append(PersistedTab(id: tab.id, url: url.absoluteString, title: tab.title,
+                                       isEssential: tab.isEssential, groupID: tab.groupID))
         }
         let keep = Set(entries.map(\.id))
 
@@ -229,7 +245,8 @@ final class TabSessionStore {
         }
         writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
 
-        let session = PersistedTabSession(selectedID: selectedID, tabs: entries)
+        let session = PersistedTabSession(selectedID: selectedID, tabs: entries,
+                                          groups: manager.tabGroups.isEmpty ? nil : manager.tabGroups)
         let sessionChanged = session != lastSaved
         guard sessionChanged || !snapshotWrites.isEmpty else { return }
         lastSaved = session
