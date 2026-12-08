@@ -716,6 +716,8 @@ final class ContentBlockerManager: ObservableObject {
         if #unavailable(iOS 16.0) {
             controller.addUserScript(LegacyWebKitPolyfills.userScript)
         }
+        // iOS < 16.4 polyfills + CSS compat bridge (nothing on 16.4+), and JS error capture while Diagnostics is on.
+        WebCompatibility.install(on: controller)
 
         controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
         if let consent = activeConsentMainFrame() {
@@ -766,6 +768,12 @@ final class ContentBlockerManager: ObservableObject {
             controller.addUserScript(darkMode)
         }
         GeolocationPrePrompt.install(on: controller)
+    }
+
+    /// Diagnostics logging was switched on/off: tabs re-attach their scripts (with or without JS error capture).
+    func diagnosticsSettingDidChange() {
+        configuredControllers.removeAll()
+        onSettingsChanged?()
     }
 
     /// The per-site exceptions (`SiteContentBlocking.disabledSites`) changed. Their list is baked into the autoconsent
@@ -3101,7 +3109,7 @@ enum LegacyWebKitPolyfills {
     return hasOwnProperty.call(toObject(object, 'Object.hasOwn'), key);
   });
 
-  // Array.prototype: at, findLast, findLastIndex, toReversed, toSorted, toSpliced, with
+  // Array.prototype: at, findLast, findLastIndex (toReversed/toSorted/toSpliced/with: Pre164WebKitPolyfills)
   var AP = Array.prototype;
   var arrayMethods = {
     at: function (index) {
@@ -3125,33 +3133,6 @@ enum LegacyWebKitPolyfills {
         if (predicate.call(arguments[1], o[i], i, o)) return i;
       }
       return -1;
-    },
-    toReversed: function () {
-      var o = toObject(this, 'Array.prototype.toReversed');
-      var len = lengthOf(o);
-      var a = new Array(len);
-      for (var i = 0; i < len; i++) a[i] = o[len - 1 - i];
-      return a;
-    },
-    toSorted: function (compare) {
-      if (compare !== undefined) requireCallable(compare, 'Array.prototype.toSorted');
-      var o = toObject(this, 'Array.prototype.toSorted');
-      return copyOf(o, lengthOf(o)).sort(compare);
-    },
-    toSpliced: function (start, skipCount) {
-      var o = toObject(this, 'Array.prototype.toSpliced');
-      var a = copyOf(o, lengthOf(o));
-      AP.splice.apply(a, arguments);
-      return a;
-    },
-    with: function (index, value) {
-      var o = toObject(this, 'Array.prototype.with');
-      var len = lengthOf(o);
-      var k = relativeIndex(index, len);
-      if (k < 0 || k >= len) throw new RangeError('Array.prototype.with: index out of range');
-      var a = copyOf(o, len);
-      a[k] = value;
-      return a;
     }
   };
   Object.keys(arrayMethods).forEach(function (name) {
@@ -3306,20 +3287,8 @@ enum LegacyWebKitPolyfills {
     });
   }
 
-  // AbortSignal.timeout / AbortSignal.any
+  // AbortSignal.any (AbortSignal.timeout: Pre164WebKitPolyfills)
   if (typeof AbortSignal === 'function' && typeof AbortController === 'function') {
-    var makeDOMException = function (message, name) {
-      try { return new DOMException(message, name); } catch (e) { var error = new Error(message); error.name = name; return error; }
-    };
-    def(AbortSignal, 'timeout', function (milliseconds) {
-      var ms = Number(milliseconds);
-      if (!isFinite(ms) || ms < 0) throw new TypeError('AbortSignal.timeout: invalid timeout');
-      var controller = new AbortController();
-      setTimeout(function () {
-        controller.abort(makeDOMException('The operation timed out.', 'TimeoutError'));
-      }, ms);
-      return controller.signal;
-    });
     def(AbortSignal, 'any', function (signals) {
       var controller = new AbortController();
       var list = Array.from(signals);
@@ -3440,19 +3409,6 @@ enum LegacyWebKitPolyfills {
         return eachOwn(self, function (key) { return !record.has(key); });
       }
       return record.each(function (key) { return !setHas.call(self, key); });
-    });
-  }
-
-  // URL.canParse
-  if (typeof URL === 'function') {
-    def(URL, 'canParse', function (url) {
-      try {
-        if (arguments.length > 1 && arguments[1] !== undefined) new URL(String(url), String(arguments[1]));
-        else new URL(String(url));
-        return true;
-      } catch (e) {
-        return false;
-      }
     });
   }
 })();

@@ -179,6 +179,119 @@ final class DiagnosticsManager: @unchecked Sendable {
         return events
     }
 
+    // MARK: - WebKit & page errors
+
+    /// Counts for the report's "Web Compatibility" health block (counts only: never URLs or hosts).
+    struct WebCounters {
+        var navigationFailures = 0
+        var contentProcessTerminations = 0
+        var javaScriptErrors = 0
+        var stylesheetsChecked = 0
+        var stylesheetsRewritten = 0
+        var stylesheetRulesRewritten = 0
+        var stylesheetsInjected = 0
+        var stylesheetsBlockedByCSP = 0
+        var stylesheetFetchFailures = 0
+        var stylesheetsSkipped = 0
+    }
+
+    private var webCounters = WebCounters()
+
+    var webCompatCounters: WebCounters {
+        lock.lock(); defer { lock.unlock() }
+        return webCounters
+    }
+
+    private func updateCounters(_ update: (inout WebCounters) -> Void) {
+        lock.lock()
+        update(&webCounters)
+        lock.unlock()
+    }
+
+    /// Cancellations and policy-interrupted loads (downloads, a navigation replaced by another) are normal: not logged.
+    static func isRoutineNavigationError(_ error: NSError) -> Bool {
+        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return true }
+        // WebKitErrorFrameLoadInterruptedByPolicyChange (102), WebKitErrorPlugInWillHandleLoad (204: media).
+        if error.domain == "WebKitErrorDomain" && (error.code == 102 || error.code == 204) { return true }
+        return false
+    }
+
+    /// `WKNavigationDelegate` `didFail` / `didFailProvisionalNavigation`: error domain, code and a sanitized
+    /// description only. `pageHost` is used to strip the host from the text, never logged.
+    func recordNavigationFailure(_ error: Error, provisional: Bool, pageHost: String?) {
+        guard isEnabled else { return }
+        let nsError = error as NSError
+        guard !Self.isRoutineNavigationError(nsError) else { return }
+        updateCounters { $0.navigationFailures += 1 }
+        let description = WebTextSanitizer.sanitize(nsError.localizedDescription, pageHost: pageHost, maxLength: 160)
+        let kind = provisional ? "Provisional navigation failed" : "Navigation failed"
+        record("\(kind): \(nsError.domain) \(nsError.code), \(description)", level: .warning, category: "WebKit")
+    }
+
+    /// `webViewWebContentProcessDidTerminate`.
+    func recordContentProcessTermination(frontmost: Bool, crashesInLast30s: Int, willReload: Bool) {
+        guard isEnabled else { return }
+        updateCounters { $0.contentProcessTerminations += 1 }
+        record(
+            "Web content process terminated (\(frontmost ? "visible" : "background") tab, \(crashesInLast30s) in 30 s, "
+                + "\(willReload ? "reloading" : "not reloading"), footprint \(Self.formatBytes(Self.memoryFootprint())))",
+            level: .error, category: "WebKit"
+        )
+    }
+
+    /// A page's uncaught error / unhandled rejection, already sanitized by `JavaScriptErrorReporter`.
+    func recordJavaScriptError(_ message: String) {
+        guard isEnabled else { return }
+        updateCounters { $0.javaScriptErrors += 1 }
+        record(WebTextSanitizer.sanitize(message, pageHost: nil, maxLength: 400), level: .warning, category: "JavaScript")
+    }
+
+    enum StylesheetCompatEvent {
+        case unchanged, rewritten(rules: Int), injected, blockedByCSP, fetchFailed, skipped
+    }
+
+    /// CSS compat bridge (iOS < 16.4): counts only, for every tab type (nothing identifies a page or a sheet).
+    func noteStylesheetCompat(_ event: StylesheetCompatEvent) {
+        guard isEnabled else { return }
+        updateCounters { counters in
+            switch event {
+            case .unchanged: counters.stylesheetsChecked += 1
+            case .rewritten(let rules):
+                counters.stylesheetsChecked += 1
+                counters.stylesheetsRewritten += 1
+                counters.stylesheetRulesRewritten += rules
+            case .injected: counters.stylesheetsInjected += 1
+            case .blockedByCSP: counters.stylesheetsBlockedByCSP += 1
+            case .fetchFailed: counters.stylesheetFetchFailures += 1
+            case .skipped: counters.stylesheetsSkipped += 1
+            }
+        }
+    }
+
+    private func webCompatLines() -> [String] {
+        let c = webCompatCounters
+        var lines = [
+            "Pre-iOS 16.4 polyfills & CSS bridge: \(WebCompatibility.needsPre164Compat ? "active" : "not needed (iOS 16.4+)")",
+            "iOS 15 polyfills: \(Self.legacyPolyfillsActive ? "active" : "not needed (iOS 16+)")",
+            "Navigation failures: \(c.navigationFailures), web content process terminations: \(c.contentProcessTerminations)",
+            "JavaScript errors recorded: \(c.javaScriptErrors)",
+        ]
+        if WebCompatibility.needsPre164Compat {
+            lines.append(
+                "Stylesheets rewritten: \(c.stylesheetsRewritten) of \(c.stylesheetsChecked) checked "
+                    + "(\(c.stylesheetRulesRewritten) declarations; injected \(c.stylesheetsInjected), "
+                    + "blocked by CSP \(c.stylesheetsBlockedByCSP), fetch failures \(c.stylesheetFetchFailures), "
+                    + "skipped \(c.stylesheetsSkipped))"
+            )
+        }
+        return lines
+    }
+
+    private static var legacyPolyfillsActive: Bool {
+        if #unavailable(iOS 16.0) { return true }
+        return false
+    }
+
     // MARK: - Clear
 
     /// Wipes the ring buffer, `Application Support/Prisim/Diagnostics/`, cached exported reports in tmp, and the
@@ -186,6 +299,7 @@ final class DiagnosticsManager: @unchecked Sendable {
     func clearData() {
         lock.lock()
         events.removeAll()
+        webCounters = WebCounters()
         lock.unlock()
         let fm = FileManager.default
         try? fm.removeItem(at: Self.diagnosticsDirectory)
@@ -256,6 +370,8 @@ final class DiagnosticsManager: @unchecked Sendable {
         lines.append(contentsOf: health.webExtensions.map { "  " + Self.redact($0) })
         lines.append("Tabs:")
         lines.append(contentsOf: health.tabs.map { "  " + $0 })
+        lines.append("Web Compatibility:")
+        lines.append(contentsOf: webCompatLines().map { "  " + Self.redact($0) })
         lines.append("")
         lines.append("== Recent App Events (\(events.count)) ==")
         if !isEnabled { lines.append("(Diagnostics logging is off: no new events are recorded.)") }

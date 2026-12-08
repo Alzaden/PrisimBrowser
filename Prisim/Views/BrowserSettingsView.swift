@@ -44,6 +44,16 @@ struct BrowserSettingsView: View {
 
         var id: String { rawValue }
 
+        /// WebExtensions need iOS 18.4: below that the Extensions row would lead to a page that can't do anything.
+        var isAvailable: Bool {
+            guard self == .extensions else { return true }
+            if #available(iOS 18.4, *) { return true }
+            return false
+        }
+
+        /// Rows shown in the root list.
+        static var visibleCases: [SettingsTab] { allCases.filter(\.isAvailable) }
+
         var title: String {
             switch self {
             case .customization: return String(localized: "Customization")
@@ -177,6 +187,7 @@ struct BrowserSettingsView: View {
         self.historyManager = historyManager
         self.downloadManager = downloadManager
         self.agentConfig = agentConfig
+        let initialTab = initialTab.isAvailable ? initialTab : .customization
         self.initialTab = initialTab
         _path = State(initialValue: initialTab == .customization ? [] : [initialTab])
     }
@@ -264,7 +275,7 @@ struct BrowserSettingsView: View {
     private var rootList: some View {
         List {
             Section {
-                ForEach(SettingsTab.allCases) { tab in
+                ForEach(SettingsTab.visibleCases) { tab in
                     sectionRow(tab)
                 }
             }
@@ -335,7 +346,11 @@ struct BrowserSettingsView: View {
                     Text("Diagnostics Logging")
                 }
             }
-            .onChange(of: diagnosticsEnabled) { DiagnosticsManager.shared.enabledDidChange($0) }
+            .onChange(of: diagnosticsEnabled) {
+                DiagnosticsManager.shared.enabledDidChange($0)
+                // Attach / drop the page JS error capture script.
+                contentBlocker.diagnosticsSettingDidChange()
+            }
 
             Button {
                 Task { await exportDiagnostics() }

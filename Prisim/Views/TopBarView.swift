@@ -425,8 +425,11 @@ struct TopBarView: View {
                 Button(action: onOpenUserscripts) {
                     Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
                 }
-                Button(action: onOpenExtensions) {
-                    Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                // WebExtensions need iOS 18.4 (Userscripts stay available everywhere).
+                if #available(iOS 18.4, *) {
+                    Button(action: onOpenExtensions) {
+                        Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                    }
                 }
             }
 
