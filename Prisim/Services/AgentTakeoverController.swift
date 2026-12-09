@@ -338,7 +338,9 @@ enum AgentDefaults {
     3. {"action": "scroll", "direction": "down" | "up", "reasoning": "<brief explanation>"}
     4. {"action": "wait", "ms": <int>, "reasoning": "<brief explanation>"}
     5. {"action": "done", "message": "<detailed answer, summary, or completion report>", "reasoning": "<brief explanation>"}
-    Rules: Only use element `id` integers from `elements`. If the user asks a question or wants a summary, return `done` with a clear, detailed `message`.
+    The page is given as an accessibility tree: one line per node (role, "accessible name", state). Interactive nodes \
+    start with a ref like [e12]; use its number as `id` (e.g. [e12] → "id": 12). Only use refs from the current tree.
+    Rules: If the user asks a question or wants a summary, return `done` with a clear, detailed `message`.
     """
 
     /// Used when Browser Use is OFF: a single-turn answer with the page as read-only context.
@@ -591,6 +593,37 @@ struct AgentActionResponse: Decodable {
     let message: String?
     let reasoning: String?
     let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case action, id, ref, text, submit, direction, ms, message, reasoning, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.decode(String.self, forKey: .action)
+        // Element refs come back as 12, "12", "e12" or "@e12" (models echo the tree's `[e12]` labels).
+        id = Self.decodeRef(c, .id) ?? Self.decodeRef(c, .ref)
+        text = try? c.decodeIfPresent(String.self, forKey: .text)
+        submit = try? c.decodeIfPresent(Bool.self, forKey: .submit)
+        direction = try? c.decodeIfPresent(String.self, forKey: .direction)
+        if let whole = try? c.decodeIfPresent(Int.self, forKey: .ms) {
+            ms = whole
+        } else if let fractional = try? c.decodeIfPresent(Double.self, forKey: .ms) {
+            ms = Int(fractional)
+        } else {
+            ms = nil
+        }
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+        reasoning = try? c.decodeIfPresent(String.self, forKey: .reasoning)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    private static func decodeRef(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> Int? {
+        if let number = try? c.decodeIfPresent(Int.self, forKey: key) { return number }
+        guard let raw = try? c.decodeIfPresent(String.self, forKey: key) else { return nil }
+        let digits = raw.trimmingCharacters(in: .whitespaces).drop { $0 == "@" || $0 == "e" || $0 == "E" || $0 == "[" }
+        return Int(digits.prefix { $0.isNumber })
+    }
 }
 
 /// Coordinates the autonomous DOM snapshot -> model decision -> WKWebView execution loop.
@@ -1084,7 +1117,7 @@ final class AgentTakeoverController: ObservableObject {
 
             let snapshotPayload: [String: Any]
             do {
-                var snapshot = try await captureSnapshot(in: webView)
+                var snapshot = try await captureSnapshot(in: webView, budget: Self.treeBudget(for: config, chat: false))
                 // Prior goals/answers ride along so follow-ups ("now open the second one") make sense.
                 if config.provider.isBridge, !conversation.isEmpty {
                     snapshot["goal"] = "[Earlier conversation for context]\n\(conversation)\n\n[Current goal]\n\(goal)"
@@ -1138,7 +1171,7 @@ final class AgentTakeoverController: ObservableObject {
                 statusText = detail
                 stepLogs.append(AgentStepLog(step: step, action: "Click", detail: detail, reasoning: reasoning))
                 history.append("Step \(step): \(detail)")
-                _ = try? await evaluateJSON(WebViewScripts.clickScript(id: targetId), in: webView)
+                await performClick(id: targetId, in: webView)
 
             case "type":
                 guard let targetId = actionResponse.id else {
@@ -1192,7 +1225,7 @@ final class AgentTakeoverController: ObservableObject {
     private func runChat(goal: String, conversation: String, webView: WKWebView, config: AgentRunConfig) async {
         let model = config.resolvedModel
         // The snapshot script only reads the DOM; failure just means answering without page context.
-        var payload: [String: Any] = (try? await captureSnapshot(in: webView)) ?? [:]
+        var payload: [String: Any] = (try? await captureSnapshot(in: webView, budget: Self.treeBudget(for: config, chat: true))) ?? [:]
         if payload["url"] == nil { payload["url"] = webView.url?.absoluteString ?? "" }
         if payload["title"] == nil { payload["title"] = webView.title ?? "" }
         payload["elements"] = []
@@ -1251,14 +1284,51 @@ final class AgentTakeoverController: ObservableObject {
         return URL(string: "\(cleaned)\(path)")
     }
 
-    private func captureSnapshot(in webView: WKWebView) async throws -> [String: Any] {
-        let raw = try await evaluateJSON(WebViewScripts.snapshotScript, in: webView)
+    /// Characters of accessibility tree per step. Apple's on-device model has a 4,096-token context shared by the
+    /// instructions, the tree, the step history and the reply, so it gets a tight budget; cloud models get more.
+    private static func treeBudget(for config: AgentRunConfig, chat: Bool) -> Int {
+        if config.provider == .appleOnDevice { return chat ? 4_200 : 3_600 }
+        return chat ? 12_000 : 10_000
+    }
+
+    /// Takes the page's semantic tree. `text` carries the tree (plus the DOM-text fallback when the tree is nearly
+    /// empty), so the Mac / Cloud bridge, which reads `text` + `elements`, keeps working unchanged.
+    private func captureSnapshot(in webView: WKWebView, budget: Int) async throws -> [String: Any] {
+        let raw = try await evaluateJSON(WebViewScripts.snapshotScript(budget: budget), in: webView)
         guard let jsonString = raw as? String,
               let data = jsonString.data(using: .utf8),
-              let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              var dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw agentError(-1, "Invalid snapshot JSON")
         }
+        let tree = dict["tree"] as? String ?? ""
+        let fallback = dict["text"] as? String ?? ""
+        var combined = tree
+        if !fallback.isEmpty { combined += "\n\n[Page text (few labelled elements)]\n" + fallback }
+        if let visual = dict["visual"] as? [String], !visual.isEmpty {
+            combined += "\n[Unlabelled visual widgets: " + visual.joined(separator: ", ") + "]"
+        }
+        dict["text"] = combined
         return dict
+    }
+
+    /// Clicks ref `eN`. On iOS 27+, WebKit no longer records script-initiated (`isTrusted == false`) link clicks in
+    /// `WKWebView.backForwardList`, so a plain `<a href>` is opened with a real load instead (through the tab, like
+    /// an address-bar load), keeping the user's Back history intact.
+    private func performClick(id: Int, in webView: WKWebView) async {
+        var preferNative = false
+        if #available(iOS 27.0, *) { preferNative = true }
+        let result = try? await evaluateJSON(
+            WebViewScripts.clickScript(id: id, preferNativeLinkNavigation: preferNative), in: webView
+        )
+        guard preferNative, let json = result as? String, let data = json.data(using: .utf8),
+              let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let href = reply["navigate"] as? String, let url = URL(string: href),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
+        if let tab = BrowserTabRegistry.tab(for: webView) {
+            tab.navigate(to: url.absoluteString)
+        } else {
+            webView.load(URLRequest(url: url))
+        }
     }
 
     /// Runs Spark's scripts in WebKit's isolated client world: the page shares the DOM but not our JS globals,
@@ -1484,21 +1554,26 @@ final class AgentTakeoverController: ObservableObject {
         let history = payload["history"] as? [String] ?? []
         let conversation = payload["conversation"] as? String ?? ""
 
-        let elementsData = (try? JSONSerialization.data(withJSONObject: elements)) ?? Data("[]".utf8)
-        let elementsStr = String(data: elementsData, encoding: .utf8) ?? "[]"
         let historyBlock = history.isEmpty ? "" : "Previous Steps:\n" + history.suffix(6).map { "- \($0)" }.joined(separator: "\n") + "\n\n"
         let conversationBlock = conversation.isEmpty ? "" : "Earlier conversation (context only):\n\(conversation)\n\n"
+        // `text` is the accessibility tree (see `captureSnapshot`); a snapshot without one falls back to JSON.
+        var page = text
+        if page.isEmpty, let data = try? JSONSerialization.data(withJSONObject: elements) {
+            page = String(data: data, encoding: .utf8) ?? ""
+        }
+        var scrollLine = ""
+        if let scroll = payload["scroll"] as? [String: Any], let y = scroll["y"] as? Int,
+           let height = scroll["height"] as? Int, let viewport = scroll["viewport"] as? Int, height > viewport {
+            scrollLine = "Scroll: \(y) of \(height - viewport)px\n"
+        }
 
         return """
         \(conversationBlock)--- CURRENT STATE (Step \(step)) ---
         Goal: \(goal)
         URL: \(pageURL)
         Title: \(title)
-        \(historyBlock)Visible Text:
-        \(text)
-
-        Interactive Elements:
-        \(elementsStr)
+        \(scrollLine)\(historyBlock)Page (accessibility tree, [eN] = element id N):
+        \(page)
 
         Next action JSON:
         """
@@ -1513,7 +1588,7 @@ final class AgentTakeoverController: ObservableObject {
         Current page (read-only context):
         Title: \(title)
         URL: \(pageURL)
-        Visible Text:
+        Page content (accessibility tree):
         \(text)
 
         \(conversation.isEmpty ? "" : "Conversation so far:\n\(conversation)\n\n")User message:

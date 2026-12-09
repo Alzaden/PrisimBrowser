@@ -13,7 +13,11 @@ import WebKit
 /// `position: fixed; bottom: 0`) would still extend under the chrome. So:
 /// - iOS 26+: `obscuredContentInsets` shrinks the layout viewport to the unobscured area (what Safari does),
 ///   while the page still scrolls edge-to-edge behind the translucent chrome.
-/// - Earlier: the web view's frame ends above the bottom chrome; only the top inset is a content inset.
+/// - iOS 15.5–25: the web view stays full height. `setMinimumViewportInset(_:maximumViewportInset:)` tells WebKit
+///   the collapsed (minimum) and expanded (maximum) chrome sizes, so `svh` / `lvh` / `100vh` stay fixed while the
+///   bars shrink and grow (scroll-to-minimize), and the bottom chrome is a `scrollView.contentInset`. Resizing the
+///   frame instead re-laid out every `100dvh` page on each collapse / expand.
+/// - iOS 15.0–15.4: the web view's frame ends above the bottom chrome; only the top inset is a content inset.
 ///
 /// Pull to Refresh (`ag_pullToRefresh`, on by default): the host owns one `UIRefreshControl` and moves it onto
 /// whichever web view it currently hosts, so a tab that wakes with a new web view keeps (or drops) it.
@@ -64,11 +68,29 @@ final class WebViewHostView: UIView {
     private var loadingObservation: NSKeyValueObservation?
     private var refreshTimeout: DispatchWorkItem?
 
-    /// iOS 26 exposes WebKit's obscured insets publicly; before that the frame has to shrink instead.
+    /// iOS 26 exposes WebKit's obscured insets publicly.
     private static var supportsObscuredInsets: Bool {
         if #available(iOS 26.0, *) { return true }
         return false
     }
+
+    /// iOS 15.5–25: full-height web view + min/max viewport insets (no frame resize while the bars collapse).
+    private static var usesViewportInsets: Bool {
+        if supportsObscuredInsets { return false }
+        if #available(iOS 15.5, *) { return true }
+        return false
+    }
+
+    /// Frame-shrinking fallback (iOS 15.0–15.4 only).
+    private static var shrinksFrameAboveBottomChrome: Bool {
+        !supportsObscuredInsets && !usesViewportInsets
+    }
+
+    /// Smallest / largest bottom inset seen for the current size (collapsed / expanded bars).
+    private var collapsedBottom: CGFloat?
+    private var expandedBottom: CGFloat?
+    private var viewportInsetSize: CGSize = .zero
+    private var appliedViewportInsets: (min: UIEdgeInsets, max: UIEdgeInsets)?
 
     func host(_ webView: WKWebView) {
         // A tab that went to sleep hands over a new web view instance; drop the old one if it's still here.
@@ -78,6 +100,8 @@ final class WebViewHostView: UIView {
         }
         webView.removeFromSuperview()
         webView.autoresizingMask = []
+        // A new web view instance (a woken tab) hasn't been told the viewport range yet.
+        if self.webView !== webView { appliedViewportInsets = nil }
         self.webView = webView
         addSubview(webView)
         syncRefreshControl()
@@ -174,15 +198,40 @@ final class WebViewHostView: UIView {
         super.layoutSubviews()
         guard let webView, webView.superview === self else { return }
         var frame = bounds
-        if !Self.supportsObscuredInsets {
+        if Self.shrinksFrameAboveBottomChrome {
             frame.size.height = max(0, frame.height - bottom)
         }
         if webView.frame != frame { webView.frame = frame }
+        if Self.usesViewportInsets { applyViewportInsets() }
+    }
+
+    /// iOS 15.5–25: tells WebKit the range the chrome moves through, so viewport units don't change while it does.
+    /// The range widens as new collapsed / expanded sizes are seen and resets when the view's size changes
+    /// (rotation, split view). Skipped while the web view has no size: WebKit rejects insets larger than its frame.
+    private func applyViewportInsets() {
+        guard #available(iOS 15.5, *), let webView, webView.superview === self else { return }
+        let size = webView.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        if size != viewportInsetSize {
+            viewportInsetSize = size
+            collapsedBottom = nil
+            expandedBottom = nil
+        }
+        collapsedBottom = min(collapsedBottom ?? bottom, bottom)
+        expandedBottom = max(expandedBottom ?? bottom, bottom)
+        let minimum = UIEdgeInsets(top: top, left: 0, bottom: collapsedBottom ?? bottom, right: 0)
+        let maximum = UIEdgeInsets(top: top, left: 0, bottom: expandedBottom ?? bottom, right: 0)
+        guard minimum.top >= 0, minimum.bottom >= 0, maximum.bottom >= minimum.bottom,
+              maximum.top + maximum.bottom < size.height else { return }
+        if let applied = appliedViewportInsets, applied.min == minimum, applied.max == maximum { return }
+        appliedViewportInsets = (minimum, maximum)
+        webView.setMinimumViewportInset(minimum, maximumViewportInset: maximum)
     }
 
     private func applyInsets() {
         guard let webView, webView.superview === self else { return }
-        let fitsAboveBottom = !Self.supportsObscuredInsets
+        let fitsAboveBottom = Self.shrinksFrameAboveBottomChrome
+        if Self.usesViewportInsets { applyViewportInsets() }
         let target = UIEdgeInsets(top: top, left: 0, bottom: fitsAboveBottom ? 0 : bottom, right: 0)
 
         if #available(iOS 26.0, *), webView.obscuredContentInsets != target {

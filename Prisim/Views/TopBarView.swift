@@ -385,6 +385,19 @@ struct TopBarView: View {
             Button(action: onOpenTaskManager) {
                 Label("Task Manager", systemImage: "cpu")
             }
+            // Offline copies into Downloads (Private tabs: the temporary Private folder), then the Share Sheet.
+            Button {
+                OfflinePageSaver.save(.webArchive, from: tab)
+            } label: {
+                Label("Save Page (.webarchive)", systemImage: "archivebox")
+            }
+            .disabled(!OfflinePageSaver.canSave(tab))
+            Button {
+                OfflinePageSaver.save(.pdf, from: tab)
+            } label: {
+                Label("Save as PDF", systemImage: "doc.richtext")
+            }
+            .disabled(!OfflinePageSaver.canSave(tab))
             // Per site (this host only); reloads the tab so the script runs before the site's own code.
             if tab.currentPageHost != nil, tab.siteSettingsManager != nil {
                 Toggle(isOn: Binding(

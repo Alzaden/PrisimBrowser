@@ -13,6 +13,7 @@
 		AA1000022C00000100000001 /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000022C00000100000001 /* BrowserTab.swift */; };
 		AA1000032C00000100000001 /* SpeechRecognizerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000032C00000100000001 /* SpeechRecognizerManager.swift */; };
 		AA1000042C00000100000001 /* WebViewScripts.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000042C00000100000001 /* WebViewScripts.swift */; };
+		AA1000F22C00000100000001 /* PowerFeatures.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000F22C00000100000001 /* PowerFeatures.swift */; };
 		AA1000052C00000100000001 /* AgentTakeoverController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000052C00000100000001 /* AgentTakeoverController.swift */; };
 		AA1000062C00000100000001 /* WebViewContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000062C00000100000001 /* WebViewContainer.swift */; };
 		AA1000072C00000100000001 /* TopBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000072C00000100000001 /* TopBarView.swift */; };
@@ -31,7 +32,7 @@
 		AA1002032C00000100000001 /* rules_annoyances.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002032C00000100000001 /* rules_annoyances.json */; };
 		AA1002042C00000100000001 /* rules_scriptlets.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002042C00000100000001 /* rules_scriptlets.json */; };
 		AA1002052C00000100000001 /* rules_manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002052C00000100000001 /* rules_manifest.json */; };
-		AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */ = {isa = PBXBuildFile; fileRef = BB1000F12C00000100000001 /* tracker_hosts.txt */; };
+		AA1000F12C00000100000001 /* tracker_hosts.bin in Resources */ = {isa = PBXBuildFile; fileRef = BB1000F12C00000100000001 /* tracker_hosts.bin */; };
 		AA1000112C00000100000001 /* CookieManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000122C00000100000001 /* CookieManagerView.swift */; };
 		AA1000122C00000100000001 /* UserscriptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000132C00000100000001 /* UserscriptManager.swift */; };
 		AA1000132C00000100000001 /* UserscriptsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000142C00000100000001 /* UserscriptsView.swift */; };
@@ -69,6 +70,7 @@
 		BB1000022C00000100000001 /* BrowserTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTab.swift; sourceTree = "<group>"; };
 		BB1000032C00000100000001 /* SpeechRecognizerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechRecognizerManager.swift; sourceTree = "<group>"; };
 		BB1000042C00000100000001 /* WebViewScripts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewScripts.swift; sourceTree = "<group>"; };
+		BB1000F22C00000100000001 /* PowerFeatures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerFeatures.swift; sourceTree = "<group>"; };
 		BB1000052C00000100000001 /* AgentTakeoverController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTakeoverController.swift; sourceTree = "<group>"; };
 		BB1000062C00000100000001 /* WebViewContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewContainer.swift; sourceTree = "<group>"; };
 		BB1000072C00000100000001 /* TopBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBarView.swift; sourceTree = "<group>"; };
@@ -88,7 +90,7 @@
 		BB1002032C00000100000001 /* rules_annoyances.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_annoyances.json; sourceTree = "<group>"; };
 		BB1002042C00000100000001 /* rules_scriptlets.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_scriptlets.json; sourceTree = "<group>"; };
 		BB1002052C00000100000001 /* rules_manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rules_manifest.json; sourceTree = "<group>"; };
-		BB1000F12C00000100000001 /* tracker_hosts.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = tracker_hosts.txt; sourceTree = "<group>"; };
+		BB1000F12C00000100000001 /* tracker_hosts.bin */ = {isa = PBXFileReference; lastKnownFileType = file; path = tracker_hosts.bin; sourceTree = "<group>"; };
 		BB1000122C00000100000001 /* CookieManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieManagerView.swift; sourceTree = "<group>"; };
 		BB1000132C00000100000001 /* UserscriptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptManager.swift; sourceTree = "<group>"; };
 		BB1000142C00000100000001 /* UserscriptsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptsView.swift; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 			children = (
 				BB1000032C00000100000001 /* SpeechRecognizerManager.swift */,
 				BB1000042C00000100000001 /* WebViewScripts.swift */,
+				BB1000F22C00000100000001 /* PowerFeatures.swift */,
 				BB1000052C00000100000001 /* AgentTakeoverController.swift */,
 				BB10000E2C00000100000001 /* ContentBlockerManager.swift */,
 				BB1000132C00000100000001 /* UserscriptManager.swift */,
@@ -229,7 +232,7 @@
 				BB1002032C00000100000001 /* rules_annoyances.json */,
 				BB1002042C00000100000001 /* rules_scriptlets.json */,
 				BB1002052C00000100000001 /* rules_manifest.json */,
-				BB1000F12C00000100000001 /* tracker_hosts.txt */,
+				BB1000F12C00000100000001 /* tracker_hosts.bin */,
 				BB10001D2C00000100000001 /* autoconsent.js */,
 				BB10001E2C00000100000001 /* darkreader.js */,
 				BB1000992C00000100000001 /* consent-o-matic.js */,
@@ -311,7 +314,7 @@
 				AA1002032C00000100000001 /* rules_annoyances.json in Resources */,
 				AA1002042C00000100000001 /* rules_scriptlets.json in Resources */,
 				AA1002052C00000100000001 /* rules_manifest.json in Resources */,
-				AA1000F12C00000100000001 /* tracker_hosts.txt in Resources */,
+				AA1000F12C00000100000001 /* tracker_hosts.bin in Resources */,
 				AA10001D2C00000100000001 /* autoconsent.js in Resources */,
 				AA10001E2C00000100000001 /* darkreader.js in Resources */,
 				AA1000992C00000100000001 /* consent-o-matic.js in Resources */,
@@ -330,6 +333,7 @@
 				AA1000022C00000100000001 /* BrowserTab.swift in Sources */,
 				AA1000032C00000100000001 /* SpeechRecognizerManager.swift in Sources */,
 				AA1000042C00000100000001 /* WebViewScripts.swift in Sources */,
+				AA1000F22C00000100000001 /* PowerFeatures.swift in Sources */,
 				AA1000052C00000100000001 /* AgentTakeoverController.swift in Sources */,
 				AA1000062C00000100000001 /* WebViewContainer.swift in Sources */,
 				AA1000072C00000100000001 /* TopBarView.swift in Sources */,

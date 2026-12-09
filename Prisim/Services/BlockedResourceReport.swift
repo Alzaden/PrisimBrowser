@@ -12,12 +12,13 @@ import WebKit
 /// reported by a thin `.page`-world hook (`networkHook`) when they fail fast; frames (no `error` event) are missed,
 /// so the count is close, not exact; in exchange the script does no DOM scanning at all.
 ///
-/// The script and its handler live in an isolated content world, so page scripts can see neither of them. Only
+/// The script and its handler live in Prisim's isolated helper world, so page scripts can see neither of them. Only
 /// addresses cross the bridge, and only from the main frame.
 enum BlockedResourceReport {
     static let handlerName = "prisimBlockReport"
 
-    @MainActor static var world: WKContentWorld { WKContentWorld.world(name: "PrisimBlockReport") }
+    /// Prisim's shared helper world (`PrisimContentWorld.helpers`); the page can't see the script or its handler.
+    @MainActor static var world: WKContentWorld { PrisimContentWorld.helpers }
 
     @MainActor static let userScript = WKUserScript(
         source: script,
@@ -100,8 +101,9 @@ enum BlockedResourceReport {
 
     static let script = """
     (function () {
-      if (window.__prisimBlockReport) return;
-      window.__prisimBlockReport = true;
+      var P = window.__prisim = window.__prisim || {};
+      if (P.blockReport) return;
+      P.blockReport = true;
       var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
       if (!handler) return;
       // The default buffer (250 entries) fills up on heavy pages, after which loaded resources would look blocked.
@@ -177,30 +179,33 @@ enum BlockedResourceReport {
 
 // MARK: - Known ad / tracker hosts
 
-/// Hosts the Ad & Tracker Blocker blocks outright. Seeded with a compact built-in list and extended (once, lazily on
-/// the first report, off the main thread) with the bundled `tracker_hosts.txt` (one host per line, written by
-/// `scripts/build_filter_lists.py` from the ads + trackers lists). Falls back to parsing the host-anchored `block`
-/// rules of `rules_ads.json` / `rules_trackers.json` if that file is missing.
-/// All state is main-actor isolated; only the file parsing runs in the background.
+/// Hosts the Ad & Tracker Blocker blocks outright. A compact built-in list is always checked; the full list is the
+/// bundled `tracker_hosts.bin` (written by `scripts/build_filter_lists.py` from the ads + trackers lists): sorted
+/// 64-bit FNV-1a hashes of the lower-cased host names after a 16-byte header (`PRTH`, u32 version, u32 count,
+/// u32 reserved; little-endian). The file is memory-mapped (`Data(contentsOf:options: .mappedIfSafe)`) and
+/// binary-searched in place, so there's no launch-time line splitting and no `Set<String>` of ~40k heap strings:
+/// pages of the table the search never touches are never even read from disk.
+/// Falls back to hashing the host-anchored `block` rules of `rules_ads.json` / `rules_trackers.json` if the file is
+/// missing. All state is main-actor isolated; only the mapping / fallback parse runs in the background.
 @MainActor
 enum TrackerHostList {
-    private(set) static var hosts: Set<String> = builtIn
+    private static var table = HostHashTable.empty
     private static var loadStarted = false
-    /// True once the bundled host list has been merged into `hosts`.
+    /// True once the bundled host table is available.
     private(set) static var isLoaded = false
-    /// Work waiting for the bundled list (run on the main actor once it has loaded).
+    /// Work waiting for the bundled table (run on the main actor once it has loaded).
     private static var waiters: [@MainActor () -> Void] = []
 
     static func loadIfNeeded() {
         guard !loadStarted else { return }
         loadStarted = true
         Task.detached(priority: .utility) {
-            let parsed = TrackerHostList.loadBundledHosts()
-            await MainActor.run { TrackerHostList.finishLoading(parsed) }
+            let loaded = TrackerHostList.loadBundledTable()
+            await MainActor.run { TrackerHostList.finishLoading(loaded) }
         }
     }
 
-    /// Runs `action` once the bundled host list is available (right away if it already is), starting the load.
+    /// Runs `action` once the bundled host table is available (right away if it already is), starting the load.
     static func whenLoaded(_ action: @escaping @MainActor () -> Void) {
         if isLoaded {
             action()
@@ -210,40 +215,35 @@ enum TrackerHostList {
         loadIfNeeded()
     }
 
-    private static func finishLoading(_ parsed: Set<String>) {
-        hosts.formUnion(parsed)
+    private static func finishLoading(_ loaded: HostHashTable) {
+        table = loaded
         isLoaded = true
         let pending = waiters
         waiters = []
         pending.forEach { $0() }
     }
 
-    /// Reads `tracker_hosts.txt`, or (if it isn't bundled) extracts the hosts from the network rule lists.
-    nonisolated static func loadBundledHosts() -> Set<String> {
-        if let url = Bundle.main.url(forResource: "tracker_hosts", withExtension: "txt"),
-           let text = try? String(contentsOf: url, encoding: .utf8) {
-            var result = Set<String>()
-            for line in text.split(whereSeparator: \.isNewline) {
-                let host = line.trimmingCharacters(in: .whitespaces).lowercased()
-                guard !host.isEmpty, !host.hasPrefix("#") else { continue }
-                result.insert(host)
-            }
-            return result
+    /// Maps `tracker_hosts.bin`, or (if it isn't bundled / is malformed) hashes the hosts of the network rule lists.
+    nonisolated static func loadBundledTable() -> HostHashTable {
+        if let url = Bundle.main.url(forResource: "tracker_hosts", withExtension: "bin"),
+           let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+           let table = HostHashTable(mapped: data) {
+            return table
         }
-        var result = Set<String>()
+        var hosts = Set<String>()
         for list in [FilterRuleList.ads, .trackers] {
             guard let url = Bundle.main.url(forResource: list.resourceName, withExtension: "json"),
                   let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
-            result.formUnion(parseRuleHosts(data))
+            hosts.formUnion(parseRuleHosts(data))
         }
-        return result
+        return HostHashTable(hosts: hosts)
     }
 
     /// True when `host` or one of its parent domains is a known tracker host.
     static func matches(_ host: String) -> Bool {
         var candidate = Substring(host.lowercased())
         while true {
-            if hosts.contains(String(candidate)) { return true }
+            if builtIn.contains(String(candidate)) || table.contains(HostHashTable.fnv1a64(candidate.utf8)) { return true }
             guard let dot = candidate.firstIndex(of: ".") else { return false }
             candidate = candidate[candidate.index(after: dot)...]
             // Never match a bare TLD.
@@ -317,6 +317,75 @@ enum TrackerHostList {
         "gumgum.com", "33across.com", "yieldlab.net", "smaato.net", "inmobi.com", "zedo.com", "popads.net",
         "propellerads.com", "exoclick.com", "adcolony.com", "applovin.com", "unityads.unity3d.com"
     ]
+}
+
+/// A sorted table of 64-bit host hashes, searched in place. Backed either by the memory-mapped bundle file (zero
+/// copy: the bytes stay in the file's pages) or, for the fallback, by an in-memory sorted array.
+struct HostHashTable: Sendable {
+    static let magic: [UInt8] = Array("PRTH".utf8)
+    static let headerSize = 16
+
+    private let storage: Data
+    private let base: Int
+    let count: Int
+
+    static let empty = HostHashTable(sorted: [])
+
+    /// Validates the header of a mapped `tracker_hosts.bin`; nil when it's malformed or truncated.
+    init?(mapped data: Data) {
+        guard data.count >= Self.headerSize,
+              data.prefix(4).elementsEqual(Self.magic) else { return nil }
+        let version = Self.readUInt32(data, at: 4)
+        let count = Int(Self.readUInt32(data, at: 8))
+        guard version == 1, data.count >= Self.headerSize + count * 8 else { return nil }
+        storage = data
+        base = Self.headerSize
+        self.count = count
+    }
+
+    /// Fallback: hashes and sorts host names in memory.
+    init(hosts: Set<String>) {
+        self.init(sorted: Array(Set(hosts.map { Self.fnv1a64($0.lowercased().utf8) })).sorted())
+    }
+
+    private init(sorted hashes: [UInt64]) {
+        var bytes = Data(capacity: hashes.count * 8)
+        for hash in hashes { withUnsafeBytes(of: hash.littleEndian) { bytes.append(contentsOf: $0) } }
+        storage = bytes
+        base = 0
+        count = hashes.count
+    }
+
+    /// Binary search over the little-endian u64 entries.
+    func contains(_ hash: UInt64) -> Bool {
+        guard count > 0 else { return false }
+        return storage.withUnsafeBytes { raw -> Bool in
+            // `withUnsafeBytes` starts at the Data's first byte, so offsets are relative to it.
+            let start = base
+            var low = 0, high = count - 1
+            while low <= high {
+                let mid = (low + high) >> 1
+                let value = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: start + mid * 8, as: UInt64.self))
+                if value == hash { return true }
+                if value < hash { low = mid + 1 } else { high = mid - 1 }
+            }
+            return false
+        }
+    }
+
+    /// 64-bit FNV-1a (must match `fnv1a64` in `scripts/build_filter_lists.py`).
+    static func fnv1a64<S: Sequence>(_ bytes: S) -> UInt64 where S.Element == UInt8 {
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in bytes {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+        return hash
+    }
+
+    private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
+        data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+    }
 }
 
 // MARK: - Per-site Ad & Tracker Blocker switch

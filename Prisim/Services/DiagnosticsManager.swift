@@ -271,12 +271,15 @@ final class DiagnosticsManager: @unchecked Sendable {
     private func webCompatLines() -> [String] {
         let c = webCompatCounters
         var lines = [
-            "Pre-iOS 16.4 polyfills & CSS bridge: \(WebCompatibility.needsPre164Compat ? "active" : "not needed (iOS 16.4+)")",
+            "Pre-iOS 16.4 polyfills: \(WebCompatibility.needsPre164Compat ? "active" : "not needed (iOS 16.4+)")",
+            "Set methods polyfill: \(WebCompatibility.needsSetMethods ? "active" : "not needed (iOS 17+)")",
+            "Promise.withResolvers / AbortSignal.any polyfills: \(WebCompatibility.needsPre174Compat ? "active" : "not needed (iOS 17.4+)")",
+            "CSS compat bridge: \(WebCompatibility.needsCSSBridge ? "active" : "not needed (iOS 17.5+)")",
             "iOS 15 polyfills: \(Self.legacyPolyfillsActive ? "active" : "not needed (iOS 16+)")",
             "Navigation failures: \(c.navigationFailures), web content process terminations: \(c.contentProcessTerminations)",
             "JavaScript errors recorded: \(c.javaScriptErrors)",
         ]
-        if WebCompatibility.needsPre164Compat {
+        if WebCompatibility.needsCSSBridge {
             lines.append(
                 "Stylesheets rewritten: \(c.stylesheetsRewritten) of \(c.stylesheetsChecked) checked "
                     + "(\(c.stylesheetRulesRewritten) declarations; injected \(c.stylesheetsInjected), "

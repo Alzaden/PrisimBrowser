@@ -154,8 +154,12 @@ struct BrowserView: View {
         showDiagnosticsPrompt = false
     }
 
+    /// Asks for Face ID once per activation while "Lock Prisim" is on. Like the diagnostics prompt, this reads
+    /// `UIApplication.applicationState` (and is re-run on `didBecomeActiveNotification`): SwiftUI's `scenePhase`
+    /// isn't kept current under the UIKit `UIHostingController` root and reads `.background` on a cold launch, which
+    /// left the lock screen up without ever presenting Face ID.
     private func promptAppUnlockIfNeeded() {
-        guard appLockPromptPending, scenePhase == .active else { return }
+        guard appLockPromptPending, UIApplication.shared.applicationState == .active else { return }
         appLockPromptPending = false
         guard isAppLocked else { return }
         Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
@@ -804,7 +808,14 @@ struct BrowserView: View {
         .onChange(of: isAppLocked) { locked in
             if !locked { presentDiagnosticsPromptIfNeeded() }
         }
+        // Re-arm the whole-app lock from UIKit too, in case `scenePhase` never reported `.background`.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            guard lockApp else { return }
+            biometricAuth.lockApp()
+            appLockPromptPending = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            promptAppUnlockIfNeeded()
             presentDiagnosticsPromptIfNeeded()
         }
         .alert("On-Device Diagnostics", isPresented: $showDiagnosticsPrompt) {
