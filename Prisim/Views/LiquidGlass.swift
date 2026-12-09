@@ -80,7 +80,7 @@ enum GlassShape {
 
 extension View {
     /// iOS 26 with Liquid Glass on: `.glassEffect(.regular[.tint][.interactive()], in: shape)`. Otherwise the
-    /// frosted fallback in the same shape (material + optional tint wash + rim + soft shadow).
+    /// frosted fallback in the same shape (material + optional tint wash + rim).
     func liquidGlass(_ shape: GlassShape, interactive: Bool = true, tint: Color? = nil) -> some View {
         modifier(LiquidGlassModifier(shape: shape, interactive: interactive, tint: tint))
     }
@@ -154,7 +154,7 @@ private struct LiquidGlassIDModifier: ViewModifier {
     }
 }
 
-/// Frosted stand-in for Liquid Glass: material (Blur Style), an optional tint wash, a light rim and a soft shadow.
+/// Frosted stand-in for Liquid Glass: material (Blur Style), an optional tint wash and a light rim (no shadow).
 /// `tint` (e.g. the private-mode bar) is drawn nearly opaque on top, as before, and replaces the wash.
 private struct MaterialGlassFallback<S: InsettableShape>: ViewModifier {
     let shape: S
@@ -186,7 +186,9 @@ private struct MaterialGlassFallback<S: InsettableShape>: ViewModifier {
                         shape.fill(washColor.opacity(min(tintOpacity, 0.6)))
                     }
                 }
-                .shadow(color: .black.opacity(dark ? 0.35 : 0.12), radius: 12, x: 0, y: 4)
+                // No `.shadow` here: a blurred shadow behind a live material forces an extra offscreen render
+                // pass for every glass button / pill on every frame while scrolling or swiping the tab bar.
+                // The rim below gives the edge definition instead.
             }
             .overlay(
                 shape.strokeBorder(

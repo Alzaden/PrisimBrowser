@@ -31,9 +31,10 @@ enum UBOLFilteringMode: String, CaseIterable, Identifiable {
 /// Settings > Privacy > Cookie Banner Handling (`ag_cookieBannerMode`).
 enum CookieBannerMode: String, CaseIterable, Identifiable {
     /// Consent-O-Matic (bundled `consent-o-matic.js`): walks into each CMP's settings and switches off every
-    /// category, including "legitimate interest" toggles. The default.
+    /// category, including "legitimate interest" toggles. Opt-in: its ~515 KB bundle is parsed on every page load.
     case consentOMatic
-    /// DuckDuckGo Autoconsent (bundled `autoconsent.js`): opts out through each CMP's reject path.
+    /// DuckDuckGo Autoconsent (bundled `autoconsent.js`): opts out through each CMP's reject path. The default
+    /// (lighter per page load than Consent-O-Matic).
     case autoconsent
     case off
 
@@ -58,7 +59,8 @@ enum CookieBannerMode: String, CaseIterable, Identifiable {
         }
     }
 
-    static let defaultMode: CookieBannerMode = .consentOMatic
+    /// Only used when the user never picked a mode (an explicit choice is stored under `ag_cookieBannerMode`).
+    static let defaultMode: CookieBannerMode = .autoconsent
 }
 
 /// The Ad & Tracker Blocker's compiled filter lists, built by `scripts/build_filter_lists.py`.
@@ -177,7 +179,7 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    /// Which engine answers cookie-consent banners (rejecting all non-essential cookies). Consent-O-Matic by default.
+    /// Which engine answers cookie-consent banners (rejecting all non-essential cookies). DuckDuckGo Autoconsent by default.
     @Published var cookieBannerMode: CookieBannerMode {
         didSet {
             guard cookieBannerMode != oldValue else { return }
@@ -391,7 +393,8 @@ final class ContentBlockerManager: ObservableObject {
             defaults.set(true, forKey: Self.maskScreenKey)
         }
         self.ubolEnabled = defaults.bool(forKey: Self.ubolEnabledKey)
-        self.blockAnnoyances = defaults.object(forKey: Self.blockAnnoyancesKey) as? Bool ?? true
+        // Off by default (lean bundle); Settings > Privacy > Block Annoyances or a Recommended Stronger List turns it on.
+        self.blockAnnoyances = defaults.object(forKey: Self.blockAnnoyancesKey) as? Bool ?? false
         self.antiFingerprintingEnabled = defaults.bool(forKey: Self.antiFingerprintingKey)
         self.maskScreenSize = defaults.bool(forKey: Self.maskScreenKey)
         self.maskTimezone = defaults.bool(forKey: Self.maskTimezoneKey)
@@ -434,6 +437,9 @@ final class ContentBlockerManager: ObservableObject {
         customBlocklists.onRuleListChanged = { [weak self] old, new in
             self?.customRuleListDidChange(old: old, new: new)
         }
+        // Old (larger) compiled lists from earlier builds are dead weight in Library/WebKit/ContentRuleLists as soon
+        // as the manifest hashes change: free that space right away rather than waiting for every list to load.
+        removeStaleRuleListsIfNeeded()
     }
 
     func invalidateAll() {
@@ -654,17 +660,27 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    /// Frees the disk space of lists from earlier builds (including the old single `ubol` list).
+    /// Frees the disk space of lists from earlier builds (including the old single `ubol` list and every
+    /// `com.alzaden.prisim.rules.<list>.<hash>` whose hash no longer matches `rules_manifest.json`). Runs once at
+    /// launch: the current identifiers are fixed by the bundle, so anything else under the prefix is stale. Lists
+    /// that are merely switched off (e.g. annoyances) keep their current identifier and so stay cached.
     private func removeStaleRuleListsIfNeeded() {
         guard !didRemoveStaleLists else { return }
         didRemoveStaleLists = true
         let current = Set(FilterRuleList.allCases.map(\.identifier) + [CustomBlocklistManager.identifier])
         let store = WKContentRuleListStore.default()
         store?.getAvailableContentRuleListIdentifiers { identifiers in
-            for identifier in identifiers ?? []
-            where identifier.hasPrefix(Self.storeIdentifierPrefix) && !current.contains(identifier) {
-                store?.removeContentRuleList(forIdentifier: identifier) { _ in }
+            let stale = (identifiers ?? []).filter { $0.hasPrefix(Self.storeIdentifierPrefix) && !current.contains($0) }
+            for identifier in stale {
+                store?.removeContentRuleList(forIdentifier: identifier) { error in
+                    if let error {
+                        Self.logger.error("Failed to remove stale rule list \(identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
+                }
                 Self.logger.info("Removed stale rule list \(identifier, privacy: .public)")
+            }
+            if !stale.isEmpty {
+                DiagnosticsManager.shared.record("Removed \(stale.count) stale rule list(s)", category: "ContentBlocker")
             }
         }
     }
@@ -854,11 +870,12 @@ final class ContentBlockerManager: ObservableObject {
             DiagnosticsManager.shared.recordError("Missing bundled resource: \(resourceName).json", category: "ContentBlocker")
             return nil
         }
+        let jsonReady = Date()
         _ = await previous?.value
         let compileStart = Date()
         let list = await compileRuleList(identifier: identifier, json: json)
         if list != nil {
-            logger.info("Compiled \(identifier, privacy: .public) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms (0 errors)")
+            logger.info("Compiled \(identifier, privacy: .public) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms (0 errors; JSON ready \(Int(jsonReady.timeIntervalSince(started) * 1000)) ms, queued \(Int(compileStart.timeIntervalSince(jsonReady) * 1000)) ms)")
             DiagnosticsManager.shared.record(
                 "Compiled \(identifier) in \(Int(Date().timeIntervalSince(compileStart) * 1000)) ms", category: "ContentBlocker"
             )
@@ -2612,6 +2629,40 @@ struct CustomBlocklistSubscription: Codable, Identifiable, Equatable, Sendable {
     var lastError: String?
 }
 
+/// A stronger third-party list offered as a 1-tap toggle in Settings > Privacy > Custom Blocklists
+/// ("Recommended Stronger Lists"). Off by default: nothing is downloaded until the user switches one on.
+struct RecommendedBlocklist: Identifiable, Hashable, Sendable {
+    let title: String
+    let url: String
+    let summary: String
+    var id: String { url }
+
+    static let all: [RecommendedBlocklist] = [
+        RecommendedBlocklist(
+            title: "AdGuard Mobile Ads",
+            url: "https://filters.adtidy.org/extension/safari/filters/11.txt",
+            summary: String(localized: "Extra ad networks and in-app style ads found on mobile sites.")
+        ),
+        RecommendedBlocklist(
+            title: "AdGuard Tracking Protection",
+            url: "https://filters.adtidy.org/extension/safari/filters/3.txt",
+            summary: String(localized: "A very large tracker & analytics list (counters, beacons, fingerprinting scripts).")
+        ),
+        RecommendedBlocklist(
+            title: "uBlock Origin Filters",
+            url: "https://ublockorigin.github.io/uAssets/filters/filters.txt",
+            summary: String(localized: "uBlock Origin's own ad, pop-up and anti-adblock fixes.")
+        ),
+        RecommendedBlocklist(
+            title: "OISD Small",
+            url: "https://small.oisd.nl/abp",
+            summary: String(localized: "A curated domain blocklist of ads, trackers and malware with very few false positives.")
+        ),
+    ]
+
+    static let urls = Set(all.map(\.url))
+}
+
 /// Owns the user's custom blocklists (URL subscriptions + hand-written rules), converts them with
 /// `CustomBlocklistConverter`, and compiles the result into one store list, `com.alzaden.prisim.custom`.
 /// `ContentBlockerManager` attaches that list next to the bundled ones (respecting the per-site switch).
@@ -2621,6 +2672,18 @@ final class CustomBlocklistManager: ObservableObject {
     private static let subscriptionsKey = "ag_customBlocklistSubscriptions"
     private static let customRulesEnabledKey = "ag_customRulesEnabled"
     private static let statusKey = "ag_customBlocklistStatus"
+    private static let autoUpdateKey = "ag_customBlocklistAutoUpdate"
+    /// Subscribed lists are downloaded again at most this often (checked on launch and when the app comes back).
+    static var autoUpdateInterval: TimeInterval {
+        #if DEBUG
+        // `-AGAutoUpdateIntervalSeconds <n>`: shortens the interval (verification of the auto-update in the simulator).
+        let override = UserDefaults.standard.double(forKey: "AGAutoUpdateIntervalSeconds")
+        if override > 0 { return override }
+        #endif
+        return 48 * 3600
+    }
+    /// A failed automatic update isn't retried for this long (the 48 h clock only restarts on success).
+    private static var autoUpdateRetryInterval: TimeInterval { min(6 * 3600, autoUpdateInterval) }
     /// Downloads larger than this are refused (the biggest public lists are ~10 MB).
     private static let maxDownloadBytes = 40 * 1024 * 1024
     private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "CustomBlocklists")
@@ -2643,6 +2706,16 @@ final class CustomBlocklistManager: ObservableObject {
         }
     }
     @Published private(set) var customRulesText: String
+    /// Settings > Privacy > Custom Blocklists > Auto-Update Subscribed Lists. On by default.
+    @Published var autoUpdateEnabled: Bool {
+        didSet {
+            guard autoUpdateEnabled != oldValue else { return }
+            UserDefaults.standard.set(autoUpdateEnabled, forKey: Self.autoUpdateKey)
+            if autoUpdateEnabled { autoUpdateIfNeeded() }
+        }
+    }
+    /// Recommended lists whose first download is in progress.
+    @Published private(set) var subscribingURLs = Set<String>()
     @Published private(set) var updatingIDs = Set<UUID>()
     @Published private(set) var isCompiling = false
     @Published private(set) var status: Status
@@ -2655,6 +2728,9 @@ final class CustomBlocklistManager: ObservableObject {
     private(set) var loadTask: Task<Void, Never>?
     private var compileTask: Task<Void, Never>?
     private var compileGeneration = 0
+    private var autoUpdateTask: Task<Void, Never>?
+    private var lastAutoUpdateAttempt: [UUID: Date] = [:]
+    private var foregroundObserver: NSObjectProtocol?
 
     init() {
         let defaults = UserDefaults.standard
@@ -2665,6 +2741,7 @@ final class CustomBlocklistManager: ObservableObject {
             subscriptions = []
         }
         customRulesEnabled = defaults.object(forKey: Self.customRulesEnabledKey) as? Bool ?? true
+        autoUpdateEnabled = defaults.object(forKey: Self.autoUpdateKey) as? Bool ?? true
         customRulesText = (try? String(contentsOf: Self.customRulesURL, encoding: .utf8)) ?? ""
         if let data = defaults.data(forKey: Self.statusKey), let saved = try? JSONDecoder().decode(Status.self, from: data) {
             status = saved
@@ -2696,6 +2773,74 @@ final class CustomBlocklistManager: ObservableObject {
         }
         #endif
         loadTask = Task { [weak self] in await self?.loadCachedList() }
+        // Auto-update: on launch (after the launch work settles) and every time the app returns to the foreground.
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.autoUpdateIfNeeded() }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            self?.autoUpdateIfNeeded()
+        }
+    }
+
+    // MARK: Auto-update
+
+    /// Re-downloads every enabled URL subscription whose last successful update is older than 48 hours, then
+    /// recompiles once. Downloads go through `PrivacyNetwork.session` (URLSession works off the main thread) and
+    /// conversion runs in a detached task, so this never blocks the UI. Cheap no-op when nothing is due.
+    func autoUpdateIfNeeded(now: Date = Date()) {
+        guard autoUpdateEnabled, autoUpdateTask == nil else { return }
+        let due = subscriptions.filter { subscription in
+            guard subscription.isEnabled, !Self.isLocalImport(subscription), !updatingIDs.contains(subscription.id) else {
+                return false
+            }
+            if let attempt = lastAutoUpdateAttempt[subscription.id],
+               now.timeIntervalSince(attempt) < Self.autoUpdateRetryInterval { return false }
+            guard let updated = subscription.lastUpdated else { return true }
+            return now.timeIntervalSince(updated) >= Self.autoUpdateInterval
+        }
+        guard !due.isEmpty else { return }
+        for subscription in due { lastAutoUpdateAttempt[subscription.id] = now }
+        Self.logger.info("Auto-updating \(due.count) custom list(s)")
+        DiagnosticsManager.shared.record("Auto-updating \(due.count) custom list(s)", category: "CustomBlocklists")
+        autoUpdateTask = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            var updated = 0
+            for subscription in due {
+                if await self.update(subscription.id, recompile: false) == nil { updated += 1 }
+            }
+            if updated > 0 { self.scheduleCompile(immediately: true) }
+            self.autoUpdateTask = nil
+        }
+    }
+
+    // MARK: Recommended lists
+
+    func subscription(forURL url: String) -> CustomBlocklistSubscription? {
+        subscriptions.first { $0.url == url }
+    }
+
+    func isRecommendedListOn(_ list: RecommendedBlocklist) -> Bool {
+        subscription(forURL: list.url)?.isEnabled == true || subscribingURLs.contains(list.url)
+    }
+
+    /// 1-tap toggle: on subscribes (first download now, then the 48 h auto-update keeps it fresh); off unsubscribes
+    /// and deletes the downloaded copy so it costs nothing.
+    func setRecommendedList(_ list: RecommendedBlocklist, enabled: Bool) async throws {
+        if enabled {
+            if let existing = subscription(forURL: list.url) {
+                setEnabled(true, for: existing.id)
+                return
+            }
+            guard !subscribingURLs.contains(list.url) else { return }
+            subscribingURLs.insert(list.url)
+            defer { subscribingURLs.remove(list.url) }
+            try await subscribe(to: list.url, title: list.title)
+        } else if let existing = subscription(forURL: list.url) {
+            remove(existing.id)
+        }
     }
 
     var hasEnabledSources: Bool {
@@ -2758,12 +2903,12 @@ final class CustomBlocklistManager: ObservableObject {
     }
 
     /// Adds a subscription and downloads it right away.
-    func subscribe(to urlString: String) async throws {
+    func subscribe(to urlString: String, title: String? = nil) async throws {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http", url.host != nil else { throw SubscriptionError.invalidURL }
         guard !subscriptions.contains(where: { $0.url == url.absoluteString }) else { throw SubscriptionError.duplicate }
-        let subscription = CustomBlocklistSubscription(url: url.absoluteString, title: url.host ?? url.absoluteString)
+        let subscription = CustomBlocklistSubscription(url: url.absoluteString, title: title ?? url.host ?? url.absoluteString)
         subscriptions.append(subscription)
         saveSubscriptions()
         if let error = await update(subscription.id) {
@@ -2800,7 +2945,7 @@ final class CustomBlocklistManager: ObservableObject {
                 $0.ruleCount = converted.count
                 $0.lastUpdated = Date()
                 $0.lastError = nil
-                if let title = converted.title { $0.title = title }
+                if let title = converted.title, !RecommendedBlocklist.urls.contains($0.url) { $0.title = title }
             }
             if recompile { scheduleCompile(immediately: true) }
             Self.logger.info("Updated custom list \(url.host ?? "", privacy: .private): \(converted.count) rules")

@@ -6,10 +6,11 @@ import WebKit
 /// The page script and message handler behind the per-tab "trackers blocked" count.
 ///
 /// WebKit applies `WKContentRuleList`s without saying what it blocked, so the page reports the addresses of the
-/// resources it references (scripts, images, frames, styles, media) that never finished loading (no Resource
-/// Timing entry) or fired an `error` event. Native code counts the ones whose host is a known ad / tracker host
-/// (`TrackerHostList`, derived from the bundled filter list plus a built-in list). Resources that never appear in
-/// the DOM (fetch/XHR, beacons) are missed, so the count is close, not exact.
+/// elements (scripts, images, styles, media) whose load fired an `error` event and never reached the network (no
+/// Resource Timing entry). Native code counts the ones whose host is a known ad / tracker host (`TrackerHostList`,
+/// derived from the bundled filter list plus a built-in list). Requests without an element (fetch/XHR, beacons) and
+/// frames (no `error` event) are missed, so the count is close, not exact; in exchange the script does no DOM
+/// scanning at all.
 ///
 /// The script and its handler live in an isolated content world, so page scripts can see neither of them. Only
 /// addresses cross the bridge, and only from the main frame.
@@ -46,55 +47,38 @@ enum BlockedResourceReport {
           performance.setResourceTimingBufferSize(3000);
         }
       } catch (e) {}
-      var selector = 'script[src],img[src],iframe[src],source[src],video[src],audio[src],embed[src],object[data],' +
-        'link[rel~="stylesheet"][href],link[rel~="preload"][href],link[rel~="modulepreload"][href],link[rel~="icon"][href]';
+      // Event-driven only: WebKit fires `error` on an element whose load a content rule list blocked (and on
+      // ordinary failures, which the Resource Timing check below filters out). One capture-phase listener on the
+      // document sees every element's error (the event doesn't bubble), so there is no MutationObserver or
+      // querySelectorAll DOM scan: the script costs nothing until a resource actually fails.
       var seen = Object.create(null), queue = [], timer = null, count = 0;
       function loaded(href) {
         try { return performance.getEntriesByName(href).length > 0; } catch (e) { return false; }
-      }
-      function add(value) {
-        if (!value || count >= 3000) return;
-        var href;
-        try { href = new URL(value, location.href).href; } catch (e) { return; }
-        if (href.slice(0, 4) !== 'http' || seen[href]) return;
-        seen[href] = true;
-        count++;
-        queue.push(href);
-        if (!timer) timer = setTimeout(flush, 1200);
       }
       function flush() {
         timer = null;
         var out = [];
         for (var i = 0; i < queue.length; i++) {
-          // A resource with a timing entry was loaded, so it wasn't blocked.
+          // A resource with a timing entry reached the network (e.g. a 404), so it wasn't blocked.
           if (!loaded(queue[i])) out.push(queue[i]);
         }
         queue = [];
         if (out.length) { try { handler.postMessage({ urls: out }); } catch (e) {} }
       }
-      function source(el) {
-        return el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('data');
-      }
-      function scan(node) {
-        if (node.matches && node.matches(selector)) add(source(node));
-        if (node.querySelectorAll) {
-          node.querySelectorAll(selector).forEach(function (el) { add(source(el)); });
-        }
-      }
       document.addEventListener('error', function (e) {
         var t = e.target;
-        if (t && t.nodeType === 1 && t.getAttribute) add(source(t) || t.currentSrc);
+        if (!t || t.nodeType !== 1 || !t.getAttribute || count >= 3000) return;
+        var value = t.getAttribute('src') || t.getAttribute('href') || t.getAttribute('data') || t.currentSrc;
+        if (!value) return;
+        var href;
+        try { href = new URL(value, location.href).href; } catch (err) { return; }
+        if (href.slice(0, 4) !== 'http' || seen[href]) return;
+        seen[href] = true;
+        count++;
+        queue.push(href);
+        // Debounced batching: one message per burst of failures.
+        if (!timer) timer = setTimeout(flush, 1000);
       }, true);
-      new MutationObserver(function (records) {
-        records.forEach(function (record) {
-          if (record.type === 'attributes') {
-            if (record.target.nodeType === 1) scan(record.target);
-            return;
-          }
-          record.addedNodes.forEach(function (node) { if (node.nodeType === 1) scan(node); });
-        });
-      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
-      if (document.documentElement) scan(document.documentElement);
     })();
     """
 

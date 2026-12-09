@@ -17,6 +17,12 @@ Usage:
   python3 scripts/build_filter_lists.py            # download (cached for 12 h in build/filter_cache) and build
   python3 scripts/build_filter_lists.py --offline  # rebuild from the cached downloads only
 
+The bundled lists are deliberately lean (ADS_MAX / TRACKERS_MAX / COSMETIC_MAX / ANNOYANCES_MAX below): ~28k ad +
+~22k tracker network rules, ~3k cosmetic and ~3k annoyance rules, scriptlets only for high-traffic sites. Rules are
+ranked, not tail-trimmed: curated sources (Peter Lowe, uBO Privacy) first, then generic URL-path rules and rules for
+HIGH_IMPACT_SITES, then hosts by how many independent lists block them. The long tail ships as 1-tap "Recommended
+Stronger Lists" (AdGuard Mobile / Tracking, uBO Filters, OISD Small) that the app downloads only when switched on.
+
 Sources (all GPLv3 or attribution-only; see THIRD_PARTY_NOTICES.md). Disconnect's list is deliberately not used:
 it is CC BY-NC-SA (non-commercial), which is incompatible with Prisim's GPLv3 licence.
 
@@ -39,6 +45,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, "build", "filter_cache")
 OUT = os.path.join(ROOT, "Prisim", "Resources")
 MAX_RULES = 140_000          # WebKit hard limit is 150,000; keep headroom.
+# Lean bundled defaults: every rule costs compile time on first launch, disk in Library/WebKit/ContentRuleLists and
+# matching time on every request; the long tail is available as 1-tap "Recommended Stronger Lists" in Settings.
+ADS_MAX = 28_000             # peterlowe + EasyList core ad servers / ad paths
+TRACKERS_MAX = 22_000        # EasyPrivacy + uBO Privacy core trackers
+# URL-path rules compile 3-4x slower than host rules (and EasyPrivacy has ~10k of them), so the trackers list keeps the
+# generic and high-traffic-site ones up to this many and fills the rest of its budget with cheap host rules.
+TRACKERS_PATH_MAX = 5_000
+COSMETIC_MAX = 3_000         # rules_cosmetic.json rules
+COSMETIC_GENERIC_MAX = 2_000 # generic selectors (the part injected into every frame)
+ANNOYANCES_MAX = 3_000       # rules_annoyances.json rules (cosmetic + network)
+ANNOYANCES_NETWORK_MAX = 1_200
+# Total `if-domain` entries across site-specific cosmetic rules: WebKit's compile time and compiled size grow with
+# these (16k+ long-tail domains made rules_cosmetic alone a ~1 s / 6.5 MB compile), not with the selector count.
+COSMETIC_DOMAIN_BUDGET = 3_500
 SELECTORS_PER_RULE = 40      # one bad selector only disables its own group
 CACHE_SECONDS = 12 * 3600
 
@@ -55,12 +75,55 @@ SOURCES = OrderedDict([
 ])
 
 # Which sources feed which list (in priority order: if a list runs over MAX_RULES, later sources are trimmed).
-ADS_SOURCES = ["easylist", "adguard_mobile", "ubo_filters", "peterlowe"]
-TRACKER_SOURCES = ["easyprivacy", "ubo_privacy", "adguard_tracking"]
+ADS_SOURCES = ["peterlowe", "easylist"]
+TRACKER_SOURCES = ["easyprivacy", "ubo_privacy"]
 COSMETIC_SOURCES = ["easylist", "adguard_mobile", "ubo_filters"]
 ANNOYANCE_SOURCES = ["adguard_appbanners", "adguard_popups"]
-# AdGuard Tracking Protection is last in TRACKER_SOURCES, so its host rules fill whatever budget EasyPrivacy and
-# uBO Privacy leave under MAX_RULES (build_network_list trims the lowest-priority tail if needed).
+SCRIPTLET_SOURCES = ["easylist", "ubo_filters", "easyprivacy", "ubo_privacy"]
+# Sources that are always kept whole (small, hand-curated, very high signal).
+PRIORITY_SOURCES = {"peterlowe", "ubo_privacy"}
+# AdGuard Mobile / Tracking, uBO Filters (and OISD) are not bundled as network lists: they are the 1-tap
+# "Recommended Stronger Lists" in Settings > Privacy > Custom Blocklists. They are still downloaded here, only as
+# votes: a host that several independent lists block ranks first when a bundled list is trimmed to its cap.
+CONSENSUS_SOURCES = ["easylist", "easyprivacy", "peterlowe", "adguard_mobile", "adguard_tracking", "ubo_filters",
+                     "ubo_privacy"]
+
+# High-traffic sites: their site-specific cosmetic / scriptlet / $domain rules are kept, the long tail is dropped.
+# Entries also match their subdomains and, for `name.com`, the other ENTITY_TLDS (google.de, amazon.co.uk, ...).
+HIGH_IMPACT_SITES = """
+google.com youtube.com youtube-nocookie.com youtubekids.com facebook.com instagram.com twitter.com x.com
+reddit.com wikipedia.org amazon.com ebay.com yahoo.com bing.com msn.com live.com outlook.com linkedin.com
+tiktok.com twitch.tv pinterest.com tumblr.com quora.com stackoverflow.com stackexchange.com github.com
+imdb.com fandom.com wikia.com netflix.com spotify.com soundcloud.com vimeo.com dailymotion.com
+cnn.com bbc.co.uk bbc.com nytimes.com theguardian.com washingtonpost.com wsj.com forbes.com bloomberg.com
+reuters.com apnews.com foxnews.com nbcnews.com cbsnews.com abcnews.go.com usatoday.com huffpost.com
+businessinsider.com insider.com cnbc.com theverge.com techcrunch.com wired.com arstechnica.com engadget.com
+cnet.com zdnet.com theatlantic.com newyorker.com time.com npr.org politico.com axios.com vox.com buzzfeed.com
+dailymail.co.uk mirror.co.uk independent.co.uk telegraph.co.uk thesun.co.uk express.co.uk metro.co.uk
+standard.co.uk sky.com news.com.au abc.net.au smh.com.au theage.com.au cbc.ca globalnews.ca nypost.com
+latimes.com chicagotribune.com sfgate.com newsweek.com thedailybeast.com slate.com salon.com rollingstone.com
+variety.com hollywoodreporter.com deadline.com tmz.com people.com ign.com gamespot.com polygon.com kotaku.com
+pcgamer.com eurogamer.net gamesradar.com techradar.com tomsguide.com tomshardware.com androidauthority.com
+androidcentral.com macrumors.com 9to5mac.com 9to5google.com appleinsider.com imore.com xda-developers.com
+howtogeek.com makeuseof.com lifehacker.com gizmodo.com mashable.com digitaltrends.com pcmag.com
+weather.com accuweather.com wunderground.com espn.com cbssports.com bleacherreport.com si.com goal.com
+marca.com as.com skysports.com nfl.com nba.com mlb.com walmart.com target.com bestbuy.com etsy.com
+aliexpress.com alibaba.com temu.com shein.com wayfair.com homedepot.com lowes.com costco.com ikea.com
+booking.com tripadvisor.com expedia.com airbnb.com yelp.com zillow.com craigslist.org indeed.com glassdoor.com
+medium.com duckduckgo.com yandex.ru yandex.com mail.ru
+vk.com ok.ru rambler.ru baidu.com qq.com weibo.com bilibili.com zhihu.com naver.com daum.net yahoo.co.jp
+nicovideo.jp spiegel.de bild.de welt.de focus.de zeit.de faz.net sueddeutsche.de n-tv.de t-online.de chip.de
+computerbild.de heise.de golem.de stern.de lemonde.fr lefigaro.fr leparisien.fr 20minutes.fr ouest-france.fr
+jeuxvideo.com allocine.fr marmiton.org corriere.it repubblica.it gazzetta.it ilfattoquotidiano.it elpais.com
+elmundo.es abc.es lavanguardia.com 20minutos.es nos.nl nu.nl telegraaf.nl ad.nl wp.pl onet.pl interia.pl
+o2.pl gazeta.pl globo.com uol.com.br folha.uol.com.br estadao.com.br clarin.com infobae.com milenio.com
+eltiempo.com timesofindia.indiatimes.com indiatimes.com hindustantimes.com ndtv.com indianexpress.com
+thehindu.com news18.com zeenews.india.com cricbuzz.com espncricinfo.com hurriyet.com.tr sabah.com.tr
+milliyet.com.tr aljazeera.com arabnews.com gulfnews.com khaleejtimes.com nikkei.com scmp.com straitstimes.com
+allrecipes.com foodnetwork.com webmd.com healthline.com mayoclinic.org merriam-webster.com dictionary.com
+thesaurus.com urbandictionary.com genius.com azlyrics.com archive.org dropbox.com docs.google.com
+mediafire.com mega.nz 4shared.com scribd.com slideshare.net issuu.com speedtest.net whatismyipaddress.com
+""".split()
 
 # Prisim's own additions (kept tiny; upstream lists do the heavy lifting).
 EXTRA_SCRIPTLETS = [
@@ -198,6 +261,47 @@ def parse_domain_list(spec, sep):
 
 def webkit_domains(domains):
     return sorted({"*" + d for d in domains})
+
+
+def _high_impact_set():
+    out = set()
+    for site in HIGH_IMPACT_SITES:
+        out.add(site)
+        if site.endswith(".com") and site.count(".") == 1:
+            out.update(site[:-4] + "." + t for t in ENTITY_TLDS)
+    return out
+
+
+HIGH_IMPACT = _high_impact_set()
+
+
+def is_high_impact(domain):
+    labels = domain.lstrip("*").split(".")
+    return any(".".join(labels[i:]) in HIGH_IMPACT for i in range(len(labels) - 1))
+
+
+HOST_TOKEN = re.compile(r"^(?:\|\||0\.0\.0\.0\s+|127\.0\.0\.1\s+)?([a-z0-9][a-z0-9_.-]*\.[a-z]{2,})\^?(?:\$|$)", re.I)
+
+
+def host_consensus(lists):
+    """host -> number of independent lists that block it (or a parent domain of it)."""
+    per_source = []
+    for lines in lists:
+        hosts = set()
+        for line in lines:
+            m = HOST_TOKEN.match(line.strip())
+            if m:
+                hosts.add(m.group(1).lower())
+        per_source.append(hosts)
+    votes = defaultdict(int)
+    for hosts in per_source:
+        for h in hosts:
+            votes[h] += 1
+
+    def score(host):
+        labels = host.split(".")
+        return max((votes.get(".".join(labels[i:]), 0) for i in range(len(labels) - 1)), default=0)
+    return score
 
 
 HOST_PREFIX = r"^[^:]+://+([^:/]+\.)?"
@@ -429,6 +533,7 @@ def collect_network(source_lines, badfilters):
     return blocks, exceptions, cosmetic_exc, document_exc, stats
 
 
+
 def collect_badfilters(all_lines):
     bad = set()
     for lines in all_lines:
@@ -465,7 +570,36 @@ def dedupe_hosts(rules):
     return out
 
 
-def build_network_list(name, blocks_by_source, exceptions, document_exc, third_party_hosts=False):
+def anchored_host(regex):
+    """The host of a `||host/path` rule (its regex starts with HOST_PREFIX), else None."""
+    if not regex.startswith(HOST_PREFIX):
+        return None
+    m = re.match(r"((?:[a-z0-9_-]|\\\.)+)", regex[len(HOST_PREFIX):])
+    return m.group(1).replace("\\.", ".") if m else None
+
+
+def rule_priority(r, consensus):
+    """Lower sorts first. Curated sources, then generic URL-path rules and rules scoped to high-traffic sites, then
+    hosts by how many independent lists agree on them; site-specific rules for long-tail sites come last."""
+    if r.source in PRIORITY_SOURCES:
+        return (0, 0)
+    scoped = r.if_domain or r.unless_domain
+    if r.if_domain and not any(is_high_impact(d) for d in r.if_domain):
+        return (4, 0)
+    if not r.host:
+        host = anchored_host(r.regex)
+        if host is None or is_high_impact(host):
+            return (1, 0)
+        votes = consensus(host) if consensus else 0
+        return (2 if votes >= 2 else 4, -votes)
+    votes = consensus(r.host) if consensus else 0
+    if scoped:
+        return (2, -votes)
+    return (2 if votes >= 2 else 3, -votes)
+
+
+def build_network_list(name, blocks_by_source, exceptions, document_exc, third_party_hosts=False,
+                       cap=MAX_RULES, consensus=None, path_cap=None):
     rules = []
     for source, rs in blocks_by_source.items():
         for r in rs:
@@ -474,10 +608,20 @@ def build_network_list(name, blocks_by_source, exceptions, document_exc, third_p
             rules.append(r)
     rules = dedupe_hosts(rules)
     exc = dedupe_hosts(exceptions)
-    budget = MAX_RULES - len(exc) - (1 if document_exc else 0)
+    budget = min(cap, MAX_RULES) - len(exc) - (1 if document_exc else 0)
     if len(rules) > budget:
-        print(f"  {name}: trimming {len(rules) - budget} lowest-priority rules to stay under {MAX_RULES}")
-        rules = rules[:budget]
+        print(f"  {name}: keeping the {budget} highest-signal of {len(rules)} rules (cap {cap})")
+        order = sorted(range(len(rules)), key=lambda i: (rule_priority(rules[i], consensus), i))
+        keep, paths = set(), 0
+        for i in order:
+            if len(keep) >= budget:
+                break
+            if not rules[i].host and rules[i].source not in PRIORITY_SOURCES:
+                if path_cap is not None and paths >= path_cap:
+                    continue
+                paths += 1
+            keep.add(i)
+        rules = [r for i, r in enumerate(rules) if i in keep]
     out = [r.to_json() for r in rules] + [r.to_json() for r in exc]
     if document_exc:
         out.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(document_exc)},
@@ -543,7 +687,25 @@ def chunks(items, n):
         yield items[i:i + n]
 
 
-def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosmetic_exc, document_exc):
+AD_WORDS = re.compile(r"(^|[^a-z])(ad|ads|adv|advert|advertisement|advertising|adsense|adslot|adunit|adbox|"
+                      r"adbanner|sponsor|sponsored|banner|promo|dfp|gpt|doubleclick|taboola|outbrain|"
+                      r"google_ads|googlead|mgid|revcontent|zergnet)([^a-z]|$)", re.I)
+
+
+def generic_priority(sel, votes):
+    """Lower sorts first: selectors several lists share, then plain ad-named class/id selectors, shortest first."""
+    simple = re.fullmatch(r"[#.][\w-]+|\[[\w-]+[\^$*|~]?=\"?[^\]]+\"?\]|[a-z]+[#.][\w-]+", sel) is not None
+    return (-votes.get(sel, 1), 0 if AD_WORDS.search(sel) else 1, 0 if simple else 1, len(sel))
+
+
+def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosmetic_exc, document_exc,
+                        max_rules=MAX_RULES, generic_max=None, generic_votes=None, reserve=0,
+                        domain_budget=COSMETIC_DOMAIN_BUDGET):
+    if generic_max is not None and len(generic) > generic_max:
+        order = sorted(generic, key=lambda sel: generic_priority(sel, generic_votes or {}))
+        keep = set(order[:generic_max])
+        print(f"  {name}: keeping {generic_max} of {len(generic)} generic selectors")
+        generic = OrderedDict((sel, None) for sel in generic if sel in keep)
     rules = []
     plain = [s for s in generic if s not in generic_exc]
     for group in chunks(plain, SELECTORS_PER_RULE):
@@ -562,16 +724,37 @@ def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosm
     if cosmetic_exc.get("generic"):
         rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(cosmetic_exc["generic"])},
                       "action": {"type": "ignore-previous-rules"}})
+    # Site-specific: a selector shared by many sites keeps only its high-traffic domains (tier 0); selectors for
+    # long-tail sites only (tier 1) fill what's left of the domain budget, fewest domains first.
     by_domains = defaultdict(list)
     for s, doms in specific.items():
         doms = set(doms) - specific_exc.get(s, set())
-        if doms:
-            by_domains[tuple(sorted(doms))].append(s)
-    for doms, sels in sorted(by_domains.items()):
+        high = {d for d in doms if is_high_impact(d)}
+        if high:
+            by_domains[(0, tuple(sorted(high)))].append(s)
+        elif doms:
+            by_domains[(1, tuple(sorted(doms)))].append(s)
+    specific_rules = []
+    for (tier, doms), sels in by_domains.items():
         for group in chunks(sels, SELECTORS_PER_RULE):
-            rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(doms)},
-                          "action": {"type": "css-display-none", "selector": ", ".join(group)}})
+            specific_rules.append(((tier, len(doms), doms),
+                                   {"trigger": {"url-filter": ".*", "if-domain": webkit_domains(doms)},
+                                    "action": {"type": "css-display-none", "selector": ", ".join(group)}}))
     whole = set(cosmetic_exc.get("all", set())) | set(document_exc)
+    budget = max_rules - len(rules) - (1 if whole else 0) - reserve
+    specific_rules.sort(key=lambda x: x[0])
+    kept, domain_entries = [], 0
+    for key, rule in specific_rules:
+        if len(kept) >= budget:
+            break
+        if key[0] > 0 and domain_entries + len(key[2]) > domain_budget:
+            continue
+        kept.append((key, rule))
+        domain_entries += len(key[2])
+    print(f"  {name}: keeping {len(kept)} of {len(specific_rules)} site-specific rules "
+          f"({domain_entries} domain entries; high-traffic sites first)")
+    kept.sort(key=lambda x: x[0][2])
+    rules.extend(r for _, r in kept)
     if whole:
         rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(whole)},
                       "action": {"type": "ignore-previous-rules"}})
@@ -642,7 +825,7 @@ def normalize_scriptlet(args):
     return [name] + rest
 
 
-def collect_scriptlets(source_lines, extra=()):
+def collect_scriptlets(source_lines, extra=(), high_impact_only=False):
     rules = defaultdict(list)       # domain -> [[name, args...]]
     disabled = defaultdict(list)    # domain -> [scriptlet or None (= all)]
     for source, lines in source_lines:
@@ -675,7 +858,9 @@ def collect_scriptlets(source_lines, extra=()):
             for d in inc:
                 if s not in rules[d]:
                     rules[d].append(s)
+    extra_domains = set()
     for spec, args in extra:
+        extra_domains.update(spec.split(","))
         s = normalize_scriptlet(args)
         for d in spec.split(","):
             if s and s not in rules[d]:
@@ -685,6 +870,10 @@ def collect_scriptlets(source_lines, extra=()):
             rules.pop(d, None)
         elif d in rules:
             rules[d] = [s for s in rules[d] if s not in items]
+    if high_impact_only:
+        before = len(rules)
+        rules = {d: v for d, v in rules.items() if is_high_impact(d) or d in extra_domains}
+        print(f"  scriptlets: keeping {len(rules)} high-traffic sites of {before}")
     return OrderedDict(sorted((d, v) for d, v in rules.items() if v))
 
 
@@ -730,27 +919,39 @@ def main():
     print(f"  exceptions: ads={len(ads_exc)} trackers={len(trk_exc)} annoyances={len(ann_exc)}; "
           f"site-wide $document: ads={len(ads_doc_exc)} trackers={len(trk_doc_exc)} annoyances={len(ann_doc_exc)}")
 
-    ads_json, ads_rules = build_network_list("ads", ads_blocks, ads_exc, ads_doc_exc)
+    consensus = host_consensus([lists[n] for n in CONSENSUS_SOURCES])
+    ads_json, ads_rules = build_network_list("ads", ads_blocks, ads_exc, ads_doc_exc, cap=ADS_MAX,
+                                             consensus=consensus)
     # A tracker host that's already blocked in the ads list doesn't need a second rule.
     ads_hosts = {r.host for r in ads_rules if r.host and not (r.types or r.if_domain or r.unless_domain or r.load)}
     for s in trk_blocks:
         trk_blocks[s] = [r for r in trk_blocks[s] if not (r.host and r.host in ads_hosts and not r.if_domain)]
     trk_json, trk_rules = build_network_list("trackers", trk_blocks, trk_exc, trk_doc_exc,
-                                             third_party_hosts=True)
+                                             third_party_hosts=True, cap=TRACKERS_MAX, consensus=consensus,
+                                             path_cap=TRACKERS_PATH_MAX)
 
+    # Element hiding: site-wide $elemhide/$document exceptions from every cosmetic source apply (they only ever
+    # switch hiding off). Generic selectors that several lists share rank first.
+    _, _, cos_cos_exc, cos_doc_exc, _ = collect_network(src(COSMETIC_SOURCES), badfilters)
+    generic_votes = defaultdict(int)
+    for n in COSMETIC_SOURCES:
+        for sel in collect_cosmetic(src([n]))[0]:
+            generic_votes[sel] += 1
     g, ge, sp, spe = collect_cosmetic(src(COSMETIC_SOURCES))
-    cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, ads_cos_exc, ads_doc_exc)
+    cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, cos_cos_exc, cos_doc_exc, max_rules=COSMETIC_MAX,
+                                   generic_max=COSMETIC_GENERIC_MAX, generic_votes=generic_votes)
 
+    # Network rules after the cosmetic ones, so the cosmetic $generichide ignores can't touch them.
+    ann_net, _ = build_network_list("annoyances", ann_blocks, ann_exc, ann_doc_exc, cap=ANNOYANCES_NETWORK_MAX)
     ag, age, asp, aspe = collect_cosmetic(src(ANNOYANCE_SOURCES))
     for s in EXTRA_ANNOYANCE_SELECTORS:
         ag[s] = None
-    ann_cos = build_cosmetic_list("annoyances", ag, age, asp, aspe, ann_cos_exc, ann_doc_exc)
-    # Network rules after the cosmetic ones, so the cosmetic $generichide ignores can't touch them.
-    ann_net, _ = build_network_list("annoyances", ann_blocks, ann_exc, ann_doc_exc)
+    ann_cos = build_cosmetic_list("annoyances", ag, age, asp, aspe, ann_cos_exc, ann_doc_exc,
+                                  max_rules=ANNOYANCES_MAX, reserve=len(ann_net))
     ann_json = ann_cos + ann_net
 
-    scriptlets = collect_scriptlets(src(COSMETIC_SOURCES + TRACKER_SOURCES), EXTRA_SCRIPTLETS)
-    ann_scriptlets = collect_scriptlets(src(ANNOYANCE_SOURCES))
+    scriptlets = collect_scriptlets(src(SCRIPTLET_SOURCES), EXTRA_SCRIPTLETS, high_impact_only=True)
+    ann_scriptlets = collect_scriptlets(src(ANNOYANCE_SOURCES), high_impact_only=True)
 
     manifest = OrderedDict([("generated", time.strftime("%Y-%m-%d")), ("lists", OrderedDict())])
     for name, rules in (("ads", ads_json), ("trackers", trk_json), ("cosmetic", cos_json), ("annoyances", ann_json)):

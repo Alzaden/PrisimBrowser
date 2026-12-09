@@ -496,7 +496,7 @@ struct BrowserSettingsView: View {
                 .toolbar { doneToolbarItem }
                 // Launch argument `-AGOpenCustomBlocklists YES` (with `-AGOpenSettingsTab privacy`): screenshots.
                 .compatNavigationDestination(isPresented: $showCustomBlocklists) {
-                    CustomBlocklistsView(manager: contentBlocker.customBlocklists)
+                    CustomBlocklistsView(manager: contentBlocker.customBlocklists, blockAnnoyances: $contentBlocker.blockAnnoyances)
                 }
                 .task {
                     guard !didOpenCustomBlocklistsFromLaunch,
@@ -1310,7 +1310,7 @@ struct BrowserSettingsView: View {
                 Toggle(isOn: $contentBlocker.blockAnnoyances) {
                     settingLabel(
                         "Block Annoyances",
-                        subtitle: "Hides \"Open in app\" banners, pop-up overlays and promo prompts (AdGuard Mobile App Banners & Popups lists).",
+                        subtitle: "Hides \"Open in app\" banners, pop-up overlays and promo prompts (AdGuard Mobile App Banners & Popups lists). Off by default.",
                         icon: "rectangle.on.rectangle.slash",
                         tint: .orange
                     )
@@ -1318,11 +1318,11 @@ struct BrowserSettingsView: View {
             }
 
             NavigationLink {
-                CustomBlocklistsView(manager: contentBlocker.customBlocklists)
+                CustomBlocklistsView(manager: contentBlocker.customBlocklists, blockAnnoyances: $contentBlocker.blockAnnoyances)
             } label: {
                 settingLabel(
                     "Custom Blocklists",
-                    subtitle: "Subscribe to AdBlock / uBlock / hosts lists by URL, or add your own rules.",
+                    subtitle: "1-tap Recommended Stronger Lists (auto-updating), AdBlock / uBlock / hosts lists by URL, or your own rules.",
                     icon: "list.bullet.rectangle.fill",
                     tint: .red
                 )
@@ -1608,16 +1608,47 @@ private struct SettingsIconTile: View {
 /// hand-written custom rules, converted on-device into the `com.alzaden.prisim.custom` content rule list.
 struct CustomBlocklistsView: View {
     @ObservedObject var manager: CustomBlocklistManager
+    /// Settings > Privacy > Block Annoyances, mirrored here as a recommended (bundled, no download) list.
+    var blockAnnoyances: Binding<Bool>?
     @State private var newURL = ""
     @State private var isSubscribing = false
     @State private var subscribeError: String?
     @State private var showImporter = false
     @State private var importError: String?
+    @State private var recommendedErrors: [String: String] = [:]
+
+    /// URL subscriptions the user added themselves (the recommended ones have their own section).
+    private var userSubscriptions: [CustomBlocklistSubscription] {
+        manager.subscriptions.filter { !RecommendedBlocklist.urls.contains($0.url) }
+    }
 
     var body: some View {
         Form {
             Section {
-                ForEach(manager.subscriptions) { subscription in
+                ForEach(RecommendedBlocklist.all) { list in
+                    recommendedRow(list)
+                }
+                if let blockAnnoyances {
+                    Toggle(isOn: blockAnnoyances) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Block Annoyances")
+                            Text("Built in, no download: \"Open in app\" banners, pop-up overlays and promo prompts.")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Toggle(isOn: $manager.autoUpdateEnabled) {
+                    Label("Auto-Update Subscribed Lists", systemImage: "arrow.triangle.2.circlepath")
+                }
+            } header: {
+                Text("Recommended Stronger Lists")
+            } footer: {
+                Text("Prisim's built-in lists are kept lean for speed. Turn on any of these for stronger blocking: they're downloaded privately only when switched on, and kept up to date automatically (at most every 48 hours, when Prisim opens).")
+            }
+
+            Section {
+                ForEach(userSubscriptions) { subscription in
                     subscriptionRow(subscription)
                 }
                 HStack(spacing: 10) {
@@ -1791,6 +1822,60 @@ struct CustomBlocklistsView: View {
                 manager.remove(subscription.id)
             } label: {
                 Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func recommendedRow(_ list: RecommendedBlocklist) -> some View {
+        let subscription = manager.subscription(forURL: list.url)
+        let isSubscribing = manager.subscribingURLs.contains(list.url)
+        return Toggle(isOn: Binding(
+            get: { manager.isRecommendedListOn(list) },
+            set: { enabled in
+                recommendedErrors[list.url] = nil
+                Task {
+                    do {
+                        try await manager.setRecommendedList(list, enabled: enabled)
+                    } catch {
+                        recommendedErrors[list.url] = error.localizedDescription
+                    }
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(list.title)
+                    .lineLimit(1)
+                Text(list.summary)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                if isSubscribing || (subscription.map { manager.updatingIDs.contains($0.id) } ?? false) {
+                    Text("Downloading…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else if let error = recommendedErrors[list.url] ?? subscription?.lastError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                } else if let subscription, subscription.isEnabled {
+                    Text(subtitle(for: subscription))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .disabled(isSubscribing)
+        .contextMenu {
+            if let subscription {
+                Button {
+                    Task { await manager.update(subscription.id) }
+                } label: {
+                    Label("Update", systemImage: "arrow.clockwise")
+                }
+            }
+            Button {
+                SecurePasteboard.copyLink(list.url)
+            } label: {
+                Label("Copy URL", systemImage: "doc.on.doc")
             }
         }
     }
