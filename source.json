@@ -28,6 +28,15 @@
       ],
       "versions": [
         {
+          "version": "1.0.3",
+          "buildVersion": "4",
+          "date": "2026-12-09T02:50:49Z",
+          "localizedDescription": "> iOS 15+ Supported *(iOS 15 support is Beta — only iOS 15 is beta; iOS 16+ is stable)*\n>\n> Two IPA builds are included below:\n> - Prisim-v1.0.3-Liquid-Glass.ipa — Liquid Glass UI (iOS 26 Safari Liquid Glass + customizable Frosted Glass fallback on iOS 15–25, Start Page, Tab Groups, and animated searchbar tab-swipe)\n> - Prisim-v1.0.3-Old-UI.ipa — Old UI (Classic non-Liquid-Glass layout)\n---\n### What's New Since v1.0.2\n#### 🛡️ Ad & Tracker Blocker v2\n• Leaner & Faster Filter Lists: Split into ads (28K), trackers (22K), cosmetic (~2.9K), and annoyances (3K) — cutting bundle size from ~165 MB to ~50 MB and first-launch compile time from ~15–21s down to ~2.5–5s.\n• Better Google & YouTube Blocking: Added *google.* Sponsored card hiding, YouTube SPA ad interception (/youtubei/v1/(player|next)), DFA wildcard cleanup, and fixed google.com $all/path allowlist regressions.\n• Custom Blocklists & Stronger Lists: Added Settings → Privacy → Custom Blocklists (URL subscriptions, custom rules, file import) + 1-tap Recommended Stronger Lists (AdGuard Mobile Ads, AdGuard Tracking Protection, uBO Filters, OISD Small) with 48-hour auto-updates.\n• Anti-Anti-Adblock & Cookie Banners: Added per-site Anti-Anti-Adblock (Experimental) in Page Tools, a 2-stage lazy cookie-banner loader (DuckDuckGo Autoconsent default, Consent-O-Matic, or Off), and a System DNS Protection menu (AdGuard DNS, Mullvad, NextDNS, Quad9).\n#### 🔒 Privacy, Anti-Fingerprinting & Face ID\n• Face ID App & Private Tab Lock Fixes: Fixed the privacyCover lifecycle and added automatic Face ID prompting for Lock Prisim and Lock Private Tabs (including the Private space in Tab Switcher).\n• Anti-Fingerprinting Upgrades: Flipped Mask Screen Size default to off (avoiding CSS matchMedia contradictions), exempted anti-bot challenge hosts (Cloudflare, hCaptcha, reCAPTCHA, Arkose), added synchronous about:blank iframe WebRTC stubbing, and expanded Audio readback noise.\n#### 📱 iOS 15.0+ (Beta on iOS 15) & Web Compatibility\n• Lowered deployment target to iOS 15.0+ with tiered JS/CSS polyfills (< 16.0, < 16.4 + CSS compat bridge, < 17.0, < 17.4, < 17.5), liveTabLimit = 2 on <= 3.5 GB RAM devices, and Extensions hidden below iOS 18.4.\n#### ⚡ Power Features, Performance & Diagnostics\n• YouTube SponsorBlock (Opt-In), Save Page (.webarchive) & Save as PDF, and session-only Hide Distracting Items in Page Tools.\n• Instant Tab Wake & Smoothness: WKWebView.interactionState instant tab wake, shared Private WKWebsiteDataStore, zero-reflow scroll-to-minimize insets, DNS/TLS pre-warming, Disable Input Auto-Zoom (default on), Pull to Refresh (default on), Open to Favorites, Spark rename + muted drawer themes, and en.lproj localization fix.\n• Privacy-Safe Diagnostics: Added Diagnostics in Settings (toggleable logging, unexpected-exit/crash detection, redacted .txt export, Clear Data, and one-time first-launch prompt).\n#### ✨ Liquid Glass Build Exclusives (Prisim-v1.0.3-Liquid-Glass.ipa)\n• iOS 26 Safari Liquid Glass floating bar + scroll-to-minimize domain pill + animated searchbar tab-swipe.\n• Liquid Glass toggle + Frosted Glass customization (Blur Style, Tint Opacity, Tint Color, Border/Rim).\n• iOS 26 Safari Start Page & Tab Overview with Tab Groups and Search Tabs.",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Liquid-Glass.ipa",
+          "size": 6415505,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "1.0.2",
           "buildVersion": "3",
           "date": "2026-12-07T14:25:50Z",
@@ -69,6 +78,17 @@
     }
   ],
   "news": [
+    {
+      "title": "Prisim v1.0.3 Released",
+      "identifier": "prisim-v1-0-3",
+      "caption": "> iOS 15+ Supported *(iOS 15 support is Beta — only iOS 15 is beta; iOS 16+ is stable)*",
+      "date": "2026-12-09T02:50:49Z",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+      "appID": "com.alzaden.prisim",
+      "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.3",
+      "notify": true
+    },
     {
       "title": "Prisim v1.0.2 Released",
       "identifier": "prisim-v1-0-2",
