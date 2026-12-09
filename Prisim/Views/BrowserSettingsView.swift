@@ -1233,7 +1233,7 @@ struct BrowserSettingsView: View {
                 Toggle(isOn: $contentBlocker.maskScreenSize) {
                     settingLabel(
                         "Mask Screen Size",
-                        subtitle: "Reports a common iPhone screen size instead of your device's real dimensions.",
+                        subtitle: "Off by default: iPhones share standard screen sizes, and spoofing JS screen dimensions can contradict CSS media queries and trigger extra CAPTCHAs.",
                         icon: "rectangle.dashed",
                         tint: .indigo
                     )
