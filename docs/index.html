@@ -339,6 +339,7 @@
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#install">Sideload</a>
+        <a href="#diagnostics">Diagnostics</a>
         <a href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
         <a href="https://discord.gg/8jyZ5fVtjF" target="_blank" rel="noopener">Discord</a>
       </nav>
@@ -497,6 +498,30 @@
       </div>
     </section>
 
+    <section id="diagnostics">
+      <h2 class="section-title">Submit Diagnostics</h2>
+      <p class="section-sub">
+        Export a report in Prisim (<strong>Settings → Diagnostics → Export Diagnostics</strong>) and upload the <code>.txt</code> file privately to Prisim moderators. Reports contain no browsing history, URLs, cookies, or API keys.
+      </p>
+      <div class="card" style="max-width: 640px;">
+        <form id="diag-form" style="display: flex; flex-direction: column; gap: 14px;">
+          <div>
+            <label for="diag-file" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Diagnostics Report (<code>.txt</code>, max 512 KB)</label>
+            <input id="diag-file" type="file" accept=".txt,text/plain" required style="color: var(--text); font-size: 0.9rem;" />
+          </div>
+          <div>
+            <label for="diag-note" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Optional Note (what happened / device)</label>
+            <textarea id="diag-note" rows="3" maxlength="500" placeholder="e.g. Crash on iOS 15.4.1 when opening a PDF..." style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(0,0,0,0.28); color:var(--text); font:inherit; resize:vertical;"></textarea>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
+            <button class="btn btn-primary" id="diag-submit" type="submit">Send Privately to Mods</button>
+            <a class="btn" href="https://discord.com/channels/1579080632590671996/1580075668807614547" target="_blank" rel="noopener">Or Drop in #diagnostics-drop</a>
+          </div>
+          <p id="diag-status" style="margin:0; font-size:0.88rem; color:var(--muted);"></p>
+        </form>
+      </div>
+    </section>
+
     <footer>
       <span>Prisim Browser for iOS · Licensed under GNU GPLv3</span>
       <div class="footer-links">
@@ -523,6 +548,52 @@
             btn.classList.remove('copied');
           }, 1800);
         });
+      });
+    })();
+
+    (function () {
+      // Set this to your deployed Cloudflare Worker URL (from `scripts/diagnostics-worker/`):
+      var DIAGNOSTICS_ENDPOINT = 'https://prisim-diagnostics-relay.h9xh1h28dg147gs87f1463yh.workers.dev';
+      var form = document.getElementById('diag-form');
+      var fileInput = document.getElementById('diag-file');
+      var noteInput = document.getElementById('diag-note');
+      var submitBtn = document.getElementById('diag-submit');
+      var statusEl = document.getElementById('diag-status');
+      if (!form || !fileInput || !submitBtn || !statusEl) return;
+
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        if (!DIAGNOSTICS_ENDPOINT) {
+          statusEl.style.color = '#fbbf24';
+          statusEl.textContent = 'Web relay not deployed yet — please use "Or Drop in #diagnostics-drop" for now.';
+          return;
+        }
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (file.size > 512 * 1024) {
+          statusEl.style.color = '#f87171';
+          statusEl.textContent = 'File is larger than 512 KB.';
+          return;
+        }
+        submitBtn.disabled = true;
+        statusEl.style.color = 'var(--muted)';
+        statusEl.textContent = 'Uploading privately...';
+        try {
+          var body = new FormData();
+          body.append('file', file);
+          body.append('note', (noteInput.value || '').trim());
+          var res = await fetch(DIAGNOSTICS_ENDPOINT, { method: 'POST', body: body });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || ('Upload failed (' + res.status + ')'));
+          statusEl.style.color = '#4ade80';
+          statusEl.textContent = 'Uploaded privately to Prisim moderators. Thank you!';
+          form.reset();
+        } catch (err) {
+          statusEl.style.color = '#f87171';
+          statusEl.textContent = err && err.message ? err.message : 'Upload failed.';
+        } finally {
+          submitBtn.disabled = false;
+        }
       });
     })();
   </script>
