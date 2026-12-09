@@ -403,7 +403,7 @@ final class ContentBlockerManager: ObservableObject {
             defaults.set(true, forKey: Self.antiFingerprintingKey)
         }
         if defaults.object(forKey: Self.maskScreenKey) == nil {
-            defaults.set(true, forKey: Self.maskScreenKey)
+            defaults.set(false, forKey: Self.maskScreenKey)
         }
         self.ubolEnabled = defaults.bool(forKey: Self.ubolEnabledKey)
         // Off by default (lean bundle); Settings > Privacy > Block Annoyances or a Recommended Stronger List turns it on.
@@ -1004,24 +1004,58 @@ final class ContentBlockerManager: ObservableObject {
     private static let blockWebRTCScript: String = #"""
     (function() {
         const names = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'];
-        for (const name of names) {
-            try {
-                const original = window[name];
-                if (typeof original === 'undefined') continue;
-                const stub = function() {
-                    throw new DOMException('WebRTC is disabled', 'NotSupportedError');
-                };
-                if (original && original.prototype) {
-                    stub.prototype = original.prototype;
-                }
-                Object.defineProperty(stub, 'name', { value: name });
-                Object.defineProperty(stub, 'toString', {
-                    value: function() { return 'function ' + name + '() { [native code] }'; }
-                });
-                // Non-configurable so page scripts can't restore the original constructor.
-                Object.defineProperty(window, name, { value: stub, writable: false, configurable: false, enumerable: false });
-            } catch (e) {}
+        function stubWindow(win) {
+            if (!win) return;
+            for (const name of names) {
+                try {
+                    const original = win[name];
+                    if (typeof original === 'undefined' || original.__prisimStub) continue;
+                    const stub = function() {
+                        throw new win.DOMException('WebRTC is disabled', 'NotSupportedError');
+                    };
+                    if (original && original.prototype) {
+                        stub.prototype = original.prototype;
+                    }
+                    try { Object.defineProperty(stub, '__prisimStub', { value: true }); } catch (e) {}
+                    Object.defineProperty(stub, 'name', { value: name });
+                    Object.defineProperty(stub, 'toString', {
+                        value: function() { return 'function ' + name + '() { [native code] }'; }
+                    });
+                    // Non-configurable so page scripts can't restore the original constructor.
+                    Object.defineProperty(win, name, { value: stub, writable: false, configurable: false, enumerable: false });
+                } catch (e) {}
+            }
         }
+        stubWindow(window);
+        // Synchronous about:blank iframes can expose an unpatched contentWindow before document_start runs.
+        try {
+            if (typeof HTMLIFrameElement !== 'undefined') {
+                const cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+                if (cwDesc && typeof cwDesc.get === 'function') {
+                    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+                        configurable: true,
+                        enumerable: cwDesc.enumerable,
+                        get: function() {
+                            const w = cwDesc.get.call(this);
+                            try { if (w) stubWindow(w); } catch (e) {}
+                            return w;
+                        }
+                    });
+                }
+                const cdDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument');
+                if (cdDesc && typeof cdDesc.get === 'function') {
+                    Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', {
+                        configurable: true,
+                        enumerable: cdDesc.enumerable,
+                        get: function() {
+                            const d = cdDesc.get.call(this);
+                            try { if (d && d.defaultView) stubWindow(d.defaultView); } catch (e) {}
+                            return d;
+                        }
+                    });
+                }
+            }
+        } catch (e) {}
     })();
     """#
 
@@ -1183,10 +1217,19 @@ final class ContentBlockerManager: ObservableObject {
             const MASK_TZ = \(maskTimezone ? "true" : "false");
             const SESSION_SEED = \(fingerprintSessionSeed) >>> 0;
 
+            // Skip Canvas/Audio noise on anti-bot challenge hosts so verification widgets aren't broken.
+            const __prisimSkipNoise = (function() {
+                try {
+                    const h = String(window.location.hostname || '').toLowerCase();
+                    const list = ['challenges.cloudflare.com', 'hcaptcha.com', 'recaptcha.net', 'arkoselabs.com'];
+                    return list.some(d => h === d || h.endsWith('.' + d));
+                } catch (e) { return false; }
+            })();
+
             // 1. Canvas Noise: a fixed +/-1 nudge on one channel of each pixel in the top-left 16x16 block,
             // derived from (session seed, origin, pixel position). Identical content always reads back
             // identically within an origin/session; the source canvas is never modified.
-            try {
+            if (!__prisimSkipNoise) try {
                 const NOISE_SIZE = 16;
                 const ORIGIN_SEED = (function() {
                     let h = (SESSION_SEED ^ 0x811C9DC5) >>> 0;
@@ -1265,7 +1308,7 @@ final class ContentBlockerManager: ObservableObject {
             } catch (e) {}
 
             // 2. Audio Noise (tiny imperceptible jitter on AudioBuffer & AnalyserNode)
-            try {
+            if (!__prisimSkipNoise) try {
                 if (typeof AudioBuffer !== 'undefined') {
                     const origGetChannelData = AudioBuffer.prototype.getChannelData;
                     // Each channel's array is noised once: repeated reads return the same data instead of
@@ -1284,6 +1327,20 @@ final class ContentBlockerManager: ObservableObject {
                         } catch (e) {}
                         return arr;
                     };
+                    if (typeof AudioBuffer.prototype.copyFromChannel === 'function') {
+                        const origCopyFromChannel = AudioBuffer.prototype.copyFromChannel;
+                        AudioBuffer.prototype.copyFromChannel = function(destination) {
+                            origCopyFromChannel.apply(this, arguments);
+                            try {
+                                if (destination && destination.length > 0) {
+                                    const step = Math.max(1, Math.floor(destination.length / 64));
+                                    for (let i = 0; i < destination.length; i += step) {
+                                        destination[i] += (Math.random() - 0.5) * 1e-4;
+                                    }
+                                }
+                            } catch (e) {}
+                        };
+                    }
                 }
                 if (typeof AnalyserNode !== 'undefined') {
                     const origGetFloatFreq = AnalyserNode.prototype.getFloatFrequencyData;
@@ -1295,6 +1352,19 @@ final class ContentBlockerManager: ObservableObject {
                             }
                         } catch (e) {}
                     };
+                    if (typeof AnalyserNode.prototype.getByteFrequencyData === 'function') {
+                        const origGetByteFreq = AnalyserNode.prototype.getByteFrequencyData;
+                        AnalyserNode.prototype.getByteFrequencyData = function(array) {
+                            origGetByteFreq.apply(this, arguments);
+                            try {
+                                if (array && array.length > 0) {
+                                    const v = array[0];
+                                    const delta = Math.random() < 0.5 ? -1 : 1;
+                                    array[0] = v === 0 ? 1 : v === 255 ? 254 : v + delta;
+                                }
+                            } catch (e) {}
+                        };
+                    }
                 }
             } catch (e) {}
 

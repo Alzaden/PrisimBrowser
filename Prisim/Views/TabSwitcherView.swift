@@ -10,6 +10,8 @@ struct TabSwitcherView: View {
     @ObservedObject var bookmarksManager: BookmarksManager
     /// When true (Face ID lock enabled and not yet unlocked), private tab previews and titles are hidden.
     var hidePrivateContent: Bool = false
+    /// Triggers Face ID / passcode authentication for Private Browsing.
+    var onUnlockPrivate: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -54,10 +56,11 @@ struct TabSwitcherView: View {
         Array(repeating: GridItem(.flexible(), spacing: tabLayout.spacing), count: tabLayout.columnCount)
     }
 
-    init(tabManager: BrowserTabManager, bookmarksManager: BookmarksManager, hidePrivateContent: Bool = false) {
+    init(tabManager: BrowserTabManager, bookmarksManager: BookmarksManager, hidePrivateContent: Bool = false, onUnlockPrivate: (() -> Void)? = nil) {
         self.tabManager = tabManager
         self.bookmarksManager = bookmarksManager
         self.hidePrivateContent = hidePrivateContent
+        self.onUnlockPrivate = onUnlockPrivate
         let current = tabManager.activeTab.space
         _space = State(initialValue: current)
         _lastNonPrivateSpace = State(initialValue: current == .privateTabs ? .regular : current)
@@ -171,6 +174,9 @@ struct TabSwitcherView: View {
         selectedIDs = []
         if newSpace != .privateTabs { lastNonPrivateSpace = newSpace }
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { space = newSpace }
+        if newSpace == .privateTabs && hidePrivateContent {
+            onUnlockPrivate?()
+        }
     }
 
     /// ✓ (Done): back to the browser, on the shown space (a new tab when it's empty), like Safari.
@@ -250,6 +256,53 @@ struct TabSwitcherView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { endSearch() }
                     .transition(.opacity)
+            }
+
+            if space == .privateTabs && hidePrivateContent && !visibleTabs.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text("Private Browsing Locked")
+                        .font(.headline)
+                    Button {
+                        onUnlockPrivate?()
+                    } label: {
+                        Text("Unlock Private Tabs")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+
+            if space == .privateTabs && hidePrivateContent && !visibleTabs.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text("Private Browsing Locked")
+                        .font(.headline)
+                    Button {
+                        onUnlockPrivate?()
+                    } label: {
+                        Text("Unlock Private Tabs")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .onAppear {
+            if space == .privateTabs && hidePrivateContent {
+                onUnlockPrivate?()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
