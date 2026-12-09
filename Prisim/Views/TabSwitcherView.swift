@@ -7,6 +7,8 @@ struct TabSwitcherView: View {
     @ObservedObject var tabManager: BrowserTabManager
     /// When true (Face ID lock enabled and not yet unlocked), private tab previews and titles are hidden.
     var hidePrivateContent: Bool = false
+    /// Triggers Face ID / passcode authentication for Private Browsing.
+    var onUnlockPrivate: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -31,9 +33,10 @@ struct TabSwitcherView: View {
         Array(repeating: GridItem(.flexible(), spacing: tabLayout.spacing), count: tabLayout.columnCount)
     }
 
-    init(tabManager: BrowserTabManager, hidePrivateContent: Bool = false) {
+    init(tabManager: BrowserTabManager, hidePrivateContent: Bool = false, onUnlockPrivate: (() -> Void)? = nil) {
         self.tabManager = tabManager
         self.hidePrivateContent = hidePrivateContent
+        self.onUnlockPrivate = onUnlockPrivate
         _mode = State(initialValue: tabManager.activeTab.isPrivate ? .privateTabs : .regular)
     }
 
@@ -218,6 +221,37 @@ struct TabSwitcherView: View {
                     }
                     .onDisappear { finishDrag() }
                 }
+            }
+
+            if mode == .privateTabs && hidePrivateContent && !visibleTabs.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text("Private Browsing Locked")
+                        .font(.headline)
+                    Button {
+                        onUnlockPrivate?()
+                    } label: {
+                        Text("Unlock Private Tabs")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .onAppear {
+            if mode == .privateTabs && hidePrivateContent {
+                onUnlockPrivate?()
+            }
+        }
+        .onChange(of: mode) { newMode in
+            if newMode == .privateTabs && hidePrivateContent {
+                onUnlockPrivate?()
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

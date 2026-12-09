@@ -124,11 +124,14 @@ struct BrowserView: View {
     /// background). Consumed once, so a cancelled prompt (which itself flips the scene to inactive and back)
     /// doesn't re-prompt in a loop; the lock screen's Unlock button is there for retries.
     @State private var appLockPromptPending: Bool = true
+    @State private var privateLockPromptPending: Bool = true
+    @State private var isAppActive: Bool = UIApplication.shared.applicationState == .active
 
-    /// Hide page content from the app switcher snapshot / screen while the app isn't active and the app lock is on,
-    /// or "Lock Private Tabs" is on and a Private tab is showing. With both lock settings off it never appears.
+    /// Hide page content from the app switcher snapshot / screen while the app isn't active (ignoring
+    /// the Face ID system sheet itself) and either App Lock or Lock Private Tabs (on a Private tab) is on.
     private var showsPrivacyCover: Bool {
-        scenePhase != .active && (lockApp || (lockPrivateTabs && tabManager.activeTab.isPrivate))
+        !isAppActive && !biometricAuth.isAuthenticating
+            && (lockApp || (lockPrivateTabs && tabManager.activeTab.isPrivate))
     }
 
     /// Shows the one-time diagnostics alert once the app is active and not behind the App Lock screen.
@@ -163,6 +166,17 @@ struct BrowserView: View {
         appLockPromptPending = false
         guard isAppLocked else { return }
         Task { _ = await biometricAuth.authenticate(reason: "Unlock Prisim", scope: .app) }
+    }
+
+    /// Asks for Face ID once per lock cycle when "Lock Private Tabs" is active and not hidden behind App Lock.
+    private func promptPrivateUnlockIfNeeded() {
+        guard privateLockPromptPending,
+              !isAppLocked,
+              isPrivateLocked,
+              UIApplication.shared.applicationState == .active,
+              !biometricAuth.isAuthenticating else { return }
+        privateLockPromptPending = false
+        Task { _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs", scope: .privateTabs) }
     }
 
     /// Full-screen lock for "Lock Prisim", above the page, the chrome and Spark.
@@ -379,7 +393,7 @@ struct BrowserView: View {
         ZStack {
             webViews(topInset: proxy.safeAreaInsets.top, bottomInset: 0)
                 .ignoresSafeArea()
-            privateLockOverlay.ignoresSafeArea()
+            privateLockOverlay.ignoresSafeArea().zIndex(20)
             FullscreenExitControls { chrome.exitFullscreen() }
                 .zIndex(50)
         }
@@ -410,7 +424,7 @@ struct BrowserView: View {
                     }
                     Button {
                         Task {
-                            _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs")
+                            _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs", scope: .privateTabs)
                         }
                     } label: {
                         Text("Unlock")
@@ -555,7 +569,7 @@ struct BrowserView: View {
                     webViews(topInset: proxy.safeAreaInsets.top,
                              bottomInset: bottomChromeHeight)
                         .ignoresSafeArea()
-                    privateLockOverlay.ignoresSafeArea()
+                    privateLockOverlay.ignoresSafeArea().zIndex(20)
                     VStack(spacing: 0) {
                         // Spark fills the space above the bar. While the drawer is open the bar rides the
                         // keyboard, so the drawer always ends above both the bar and the keyboard.
@@ -642,11 +656,17 @@ struct BrowserView: View {
         .fullScreenCover(isPresented: $showTabSwitcher) {
             TabSwitcherView(
                 tabManager: tabManager,
-                hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked
+                hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked,
+                onUnlockPrivate: {
+                    Task { _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs", scope: .privateTabs) }
+                }
             )
             // The overview is a separate presentation, so it needs its own app lock and cover for private previews.
             .overlay { appLockOverlay }
-            .overlay { privacyCover(scenePhase != .active && (lockApp || (lockPrivateTabs && tabManager.tabs.contains(where: \.isPrivate)))) }
+            .overlay {
+                privacyCover(!isAppActive && !biometricAuth.isAuthenticating
+                             && (lockApp || (lockPrivateTabs && tabManager.tabs.contains(where: \.isPrivate))))
+            }
         }
         // Sheets are separate presentations too: each gets the app lock so returning to Prisim never shows them unlocked.
         .sheet(isPresented: $showBookmarks) {
@@ -806,16 +826,43 @@ struct BrowserView: View {
         }
         // Re-checked when the App Lock screen is unlocked (so the alert never appears behind it) and on activation.
         .onChange(of: isAppLocked) { locked in
-            if !locked { presentDiagnosticsPromptIfNeeded() }
+            if !locked {
+                presentDiagnosticsPromptIfNeeded()
+                promptPrivateUnlockIfNeeded()
+            }
         }
-        // Re-arm the whole-app lock from UIKit too, in case `scenePhase` never reported `.background`.
+        .onChange(of: isPrivateLocked) { locked in
+            if locked {
+                promptPrivateUnlockIfNeeded()
+            }
+        }
+        // Track UIKit lifecycle notifications directly (SwiftUI's `scenePhase` can lag under UIHostingController).
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            isAppActive = false
+            agentController.flushPendingSave()
+            tabManager.persistOpenTabsNow()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            guard lockApp else { return }
-            biometricAuth.lockApp()
-            appLockPromptPending = true
+            isAppActive = false
+            agentController.flushPendingSave()
+            tabManager.persistOpenTabsNow()
+            biometricAuth.lock()
+            privateLockPromptPending = true
+            if lockApp {
+                biometricAuth.lockApp()
+                appLockPromptPending = true
+            }
+            if contentBlocker.backgroundPlayback {
+                BackgroundKeepAlive.shared.startIfMediaPlaying(in: tabManager.tabs.compactMap(\.liveWebView))
+            }
+            historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            isAppActive = true
+            BackgroundKeepAlive.shared.stop()
+            historyManager.pruneExpired()
             promptAppUnlockIfNeeded()
+            promptPrivateUnlockIfNeeded()
             presentDiagnosticsPromptIfNeeded()
         }
         .alert("On-Device Diagnostics", isPresented: $showDiagnosticsPrompt) {
@@ -825,8 +872,9 @@ struct BrowserView: View {
             Text("Prisim can keep local error and crash logs on this device to help troubleshoot problems. They are never uploaded automatically, and no browsing history, URLs, cookies or keys are recorded. They're only shared if you tap Export Diagnostics in Settings.")
         }
         .task {
-            // "Lock Prisim": ask right away on launch (the lock screen is already covering everything).
+            // "Lock Prisim" / "Lock Private Tabs": ask right away on launch.
             promptAppUnlockIfNeeded()
+            promptPrivateUnlockIfNeeded()
             // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab.
             WebViewPrewarmer.prewarm()
             // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
