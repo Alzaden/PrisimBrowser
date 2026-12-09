@@ -117,6 +117,9 @@ To connect Sparkle AI to your local `antigravity` CLI over HTTPS with Tailscale,
 
 ## 💬 Bugs, Support & Community
 
+- **Help Improve Prisim (Send Diagnostics):** So I can improve the app and continue development, please send your diagnostics/analytics report via **Settings → Diagnostics → Export Diagnostics** *(contains no browsing history, URLs, page titles, cookies, or API keys)*. Submit the `.txt` file either way:
+  - **Website:** **[alzaden.github.io/PrisimBrowser/#diagnostics](https://alzaden.github.io/PrisimBrowser/#diagnostics)**
+  - **Discord:** Drop it in **`#diagnostics-drop`** on **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** *(private drop-box — only mods/staff can see uploads)*
 - **Bug Reports & Feature Requests:** Open an issue directly on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** (fastest way to report bugs—no extra account needed).
 - **Update Drops & Chat (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** if you want `.ipa` release pings or casual chat.
 
