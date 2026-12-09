@@ -167,7 +167,7 @@ extension SearchEngine {
 @MainActor
 enum SearchPrewarmer {
     private static var lastWarm: [String: CFTimeInterval] = [:]
-    private static let world = WKContentWorld.world(name: "PrisimPrewarm")
+    private static var world: WKContentWorld { PrisimContentWorld.helpers }
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -371,6 +371,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var needsReloadAfterCrash = false
     /// Recent web content process crashes, used to stop auto-reloading a page that keeps crashing.
     private var recentCrashes: [Date] = []
+    /// When the visible tab last reloaded itself after a web content process crash (`CACurrentMediaTime`).
+    private var lastCrashReloadAt: CFTimeInterval = -.infinity
+    private static let crashReloadInterval: CFTimeInterval = 10
 
     /// Owning manager, used to open links / pop-ups in new tabs and to close the tab on `window.close()`.
     weak var tabManager: BrowserTabManager?
@@ -412,7 +415,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         } else {
             config = WKWebViewConfiguration()
             config.applicationNameForUserAgent = Self.safariApplicationName
-            config.websiteDataStore = isPrivate ? .nonPersistent() : .default()
+            // Private tabs share one non-persistent store (dropped when the last Private tab closes), so WebKit
+            // keeps one network-process session and one memory cache for Private Browsing instead of one per tab.
+            config.websiteDataStore = isPrivate ? Self.sharedPrivateDataStore() : .default()
             // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
             ContentBlockerManager.applyMediaPolicy(to: config)
             // Like Safari: pinch-to-zoom works even where a page caps or disables scaling. This is also what lets
@@ -449,6 +454,23 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// The one `WKWebsiteDataStore.nonPersistent()` every open Private tab uses (like Safari). Created on the first
+    /// Private tab; `BrowserTabManager` drops it once the last Private tab closes, so the next Private session starts
+    /// with no cookies, storage or cache.
+    private static var privateDataStore: WKWebsiteDataStore?
+
+    static func sharedPrivateDataStore() -> WKWebsiteDataStore {
+        if let store = privateDataStore { return store }
+        let store = WKWebsiteDataStore.nonPersistent()
+        privateDataStore = store
+        return store
+    }
+
+    /// Called when Private Browsing ends (no Private tab left).
+    static func dropSharedPrivateDataStore() {
+        privateDataStore = nil
+    }
+
     /// Starts the deferred initial navigation (no-op if already started or the user navigated elsewhere).
     func startInitialLoadIfNeeded() {
         guard let url = pendingInitialURL else { return }
@@ -458,6 +480,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if webView.url == nil && !webView.isLoading {
             isReplayingSavedAddress = replaying
             if restoreInteractionState(for: url) { return }
+            // A saved offline page comes back from its file, not as a plain file:// request.
+            if url.isFileURL, OfflinePageSaver.isWebArchive(url) {
+                openOfflineArchive(url)
+                return
+            }
             appLoad(url)
         }
     }
@@ -529,6 +556,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                         if self.translatedLanguage != nil { self.translatedLanguage = nil }
                         if self.translateError != nil { self.translateError = nil }
                         if self.onDeviceTranslationJob != nil { self.onDeviceTranslationJob = nil }
+                        // YouTube changes videos in-page (no new document): pick up the new video's segments.
+                        if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
                     }
                 }
             },
@@ -1011,16 +1040,17 @@ struct OnDeviceTranslationJob: Equatable {
     let texts: [String]
 }
 
-/// Page scripts for on-device translation (Z-Browser's `PageTranslationScript`). They run in an isolated content
-/// world through `callAsyncJavaScript`, so page scripts can't see or tamper with the collected text.
+/// Page scripts for on-device translation (Z-Browser's `PageTranslationScript`). They run in Prisim's isolated helper
+/// world (state under `window.__prisim.translate`) through `callAsyncJavaScript`, so page scripts can't see or tamper with the collected text.
 enum OnDeviceTranslationScript {
-    static let world = WKContentWorld.world(name: "PrisimTranslate")
+    static var world: WKContentWorld { PrisimContentWorld.helpers }
 
     /// Returns the texts, in document order. A second run starts from the originals, so it never translates a
     /// translation.
     static let collect = #"""
-    var Z = window.__pmTranslate;
-    if (!Z) { Z = window.__pmTranslate = { nodes: [], originals: [] }; }
+    var P = window.__prisim = window.__prisim || {};
+    var Z = P.translate;
+    if (!Z) { Z = P.translate = { nodes: [], originals: [] }; }
     for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
     Z.nodes = []; Z.originals = [];
     var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, TEXTAREA: 1, INPUT: 1,
@@ -1051,7 +1081,7 @@ enum OnDeviceTranslationScript {
 
     /// Arguments: `ids` and `texts`, the same length. Keeps each node's own leading and trailing spaces.
     static let apply = #"""
-    var Z = window.__pmTranslate;
+    var Z = window.__prisim && window.__prisim.translate;
     if (!Z) { return 0; }
     for (var i = 0; i < ids.length; i++) {
       var node = Z.nodes[ids[i]];
@@ -1065,7 +1095,7 @@ enum OnDeviceTranslationScript {
     """#
 
     static let restore = #"""
-    var Z = window.__pmTranslate;
+    var Z = window.__prisim && window.__prisim.translate;
     if (!Z) { return 0; }
     for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
     Z.nodes = []; Z.originals = [];
@@ -1090,6 +1120,7 @@ extension BrowserTab: WKNavigationDelegate {
             onPageVisited?(pageTitle, url, isPrivate)
         }
         syncPageBackgroundColor(webView)
+        if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
         // No preview here: one is taken when the tab is left, goes to sleep, or the Tab Switcher opens.
     }
 
@@ -1135,17 +1166,22 @@ extension BrowserTab: WKNavigationDelegate {
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let isMainFrame = navigationAction.prisimTargetsMainFrame
         if isMainFrame {
             preferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         }
-        rememberRequestMethod(of: navigationAction.request)
+        // Read through the ObjC getter: pop-up actions can carry a nil request that would trap if bridged directly.
+        guard let request = navigationAction.prisimRequest else {
+            decisionHandler(.allow, preferences)
+            return
+        }
+        rememberRequestMethod(of: request)
         if navigationAction.shouldPerformDownload {
-            if isMainFrame { noteDownloadOnly(navigationAction.request.url) }
+            if isMainFrame { noteDownloadOnly(request.url) }
             // Replayable (http/https GET) downloads run on URLSession so they keep going in the background;
             // everything else (blob:, data:, POST) stays a WebKit download.
             if downloadManager?.startSessionDownload(
-                request: navigationAction.request, suggestedFilename: nil, from: webView, isPrivate: isPrivate
+                request: request, suggestedFilename: nil, from: webView, isPrivate: isPrivate
             ) == true {
                 decisionHandler(.cancel, preferences)
             } else {
@@ -1155,7 +1191,7 @@ extension BrowserTab: WKNavigationDelegate {
         }
         // Non-web schemes (tel:, mailto:, itms-apps:, app deep links) leave the browser: never follow them
         // silently. Ask first, and with pop-up blocking on drop the ones not caused by a recent tap in the main frame.
-        if let url = navigationAction.request.url,
+        if let url = request.url,
            let scheme = url.scheme?.lowercased(), !Self.inBrowserSchemes.contains(scheme) {
             decisionHandler(.cancel, preferences)
             requestExternalOpen(url, isMainFrame: isMainFrame)
@@ -1165,7 +1201,7 @@ extension BrowserTab: WKNavigationDelegate {
         if ContentBlockerManager.isBlockPopupsEnabled,
            isMainFrame,
            navigationAction.navigationType == .other,
-           let url = navigationAction.request.url,
+           let url = request.url,
            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
            PopupBlocking.blocksRedirect(
                from: webView.url,
@@ -1183,8 +1219,8 @@ extension BrowserTab: WKNavigationDelegate {
         // HTTPS-Only: an upgraded page that redirects straight back to HTTP can't be loaded securely.
         // Stop (instead of looping) and offer the HTTP fallback.
         if NavigationPrivacy.isHTTPSOnlyEnabled,
-           navigationAction.targetFrame?.isMainFrame ?? true,
-           let url = navigationAction.request.url, url.scheme?.lowercased() == "http",
+           isMainFrame,
+           let url = request.url, url.scheme?.lowercased() == "http",
            let host = url.host?.lowercased(), pendingUpgradeHosts.remove(host) != nil {
             decisionHandler(.cancel, preferences)
             httpsUpgradeFailedURL = url
@@ -1192,7 +1228,7 @@ extension BrowserTab: WKNavigationDelegate {
         }
         // Rewrite top-level navigations *before* any request is sent: drop tracking parameters and,
         // in HTTPS-Only Mode, upgrade plain HTTP. The cleaned URL is loaded in place of the original.
-        if let rewritten = privacyRewrite(for: navigationAction) {
+        if let rewritten = privacyRewrite(for: request, isMainFrame: isMainFrame) {
             decisionHandler(.cancel, preferences)
             DispatchQueue.main.async { [weak self] in
                 self?.appLoad(rewritten)
@@ -1202,17 +1238,21 @@ extension BrowserTab: WKNavigationDelegate {
         // Per-site switches: attach/detach the anti-adblock-wall script and the rule lists before the new
         // page's document and requests exist (the script switch can re-attach scripts, so it goes first).
         if isMainFrame {
-            applySiteAntiAdblock(for: navigationAction.request.url)
-            applySiteContentBlocking(for: navigationAction.request.url)
+            applySiteAntiAdblock(for: request.url)
+            applySiteContentBlocking(for: request.url)
         }
-        if let host = navigationAction.request.url?.host,
+        if let host = request.url?.host,
            let jsEnabled = siteSettingsManager?.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate) {
             preferences.allowsContentJavaScript = jsEnabled
+        }
+        // Saved offline pages (.webarchive) are shown without running their scripts.
+        if isMainFrame, let url = request.url, url.isFileURL, OfflinePageSaver.isWebArchive(url) {
+            preferences.allowsContentJavaScript = false
         }
         // Plain `.allow` lets iOS hand a matching http(s) link to an installed app (Universal Links), which
         // pages abuse to bounce users out of the browser. Keep web links in the tab when pop-up blocking is on.
         if ContentBlockerManager.isBlockPopupsEnabled,
-           let scheme = navigationAction.request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+           let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             decisionHandler(Self.allowWithoutTryingAppLink, preferences)
         } else {
             decisionHandler(.allow, preferences)
@@ -1261,27 +1301,33 @@ extension BrowserTab: WKNavigationDelegate {
         isLoading = false
         let now = Date()
         recentCrashes = recentCrashes.filter { now.timeIntervalSince($0) < 30 } + [now]
-        // A page that keeps crashing (e.g. out of memory) is left for the user to reload manually.
-        let willReload = recentCrashes.count <= 3
+        // Only the visible tab reloads, and at most once per 10 s: a page that dies again right after reloading
+        // (typically out of memory) would otherwise loop crash → reload → crash. It's then left for the user.
+        let sinceLastReload = CACurrentMediaTime() - lastCrashReloadAt
+        let willReload = isFrontmost && sinceLastReload >= Self.crashReloadInterval
         DiagnosticsManager.shared.recordContentProcessTermination(
             frontmost: isFrontmost, crashesInLast30s: recentCrashes.count, willReload: willReload
         )
-        guard willReload else {
-            print("[BrowserTab] Web content process keeps terminating; not reloading automatically.")
+        if isFrontmost {
+            if willReload {
+                lastCrashReloadAt = CACurrentMediaTime()
+                reloadAfterCrash()
+            } else {
+                print("[BrowserTab] Web content process terminated again within 10 s; not reloading automatically.")
+            }
             return
         }
-        if isFrontmost {
-            reloadAfterCrash()
-        } else {
-            needsReloadAfterCrash = true
-        }
+        // A background tab whose process was killed (usually reclaimed for memory) goes to sleep right away: its web
+        // view is dropped and it reloads from the saved address and history when it's next shown.
+        sleep(capturingSnapshot: false)
+        if !isSleeping { needsReloadAfterCrash = true }
     }
 
     /// Cleaned/upgraded URL for a main-frame GET navigation, or nil to let it through unchanged.
-    private func privacyRewrite(for action: WKNavigationAction) -> URL? {
-        guard let original = action.request.url,
-              action.targetFrame?.isMainFrame ?? true,
-              (action.request.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
+    private func privacyRewrite(for request: URLRequest, isMainFrame: Bool) -> URL? {
+        guard let original = request.url,
+              isMainFrame,
+              (request.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
         var url = original
         if let stripped = NavigationPrivacy.strippingTrackingParameters(from: url) {
             url = stripped
@@ -1438,7 +1484,7 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        let suggested = navigationAction.request.url?.lastPathComponent ?? "download"
+        let suggested = navigationAction.prisimRequest?.url?.lastPathComponent ?? "download"
         downloadManager?.track(download, suggestedFilename: suggested, isPrivate: isPrivate)
     }
 
@@ -1486,7 +1532,9 @@ extension BrowserTab: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let host = webView.url?.host ?? navigationAction.request.url?.host,
+        // Pop-up actions are where WebKit hands out nil requests / source frames: read them nil-safely.
+        let requestURL = navigationAction.prisimRequest?.url
+        if let host = webView.url?.host ?? requestURL?.host ?? navigationAction.prisimSourceFrame?.prisimRequest?.url?.host,
            siteSettingsManager?.allowsPopups(forHost: host, isPrivate: isPrivate) == false {
             return nil
         }
@@ -1494,7 +1542,7 @@ extension BrowserTab: WKUIDelegate {
         // WebKit already refuses `window.open` without a touch. Of the rest, a script window to another site that
         // isn't a tapped link or a sized (sign-in / payment) window is blocked, as in Z-Browser.
         if ContentBlockerManager.isBlockPopupsEnabled,
-           let url = navigationAction.request.url,
+           let url = requestURL,
            PopupBlocking.blocksPopup(
                linkTapped: navigationAction.navigationType == .linkActivated,
                from: webView.url,
@@ -1505,7 +1553,7 @@ extension BrowserTab: WKUIDelegate {
             return nil
         }
         // A pop-up aimed at another app never opens it by itself; the usual confirmation decides.
-        if let url = navigationAction.request.url,
+        if let url = requestURL,
            let scheme = url.scheme?.lowercased(), !Self.inBrowserSchemes.contains(scheme) {
             requestExternalOpen(url)
             return nil
@@ -1513,9 +1561,12 @@ extension BrowserTab: WKUIDelegate {
         // Open in a real new tab (same private/regular kind). Returning the new web view keeps `window.opener`
         // working for sign-in pop-ups; WebKit loads the request into it.
         if let manager = tabManager {
-            return manager.openPopupTab(configuration: configuration, request: navigationAction.request, openedBy: self)
+            return manager.openPopupTab(
+                configuration: configuration, request: navigationAction.prisimRequest ?? URLRequest(url: URL(string: "about:blank")!),
+                openedBy: self
+            )
         }
-        webView.load(navigationAction.request)
+        if let request = navigationAction.prisimRequest { webView.load(request) }
         return nil
     }
 
@@ -1774,11 +1825,14 @@ final class BrowserTabManager: ObservableObject {
     /// Tabs that must not be put to sleep right now (the tab Spark's Browser Use is driving). Set by `BrowserView`.
     var keepsTabAwake: ((BrowserTab) -> Bool)?
     private var memoryWarningObserver: NSObjectProtocol?
+    private var offlineArchiveObserver: NSObjectProtocol?
 
     @Published private(set) var tabs: [BrowserTab] = [] {
         didSet {
             refreshFrontmost()
             if oldValue.contains(where: \.isPrivate) && !tabs.contains(where: \.isPrivate) {
+                // The last Private tab closed: the shared non-persistent store (cookies, storage, cache) goes with it.
+                BrowserTab.dropSharedPrivateDataStore()
                 onPrivateBrowsingEnded?()
             }
             activeTab.wake()
@@ -1855,6 +1909,16 @@ final class BrowserTabManager: ObservableObject {
         }
     }
 
+    /// Downloads → Open on a saved `.webarchive`: shown offline in the visible tab.
+    private func observeOfflineArchiveRequests() {
+        offlineArchiveObserver = NotificationCenter.default.addObserver(
+            forName: OfflinePageSaver.openArchiveNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let url = note.object as? URL else { return }
+            MainActor.assumeIsolated { self?.activeTab.openOfflineArchive(url) }
+        }
+    }
+
     private func observeMemoryWarnings() {
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
@@ -1901,6 +1965,7 @@ final class BrowserTabManager: ObservableObject {
             reloadMissingSnapshots()
             WebExtensionManager.shared.attach(tabManager: self)
             observeMemoryWarnings()
+            observeOfflineArchiveRequests()
             return
         }
         let firstTab = behavior == .favorites
@@ -1912,6 +1977,7 @@ final class BrowserTabManager: ObservableObject {
         firstTab.tabManager = self
         WebExtensionManager.shared.attach(tabManager: self)
         observeMemoryWarnings()
+        observeOfflineArchiveRequests()
     }
 
     /// A blank regular tab that shows the Favorites start page (`FavoritesStartView`) instead of loading a website.

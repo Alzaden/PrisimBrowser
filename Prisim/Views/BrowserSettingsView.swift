@@ -155,6 +155,7 @@ struct BrowserSettingsView: View {
     @AppStorage("ag_lockPrivateTabs") private var lockPrivateTabs = false
     @AppStorage("ag_disableAIInPrivateTabs") private var disableAIInPrivateTabs = true
     @AppStorage(NavigationPrivacy.httpsOnlyKey) private var httpsOnly = false
+    @AppStorage(SponsorBlock.enabledKey) private var sponsorBlockEnabled = SponsorBlock.defaultEnabled
     @AppStorage(HistoryRetention.storageKey) private var historyRetentionDays = HistoryRetention.forever.rawValue
 
     // AI
@@ -1415,6 +1416,15 @@ struct BrowserSettingsView: View {
                     subtitle: "Disables Picture-in-Picture and AirPlay to prevent external AVPlayer connections.",
                     icon: "pip.remove",
                     tint: .pink
+                )
+            }
+
+            Toggle(isOn: $sponsorBlockEnabled) {
+                settingLabel(
+                    "SponsorBlock",
+                    subtitle: "Skips sponsor segments in YouTube videos (community data from sponsor.ajay.app). Only a 4-character hash prefix of the video ID is sent; the match happens on this device.",
+                    icon: "forward.end.alt.fill",
+                    tint: .red
                 )
             }
         } header: {

@@ -8,10 +8,11 @@ import WebKit
 /// Session-only by design: nothing is saved. Elements are hidden with inline styles on the current document, so a
 /// reload or navigation shows them again (`BrowserTab` resets its state when a new document commits).
 ///
-/// The picker runs in its own content world, so the page can't see or tamper with it; it only shares the DOM.
+/// The picker runs in Prisim's isolated helper world (`PrisimContentWorld.helpers`, state under `window.__prisim.hide`),
+/// so the page can't see or tamper with it; it only shares the DOM.
 @MainActor
 enum HideDistractingItems {
-    static let world = WKContentWorld.world(name: "PrisimHideDistractions")
+    static var world: WKContentWorld { PrisimContentWorld.helpers }
     static let handlerName = "prisimHideDistractions"
     private static let handler = Handler()
 
@@ -35,7 +36,7 @@ enum HideDistractingItems {
 
     /// Brings back the most recently hidden element.
     static func undo(on tab: BrowserTab) {
-        tab.liveWebView?.evaluateJavaScript("window.__prisimHide ? window.__prisimHide.undo() : 0",
+        tab.liveWebView?.evaluateJavaScript("(window.__prisim && window.__prisim.hide) ? window.__prisim.hide.undo() : 0",
                                             in: nil, in: world) { result in
             Task { @MainActor in
                 if case .success(let value) = result, let count = (value as? NSNumber)?.intValue {
@@ -48,7 +49,7 @@ enum HideDistractingItems {
     /// Leaves picking mode; hidden elements stay hidden until the page reloads.
     static func finish(on tab: BrowserTab) {
         tab.isHidingDistractions = false
-        tab.liveWebView?.evaluateJavaScript("window.__prisimHide && window.__prisimHide.stop(); 0",
+        tab.liveWebView?.evaluateJavaScript("window.__prisim && window.__prisim.hide && window.__prisim.hide.stop(); 0",
                                             in: nil, in: world, completionHandler: nil)
     }
 
@@ -69,7 +70,8 @@ enum HideDistractingItems {
     /// Installs (once per document) and starts the picker; returns the number of elements already hidden.
     static let script = #"""
     (function () {
-      if (window.__prisimHide) { window.__prisimHide.start(); return window.__prisimHide.count(); }
+      var P = window.__prisim = window.__prisim || {};
+      if (P.hide) { P.hide.start(); return P.hide.count(); }
       var stack = [];
       var active = false, selected = null, host = null, root = null, box = null, btn = null, style = null, raf = 0;
 
@@ -207,7 +209,7 @@ enum HideDistractingItems {
         if (style && style.parentNode) style.parentNode.removeChild(style);
       }
 
-      window.__prisimHide = { start: start, stop: stop, undo: undo, hide: hideSelected,
+      P.hide = { start: start, stop: stop, undo: undo, hide: hideSelected,
         count: function () { return stack.length; } };
       start();
       return stack.length;

@@ -1,128 +1,341 @@
 import Foundation
 
-/// JavaScript payloads injected into the active WKWebView for DOM snapshots and takeover actions.
+/// JavaScript payloads injected into the active WKWebView for Spark's page snapshots and takeover actions.
 enum WebViewScripts {
-    /// Assigns `data-ag-id` to visible interactive elements and returns a JSON snapshot string.
-    static let snapshotScript: String = #"""
-    (function() {
-        const prev = document.querySelectorAll('[data-ag-id]');
-        for (const el of prev) {
-            el.removeAttribute('data-ag-id');
+    /// Spark's page snapshot: a pruned accessibility / semantic tree instead of raw DOM or page text.
+    ///
+    /// One line per meaningful node, in document order, across open Shadow DOM and same-origin iframes:
+    /// `[e12] button "Add to cart" disabled`, `[e3] textbox "Search" value="cats" focused`, `heading(2) "Reviews"`,
+    /// `text "Free shipping over $50"`. Interactive nodes get a short ref (`eN`, N = the `id` Spark's actions use);
+    /// the elements themselves are kept in `window.__prisim.agent.refs` (Prisim's isolated helper world), so actions
+    /// reach nodes inside shadow roots and frames that `querySelector` can't, without marking up the page's DOM.
+    ///
+    /// The output is budgeted (`budget` characters): in-viewport controls first, then headings, off-screen controls,
+    /// visible text and off-screen text, so a multi-step task fits Apple FoundationModels' 4,096-token context. The
+    /// raw `innerText` fallback (`text`) is only added when the tree has almost nothing labelled (canvas apps, visual
+    /// widgets); `visual` lists large unlabelled canvases / videos / SVGs. Secret field values are never included.
+    static func snapshotScript(budget: Int) -> String {
+        return #"""
+    (function(BUDGET) {
+        const P = window.__prisim = window.__prisim || {};
+        const A = P.agent = { refs: [null] };
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const lines = [];
+        const elements = [];
+        const visual = [];
+        let visited = 0;
+        let labelled = 0;
+        const MAX_NODES = 8000;
+        const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, BR: 1, WBR: 1 };
+        const INLINE = { A: 1, SPAN: 1, B: 1, I: 1, EM: 1, STRONG: 1, SMALL: 1, CODE: 1, ABBR: 1, MARK: 1, SUB: 1, SUP: 1,
+            U: 1, S: 1, TIME: 1, Q: 1, CITE: 1, LABEL: 1, FONT: 1, BDI: 1, BDO: 1, DATA: 1, VAR: 1, KBD: 1, SAMP: 1 };
+        const ROLES = { button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, menuitemcheckbox: 1,
+            menuitemradio: 1, option: 1, combobox: 1, textbox: 1, searchbox: 1, slider: 1, spinbutton: 1, treeitem: 1,
+            listbox: 1, gridcell: 0 };
+        const clean = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n || 80);
+
+        function rectInfo(el) {
+            const rects = el.getClientRects();
+            if (!rects.length) return null;
+            const r = el.getBoundingClientRect();
+            return { w: r.width, h: r.height, inView: r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw };
+        }
+        function hidden(el) {
+            if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.inert) return true;
+            const st = el.ownerDocument.defaultView.getComputedStyle(el);
+            return st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) === 0;
+        }
+        function byIds(el, attr) {
+            const ids = (el.getAttribute(attr) || '').split(/\s+/).filter(Boolean);
+            if (!ids.length) return '';
+            const root = el.getRootNode();
+            return ids.map(id => { const t = root.getElementById ? root.getElementById(id) : null; return t ? t.textContent : ''; }).join(' ');
+        }
+        function textName(el) {
+            let t = clean(el.innerText !== undefined && el.ownerDocument === document ? el.innerText : el.textContent, 80);
+            if (t) return t;
+            const img = el.querySelector && el.querySelector('img[alt]:not([alt=""]), svg title, [aria-label]');
+            if (img) return clean(img.getAttribute('alt') || img.getAttribute('aria-label') || img.textContent, 80);
+            return '';
+        }
+        function accName(el, role, tag) {
+            let n = clean(byIds(el, 'aria-labelledby')) || clean(el.getAttribute('aria-label'));
+            if (n) return n;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+                if (el.labels && el.labels.length) { n = clean(el.labels[0].textContent); if (n) return n; }
+                const type = (el.type || '').toLowerCase();
+                if (type === 'submit' || type === 'button' || type === 'reset') return clean(el.value) || type;
+                if (type === 'image') return clean(el.alt) || 'image button';
+                n = clean(el.getAttribute('placeholder'));
+                if (n) return n;
+            } else if (tag === 'IMG') {
+                return clean(el.getAttribute('alt'));
+            } else {
+                n = textName(el);
+                if (n) return n;
+            }
+            return clean(el.getAttribute('title')) || clean(el.getAttribute('name'), 40);
+        }
+        function roleOf(el, tag) {
+            const explicit = (el.getAttribute('role') || '').split(' ')[0].toLowerCase();
+            if (explicit && ROLES[explicit] !== undefined) return explicit;
+            if (explicit === 'heading') return 'heading';
+            switch (tag) {
+            case 'A': return el.hasAttribute('href') ? 'link' : '';
+            case 'BUTTON': case 'SUMMARY': return 'button';
+            case 'SELECT': return el.multiple ? 'listbox' : 'combobox';
+            case 'TEXTAREA': return 'textbox';
+            case 'INPUT': {
+                const t = (el.type || 'text').toLowerCase();
+                if (t === 'hidden') return '';
+                if (t === 'checkbox' || t === 'radio') return t;
+                if (t === 'range') return 'slider';
+                if (t === 'number') return 'spinbutton';
+                if (t === 'search') return 'searchbox';
+                if (t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return 'button';
+                return 'textbox';
+            }
+            }
+            if (el.isContentEditable && (el.parentElement === null || !el.parentElement.isContentEditable)) return 'textbox';
+            if (el.hasAttribute('onclick') || (el.tabIndex >= 0 && el.hasAttribute('tabindex') && explicit !== 'presentation')) return 'clickable';
+            return '';
+        }
+        function secret(el) {
+            if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+            const type = (el.type || '').toLowerCase();
+            const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+            return type === 'password' || /(^|\s)cc-/.test(ac) || ac.indexOf('one-time-code') !== -1 || ac.indexOf('password') !== -1;
+        }
+        function stateOf(el, role, tag) {
+            const out = [];
+            if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton' || role === 'slider' || role === 'combobox' || role === 'listbox') {
+                let v = '';
+                if (tag === 'SELECT') v = Array.from(el.selectedOptions || []).map(o => o.textContent).join(', ');
+                else if (el.isContentEditable) v = el.textContent;
+                else if (el.value !== undefined) v = el.value;
+                if (secret(el)) { if (v) out.push('value=•••'); }
+                else if (clean(v)) out.push('value="' + clean(v, 60) + '"');
+            }
+            if (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) out.push(el.checked ? 'checked' : 'unchecked');
+            const ac = el.getAttribute('aria-checked'); if (ac && tag !== 'INPUT') out.push(ac === 'true' ? 'checked' : ac === 'mixed' ? 'mixed' : 'unchecked');
+            const ex = el.getAttribute('aria-expanded'); if (ex) out.push(ex === 'true' ? 'expanded' : 'collapsed');
+            if (tag === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') out.push(el.parentElement.open ? 'expanded' : 'collapsed');
+            if (el.getAttribute('aria-pressed') === 'true') out.push('pressed');
+            if (el.getAttribute('aria-selected') === 'true') out.push('selected');
+            const cur = el.getAttribute('aria-current'); if (cur && cur !== 'false') out.push('current');
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') out.push('disabled');
+            if (el.required || el.getAttribute('aria-required') === 'true') out.push('required');
+            if (el.ownerDocument.activeElement === el) out.push('focused');
+            if (role === 'link') {
+                const href = el.getAttribute('href') || '';
+                if (href && href[0] !== '#' && href.slice(0, 11).toLowerCase() !== 'javascript:') {
+                    try {
+                        const u = new URL(el.href, location.href);
+                        out.push('→ ' + (u.host === location.host ? '' : u.host) + clean(u.pathname + u.search, 50));
+                    } catch (e) {}
+                }
+            }
+            return out.length ? ' ' + out.join(' ') : '';
         }
 
-        const selector = 'a, button, input, textarea, select, [role="button"], [contenteditable="true"]';
-        const candidates = Array.from(document.querySelectorAll(selector));
-        const elements = [];
-        let nextId = 1;
+        // Text is gathered per block element and flushed as one `text "…"` line. Links inside running text stay in
+        // it as `[eN] name` (so prose keeps its meaning and its refs); a block that is only links (nav bars, lists)
+        // becomes one `[eN] link "…"` line per link instead.
+        let textBuf = '', textBlock = null, textInView = false, plainChars = 0, textRefs = [];
+        function flushText() {
+            if (textRefs.length && plainChars < 3) {
+                textRefs.forEach(r => lines.push(r));
+            } else {
+                const t = clean(textBuf, textRefs.length ? 320 : 160);
+                if (t.length > 1) {
+                    const anyRefInView = textRefs.some(r => r.p === 0);
+                    lines.push({ s: 'text "' + t + '"', p: textRefs.length ? (anyRefInView ? 0 : 2) : (textInView ? 3 : 4) });
+                }
+            }
+            textBuf = ''; textBlock = null; textInView = false; plainChars = 0; textRefs = [];
+        }
+        function blockOf(node) {
+            let e = node.parentElement;
+            while (e && INLINE[e.tagName]) e = e.parentElement;
+            return e;
+        }
 
-        function isVisible(el) {
-            if (!el) return false;
-            const style = window.getComputedStyle(el);
-            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
-                return false;
-            }
-            const rect = el.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) {
-                return false;
-            }
-            if (el.disabled) {
-                return false;
-            }
+        // A link joins the surrounding block's text (see `flushText`).
+        function emitInlineLink(el, info) {
+            const name = accName(el, 'link', 'A');
+            const id = A.refs.length;
+            A.refs.push(el);
+            if (name) labelled++;
+            const full = '[e' + id + '] link' + (name ? ' "' + name.replace(/"/g, "'") + '"' : '') + stateOf(el, 'link', 'A');
+            elements.push({ id: id, role: 'link', name: name });
+            const block = blockOf(el);
+            if (block !== textBlock) { flushText(); textBlock = block; }
+            textBuf += ' [e' + id + '] ' + (name || 'link');
+            textRefs.push({ s: full, p: info.inView ? 0 : 2 });
+            if (info.inView) textInView = true;
+        }
+
+        function emit(el, role, tag, info, depth) {
+            flushText();
+            const name = accName(el, role, tag);
+            if (role === 'clickable' && !name) return false;
+            const id = A.refs.length;
+            A.refs.push(el);
+            if (name) labelled++;
+            const line = '[e' + id + '] ' + role + (name ? ' "' + name.replace(/"/g, "'") + '"' : '') + stateOf(el, role, tag);
+            lines.push({ s: line, p: info.inView ? 0 : 2 });
+            elements.push({ id: id, role: role, name: name });
             return true;
         }
 
-        function getLabel(el) {
-            const aria = el.getAttribute('aria-label');
-            if (aria && aria.trim()) return aria.trim().slice(0, 120);
-
-            if (el.id) {
-                const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-                if (lbl && lbl.innerText && lbl.innerText.trim()) {
-                    return lbl.innerText.trim().slice(0, 120);
-                }
+        function walk(node, depth, frameLabel) {
+            if (visited++ > MAX_NODES) return;
+            if (node.nodeType === 3) {
+                const v = node.nodeValue;
+                if (!v || !/\S/.test(v)) return;
+                const block = blockOf(node);
+                if (block !== textBlock) { flushText(); textBlock = block; }
+                textBuf += ' ' + v;
+                plainChars += v.replace(/[\s|·•,;:\/()\[\]-]+/g, '').length;
+                if (!textInView && block) { const r = block.getBoundingClientRect(); textInView = r.bottom > 0 && r.top < vh; }
+                return;
             }
-
-            const title = el.getAttribute('title');
-            if (title && title.trim()) return title.trim().slice(0, 120);
-
-            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (txt) return txt.slice(0, 120);
-
-            const alt = el.getAttribute('alt');
-            if (alt && alt.trim()) return alt.trim().slice(0, 120);
-
-            return '';
+            if (node.nodeType !== 1) {
+                if (node.nodeType === 11) for (let c = node.firstChild; c; c = c.nextSibling) walk(c, depth, frameLabel);
+                return;
+            }
+            const el = node, tag = el.tagName.toUpperCase();
+            if (SKIP[tag]) return;
+            // A label's text is already its control's accessible name.
+            if (tag === 'LABEL' && el.control) return;
+            if (hidden(el)) return;
+            const info = rectInfo(el);
+            if (tag === 'IFRAME' || tag === 'FRAME') {
+                let doc = null;
+                try { doc = el.contentDocument; } catch (e) {}
+                flushText();
+                if (doc && doc.body && info) {
+                    lines.push({ s: 'frame "' + clean(el.title || el.name || (doc.title || ''), 40) + '"', p: 1 });
+                    walk(doc.body, depth + 1, true);
+                    flushText();
+                }
+                return;
+            }
+            if (tag === 'CANVAS' || tag === 'VIDEO' || tag === 'SVG') {
+                const name = clean(el.getAttribute('aria-label')) || clean(byIds(el, 'aria-labelledby'));
+                if (info && !name && info.w >= 120 && info.h >= 80) {
+                    visual.push(tag.toLowerCase() + ' ' + Math.round(info.w) + 'x' + Math.round(info.h));
+                    lines.push({ s: tag.toLowerCase() + ' (unlabelled ' + Math.round(info.w) + 'x' + Math.round(info.h) + ')', p: info.inView ? 1 : 4 });
+                } else if (info && name) {
+                    lines.push({ s: 'img "' + name + '"', p: 3 });
+                }
+                return;
+            }
+            if (!info && el.ownerDocument.defaultView.getComputedStyle(el).display !== 'contents') return;
+            const role = roleOf(el, tag);
+            if (role === 'link' && info) { emitInlineLink(el, info); return; }
+            if (role && info) {
+                if (emit(el, role, tag, info, depth)) {
+                    // A control's name already covers its text; only walk into composite widgets.
+                    if (tag === 'SELECT' || (role !== 'listbox' && role !== 'combobox' && role !== 'clickable')) return;
+                }
+            } else if (/^H[1-6]$/.test(tag) || (el.getAttribute('role') || '') === 'heading') {
+                flushText();
+                const lvl = /^H[1-6]$/.test(tag) ? tag[1] : (el.getAttribute('aria-level') || '2');
+                const name = clean(el.textContent, 100);
+                if (name) { lines.push({ s: 'heading(' + lvl + ') "' + name + '"', p: 1 }); labelled++; }
+                return;
+            } else if (tag === 'IMG' && info && info.w >= 40 && info.h >= 24) {
+                const alt = clean(el.getAttribute('alt'));
+                if (alt) lines.push({ s: 'img "' + alt + '"', p: info.inView ? 3 : 4 });
+                return;
+            }
+            const root = el.shadowRoot;
+            if (root) { walk(root, depth + 1, frameLabel); return; }
+            if (tag === 'SLOT') {
+                const assigned = el.assignedNodes ? el.assignedNodes({ flatten: true }) : [];
+                if (assigned.length) { assigned.forEach(n => walk(n, depth, frameLabel)); return; }
+            }
+            for (let c = el.firstChild; c; c = c.nextSibling) walk(c, depth + 1, frameLabel);
+            if (!INLINE[tag]) flushText();
         }
 
-        // Fields whose current value must never leave the device (passwords, card data, one-time codes).
-        function isSensitive(el, tag, type) {
-            if (tag !== 'input' && tag !== 'textarea') return false;
-            if (type === 'password' || type === 'hidden') return true;
-            const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-            return /(^|\s)cc-/.test(ac)
-                || ac.indexOf('one-time-code') !== -1
-                || ac.indexOf('current-password') !== -1
-                || ac.indexOf('new-password') !== -1;
+        if (document.body) walk(document.body, 0, false);
+        flushText();
+
+        // Budget: keep the most useful lines (by priority), then print them in document order.
+        const order = lines.map((l, i) => i).sort((a, b) => lines[a].p - lines[b].p || a - b);
+        const keep = new Set();
+        let used = 0, dropped = 0;
+        for (const i of order) {
+            const cost = lines[i].s.length + 1;
+            if (used + cost > BUDGET) { dropped++; continue; }
+            used += cost; keep.add(i);
         }
+        let tree = lines.filter((l, i) => keep.has(i)).map(l => l.s).join('\n');
+        if (dropped) tree += '\n… (' + dropped + ' more nodes; scroll to see the rest)';
 
-        for (const el of candidates) {
-            if (!isVisible(el)) continue;
-
-            const tag = el.tagName.toLowerCase();
-            const type = (el.getAttribute('type') || '').toLowerCase();
-            if (tag === 'input' && type === 'hidden') continue;
-
-            const agId = nextId++;
-            el.setAttribute('data-ag-id', String(agId));
-
-            const sensitive = isSensitive(el, tag, type);
-            elements.push({
-                id: agId,
-                tag: tag,
-                type: type || (el.getAttribute('role') || ''),
-                label: getLabel(el),
-                placeholder: (el.getAttribute('placeholder') || '').slice(0, 100),
-                value: sensitive
-                    ? ''
-                    : (el.value !== undefined && el.value !== null)
-                        ? String(el.value).slice(0, 100)
-                        : (el.isContentEditable ? (el.innerText || '').slice(0, 100) : ''),
-                redacted: sensitive || undefined
-            });
-
-            if (elements.length >= 150) break;
+        // DOM-text fallback only when the tree has almost nothing labelled (canvas apps, visual widgets).
+        let text = '';
+        if (labelled < 3 && document.body) {
+            text = String(document.body.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, Math.max(400, BUDGET - used));
         }
-
-        const bodyText = (document.body && document.body.innerText)
-            ? document.body.innerText.replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000)
-            : '';
-
+        const focused = document.activeElement && A.refs.indexOf(document.activeElement);
         return JSON.stringify({
-            url: window.location.href,
+            url: location.href,
             title: document.title || '',
-            text: bodyText,
-            elements: elements
+            tree: tree,
+            text: text,
+            visual: visual.slice(0, 8),
+            elements: elements.slice(0, 400),
+            scroll: { y: Math.round(window.scrollY), height: Math.round(document.documentElement.scrollHeight), viewport: vh },
+            focused: focused > 0 ? focused : undefined
         });
-    })();
+    })(\#(budget));
     """#
+    }
 
-    /// Scrolls element into view and triggers pointer/mouse events + `.click()`.
-    static func clickScript(id: Int) -> String {
+    /// The element behind ref `eN` from the last snapshot (same document), as a JS expression.
+    private static func refLookup(_ id: Int) -> String {
+        "(function(){var P=window.__prisim,A=P&&P.agent,e=A&&A.refs[\(id)];return e&&e.isConnected?e:null;})()"
+    }
+
+    /// Clicks element `eN`: scrolls it into view, focuses it and dispatches pointer/mouse events + `.click()`.
+    /// With `preferNativeLinkNavigation` (iOS 27+, where WebKit no longer records `isTrusted == false` script clicks
+    /// in `WKWebView.backForwardList`) a plain `<a href>` link isn't clicked: its URL is returned as `navigate`, and
+    /// Swift loads it with `webView.load(_:)` so the user's Back history stays intact.
+    static func clickScript(id: Int, preferNativeLinkNavigation: Bool = false) -> String {
         return """
         (function() {
-            const el = document.querySelector('[data-ag-id="\(id)"]');
-            if (!el) return JSON.stringify({ ok: false, error: 'Element not found: \(id)' });
-            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+            const el = \(refLookup(id));
+            if (!el) return JSON.stringify({ ok: false, error: 'Element not found: e\(id). Take a fresh look at the page.' });
+            if (\(preferNativeLinkNavigation ? "true" : "false")) {
+                const a = el.closest ? el.closest('a[href]') : null;
+                const target = a ? (a.getAttribute('target') || '').toLowerCase() : '';
+                if (a && !a.hasAttribute('download') && (target === '' || target === '_self' || target === '_top' || target === '_parent')
+                    && a.ownerDocument === document) {
+                    try {
+                        const u = new URL(a.href, location.href);
+                        const here = new URL(location.href);
+                        const sameDocument = u.origin === here.origin && u.pathname === here.pathname && u.search === here.search;
+                        if ((u.protocol === 'https:' || u.protocol === 'http:') && !sameDocument) {
+                            return JSON.stringify({ ok: true, navigate: u.href });
+                        }
+                    } catch (e) {}
+                }
+            }
+            el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
             try { el.focus({ preventScroll: true }); } catch (e) {}
             const rect = el.getBoundingClientRect();
             const cx = rect.left + rect.width / 2;
             const cy = rect.top + rect.height / 2;
-            const evtOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy };
+            const view = el.ownerDocument.defaultView || window;
+            const evtOpts = { bubbles: true, cancelable: true, composed: true, view: view, clientX: cx, clientY: cy };
             ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(type) {
                 try {
                     const evt = type.startsWith('pointer')
-                        ? new PointerEvent(type, evtOpts)
-                        : new MouseEvent(type, evtOpts);
+                        ? new view.PointerEvent(type, evtOpts)
+                        : new view.MouseEvent(type, evtOpts);
                     el.dispatchEvent(evt);
                 } catch (e) {}
             });
@@ -132,7 +345,8 @@ enum WebViewScripts {
         """
     }
 
-    /// Focuses element, sets value using native React/Vue setters, dispatches input/change, and optionally submits.
+    /// Focuses element `eN`, sets its value using the native React/Vue setters, dispatches input/change, and
+    /// optionally submits.
     static func typeScript(id: Int, text: String, submit: Bool) -> String {
         let jsonTextData = (try? JSONSerialization.data(withJSONObject: [text])) ?? Data("[\"\"]".utf8)
         let jsonArrayStr = String(data: jsonTextData, encoding: .utf8) ?? "[\"\"]"
@@ -141,38 +355,39 @@ enum WebViewScripts {
 
         return """
         (function() {
-            const el = document.querySelector('[data-ag-id="\(id)"]');
-            if (!el) return JSON.stringify({ ok: false, error: 'Element not found: \(id)' });
+            const el = \(refLookup(id));
+            if (!el) return JSON.stringify({ ok: false, error: 'Element not found: e\(id). Take a fresh look at the page.' });
             const textToType = \(escapedTextExpr);
             const shouldSubmit = \(submitFlag);
+            const view = el.ownerDocument.defaultView || window;
 
-            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+            el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
             el.focus();
 
             const tag = el.tagName.toLowerCase();
             if (el.isContentEditable) {
                 el.innerText = textToType;
-                el.dispatchEvent(new InputEvent('input', { bubbles: true, data: textToType, inputType: 'insertText' }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.dispatchEvent(new view.InputEvent('input', { bubbles: true, composed: true, data: textToType, inputType: 'insertText' }));
+                el.dispatchEvent(new view.Event('change', { bubbles: true }));
             } else {
                 const proto = tag === 'textarea'
-                    ? window.HTMLTextAreaElement.prototype
-                    : window.HTMLInputElement.prototype;
+                    ? view.HTMLTextAreaElement.prototype
+                    : view.HTMLInputElement.prototype;
                 const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
                 if (descriptor && descriptor.set) {
                     descriptor.set.call(el, textToType);
                 } else {
                     el.value = textToType;
                 }
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }));
+                el.dispatchEvent(new view.Event('change', { bubbles: true }));
             }
 
             if (shouldSubmit) {
-                const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-                el.dispatchEvent(new KeyboardEvent('keydown', keyOpts));
-                el.dispatchEvent(new KeyboardEvent('keypress', keyOpts));
-                el.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
+                const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+                el.dispatchEvent(new view.KeyboardEvent('keydown', keyOpts));
+                el.dispatchEvent(new view.KeyboardEvent('keypress', keyOpts));
+                el.dispatchEvent(new view.KeyboardEvent('keyup', keyOpts));
                 const form = el.form || el.closest('form');
                 if (form) {
                     if (typeof form.requestSubmit === 'function') {

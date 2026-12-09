@@ -183,7 +183,11 @@ struct DownloadsView: View {
                         DownloadRowView(
                             item: item,
                             downloadManager: downloadManager,
-                            onShare: { shareURL = $0 }
+                            onShare: { shareURL = $0 },
+                            onOpenOffline: { url in
+                                NotificationCenter.default.post(name: OfflinePageSaver.openArchiveNotification, object: url)
+                                dismiss()
+                            }
                         )
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
@@ -221,6 +225,8 @@ struct DownloadRowView: View {
     let item: DownloadItem
     @ObservedObject var downloadManager: DownloadManager
     let onShare: (URL) -> Void
+    /// Opens a saved `.webarchive` offline in the current tab.
+    var onOpenOffline: ((URL) -> Void)? = nil
 
     /// A finished download whose file was moved or deleted outside Prisim (e.g. in the Files app).
     private var isFileMissing: Bool {
@@ -267,7 +273,8 @@ struct DownloadRowView: View {
     @ViewBuilder
     private var status: some View {
         if item.isCompleted {
-            Text(isFileMissing ? "File moved or deleted" : "Saved to Files")
+            Text(isFileMissing ? "File moved or deleted"
+                 : OfflinePageSaver.isWebArchive(item.destinationURL) ? "Saved page · opens offline" : "Saved to Files")
                 .font(.caption2)
                 .foregroundColor(isFileMissing ? .secondary : .green)
         } else if let err = item.errorMessage {
@@ -314,6 +321,11 @@ struct DownloadRowView: View {
                 }
                 deleteButton
             } else {
+                if let url = item.destinationURL, !isFileMissing, OfflinePageSaver.isWebArchive(url), let onOpenOffline {
+                    controlButton("safari", label: "Open Offline", tint: .accentColor) {
+                        onOpenOffline(url)
+                    }
+                }
                 if let url = item.destinationURL, !isFileMissing {
                     controlButton("square.and.arrow.up", label: "Share or Save", tint: .accentColor) {
                         onShare(url)

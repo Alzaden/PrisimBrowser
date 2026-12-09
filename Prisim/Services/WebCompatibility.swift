@@ -7,20 +7,43 @@ import WebKit
 /// - **JS error capture** (only while Settings → Diagnostics → Logging is on): `window` `error` (capture phase) and
 ///   `unhandledrejection` → `prisimDiagnostics` handler → `DiagnosticsManager`. URLs and hosts are replaced by
 ///   `[origin]` in the page *and* again in Swift (`WebTextSanitizer`); Private tabs are never logged.
-/// - **iOS < 16.4 only** (`#unavailable(iOS 16.4)`, nothing is attached on 16.4+):
-///   - `Pre164WebKitPolyfills`: Array change-by-copy, `Promise.withResolvers`, `AbortSignal.timeout`,
+/// - Polyfills, each tier attached only below the Safari release that shipped the feature (nothing at all on iOS
+///   17.5+, so iOS 18–26+ pay zero overhead):
+///   - `Pre164WebKitPolyfills` (`#unavailable(iOS 16.4)`): Array change-by-copy, `AbortSignal.timeout`,
 ///     `URL.canParse`, `requestIdleCallback`, constructable stylesheets + `adoptedStyleSheets`.
-///   - CSS compat bridge: `<link rel=stylesheet>` sheets are re-fetched by Swift (ephemeral session: no cookies, no
-///     CORS), rewritten by `CSSCompatRewriter` and, when anything changed, added back after the `<link>` as a `<style>`.
+///   - `Pre17SetMethodsPolyfill` (`#unavailable(iOS 17.0)`): `Set.prototype.union`, `intersection`, `difference`,
+///     `symmetricDifference`, `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`.
+///   - `Pre174WebKitPolyfills` (`#unavailable(iOS 17.4)`): `Promise.withResolvers`, `AbortSignal.any`.
+/// - CSS compat bridge (only while `CSSCompatBridge.rewriteOptions` isn't empty, i.e. below iOS 17.5):
+///   `<link rel=stylesheet>` sheets are re-fetched by Swift (ephemeral session: no cookies, no CORS), rewritten by
+///   `CSSCompatRewriter` for exactly the features this system lacks (`overflow: clip` < 16.0, `color-mix()` < 16.2,
+///   `light-dark()` < 17.5, small/large/dynamic viewport units < 15.4) and, when anything changed, added back after
+///   the `<link>` as a `<style>`.
 enum WebCompatibility {
-    /// Isolated world for the CSS bridge: the page can't see or call its functions or post to its handler.
-    static let world = WKContentWorld.world(name: "PrisimWebCompat")
+    /// Isolated world for the CSS bridge (Prisim's shared helper world, state under `window.__prisim.cssCompat`): the
+    /// page can't see or call its functions or post to its handler.
+    static var world: WKContentWorld { PrisimContentWorld.helpers }
 
-    /// True on systems that get the polyfills and the CSS bridge.
+    /// iOS < 16.4: `Pre164WebKitPolyfills`.
     static var needsPre164Compat: Bool {
         if #unavailable(iOS 16.4) { return true }
         return DebugOverrides.simulateLegacyWebKit
     }
+
+    /// iOS < 17.0 (Safari 17 shipped the ES2025 Set methods): `Pre17SetMethodsPolyfill`.
+    static var needsSetMethods: Bool {
+        if #unavailable(iOS 17.0) { return true }
+        return DebugOverrides.simulateLegacyWebKit
+    }
+
+    /// iOS < 17.4 (Safari 17.4 shipped `Promise.withResolvers` and `AbortSignal.any`): `Pre174WebKitPolyfills`.
+    static var needsPre174Compat: Bool {
+        if #unavailable(iOS 17.4) { return true }
+        return DebugOverrides.simulateLegacyWebKit
+    }
+
+    /// The CSS bridge runs while at least one rewrite applies (below iOS 17.5, where `light-dark()` arrived).
+    static var needsCSSBridge: Bool { !CSSCompatBridge.rewriteOptions.isEmpty }
 
     /// Attaches the scripts and (re)registers their message handlers. User scripts must already have been cleared.
     @MainActor
@@ -32,13 +55,16 @@ enum WebCompatibility {
         }
 
         controller.removeScriptMessageHandler(forName: CSSCompatBridge.handlerName, contentWorld: world)
-        guard needsPre164Compat else { return }
         if DebugOverrides.simulateLegacyWebKit {
             controller.addUserScript(DebugOverrides.stripNativesUserScript)
         }
-        controller.addUserScript(Pre164WebKitPolyfills.userScript)
-        controller.addUserScript(CSSCompatBridge.userScript)
-        controller.add(CSSCompatBridge.shared, contentWorld: world, name: CSSCompatBridge.handlerName)
+        if needsPre164Compat { controller.addUserScript(Pre164WebKitPolyfills.userScript) }
+        if needsSetMethods { controller.addUserScript(Pre17SetMethodsPolyfill.userScript) }
+        if needsPre174Compat { controller.addUserScript(Pre174WebKitPolyfills.userScript) }
+        if needsCSSBridge {
+            controller.addUserScript(CSSCompatBridge.userScript)
+            controller.add(CSSCompatBridge.shared, contentWorld: world, name: CSSCompatBridge.handlerName)
+        }
     }
 }
 
@@ -60,7 +86,9 @@ enum DebugOverrides {
   var AP = Array.prototype;
   ['toReversed', 'toSorted', 'toSpliced', 'with'].forEach(function (k) { delete AP[k]; });
   delete Promise.withResolvers;
-  if (window.AbortSignal) delete AbortSignal.timeout;
+  if (window.AbortSignal) { delete AbortSignal.timeout; delete AbortSignal.any; }
+  ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom']
+    .forEach(function (k) { delete Set.prototype[k]; });
   if (window.URL) delete URL.canParse;
   delete window.requestIdleCallback; delete window.cancelIdleCallback;
   delete Document.prototype.adoptedStyleSheets;
@@ -198,11 +226,18 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
         return URLSession(configuration: config)
     }()
 
-    static var rewriteOptions: CSSCompatRewriter.Options {
-        var options: CSSCompatRewriter.Options = [.overflowClip, .colorMix, .lightDark]
+    /// Only the rewrites this system needs, at Safari's real support boundaries. Empty from iOS 17.5 on.
+    nonisolated static var rewriteOptions: CSSCompatRewriter.Options {
+        if DebugOverrides.simulateLegacyWebKit { return .all }
+        var options: CSSCompatRewriter.Options = []
         // `dvh` / `svh` / `lvh` (and `vi`/`vb`) arrived in iOS 15.4.
         if #unavailable(iOS 15.4) { options.insert(.viewportUnits) }
-        if DebugOverrides.simulateLegacyWebKit { options.insert(.viewportUnits) }
+        // `overflow: clip`: Safari 16.0.
+        if #unavailable(iOS 16.0) { options.insert(.overflowClip) }
+        // `color-mix()`: Safari 16.2.
+        if #unavailable(iOS 16.2) { options.insert(.colorMix) }
+        // `light-dark()`: Safari 17.5.
+        if #unavailable(iOS 17.5) { options.insert(.lightDark) }
         return options
     }
 
@@ -215,7 +250,8 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
   'use strict';
   var mh = window.webkit && window.webkit.messageHandlers;
   var handler = mh && mh.prisimCSSCompat;
-  if (!handler || window.__prisimCSSCompat) return;
+  var P = window.__prisim = window.__prisim || {};
+  if (!handler || P.cssCompat) return;
   var doc = Math.random().toString(36).slice(2);
   var nextID = 1, requested = 0, MAX = 30, pending = [], timer = 0, links = {};
   var RELS = /(^|\s)stylesheet(\s|$)/i, ALT = /(^|\s)alternate(\s|$)/i;
@@ -272,7 +308,7 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
   var existing = document.getElementsByTagName('link');
   for (var i = 0; i < existing.length; i++) if (isSheetLink(existing[i])) track(existing[i]);
 
-  Object.defineProperty(window, '__prisimCSSCompat', { value: {
+  Object.defineProperty(P, 'cssCompat', { value: {
     apply: function (id, css) {
       var link = links[id];
       if (!link || !link.isConnected || !link.parentNode || link.__prisimCompatStyle) return 'gone';
@@ -351,7 +387,7 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
         // `callAsyncJavaScript` passes the text as an argument (no escaping) and runs in the bridge's own world,
         // so a page's script-src CSP doesn't apply.
         let result = try? await webView.callAsyncJavaScript(
-            "return window.__prisimCSSCompat ? window.__prisimCSSCompat.apply(id, css) : 'missing';",
+            "var P = window.__prisim; return P && P.cssCompat ? P.cssCompat.apply(id, css) : 'missing';",
             arguments: ["id": id, "css": css], in: nil, contentWorld: WebCompatibility.world
         )
         switch result as? String {
@@ -365,7 +401,7 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
 // MARK: - iOS < 16.4 polyfills
 
 /// iOS < 16.4 built-ins, added only where missing. On iOS 15 this runs after `LegacyWebKitPolyfills` (which covers the
-/// pre-16.0 gaps); the two don't overlap.
+/// pre-16.0 gaps); the two don't overlap. `Promise.withResolvers` lives in `Pre174WebKitPolyfills` (its real boundary).
 enum Pre164WebKitPolyfills {
     static let userScript = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
 
@@ -445,16 +481,6 @@ enum Pre164WebKitPolyfills {
     def(AP, name, arrayMethods[name]);
     try { var unscopables = AP[Symbol.unscopables]; if (unscopables) unscopables[name] = true; } catch (e) {}
   });
-
-  // Promise.withResolvers
-  if (typeof Promise === 'function') {
-    def(Promise, 'withResolvers', function () {
-      var C = typeof this === 'function' ? this : Promise;
-      var resolve, reject;
-      var promise = new C(function (res, rej) { resolve = res; reject = rej; });
-      return { promise: promise, resolve: resolve, reject: reject };
-    });
-  }
 
   // AbortSignal.timeout
   if (typeof AbortSignal === 'function' && typeof AbortController === 'function') {
@@ -700,6 +726,190 @@ enum Pre164WebKitPolyfills {
 })();
 """#
     // END Pre164WebKitPolyfills
+}
+
+// MARK: - iOS < 17.0 polyfills
+
+/// ES2025 Set methods (Safari 17.0), added only where missing. Arguments are "set-like" (`size`, `has`, `keys`), as in
+/// the spec; the receiver must be a real Set. Must stay ES2020 (runs on iOS 15).
+enum Pre17SetMethodsPolyfill {
+    static let userScript = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
+    // BEGIN Pre17SetMethodsPolyfill
+    static let source = #"""
+(function () {
+  'use strict';
+  if (typeof Set !== 'function') return;
+  var SP = Set.prototype;
+  if (typeof SP.union === 'function' && typeof SP.isDisjointFrom === 'function') return;
+  var has = SP.has, add = SP.add, del = SP['delete'], forEach = SP.forEach;
+  var sizeOf = Object.getOwnPropertyDescriptor(SP, 'size').get;
+
+  function def(name, fn) {
+    if (name in SP) return;
+    try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); } catch (e) {}
+    try { Object.defineProperty(SP, name, { value: fn, writable: true, configurable: true, enumerable: false }); } catch (e) {}
+  }
+  function requireSet(o, method) {
+    try { sizeOf.call(o); } catch (e) { throw new TypeError('Set.prototype.' + method + ' called on incompatible receiver'); }
+    return o;
+  }
+  function toIntegerOrInfinity(n) {
+    if (n !== n || n === 0) return 0;
+    if (n === Infinity || n === -Infinity) return n;
+    return n < 0 ? Math.ceil(n) : Math.floor(n);
+  }
+  function setRecord(other, method) {
+    if (other === null || (typeof other !== 'object' && typeof other !== 'function')) {
+      throw new TypeError('Set.prototype.' + method + ': argument must be set-like');
+    }
+    var num = Number(other.size);
+    if (num !== num) throw new TypeError('Set.prototype.' + method + ': size is not a number');
+    var size = toIntegerOrInfinity(num);
+    if (size < 0) throw new RangeError('Set.prototype.' + method + ': size must not be negative');
+    var h = other.has, k = other.keys;
+    if (typeof h !== 'function') throw new TypeError('Set.prototype.' + method + ': has is not a function');
+    if (typeof k !== 'function') throw new TypeError('Set.prototype.' + method + ': keys is not a function');
+    return { set: other, size: size, has: h, keys: k };
+  }
+  function otherHas(rec, value) { return !!rec.has.call(rec.set, value); }
+  // Iterates the other set's keys; `fn` returning true stops early (closing the iterator).
+  function eachKey(rec, fn) {
+    var it = rec.keys.call(rec.set);
+    if (it === null || typeof it !== 'object') throw new TypeError('keys() did not return an object');
+    var next = it.next;
+    for (;;) {
+      var step = next.call(it);
+      if (step === null || typeof step !== 'object') throw new TypeError('iterator result is not an object');
+      if (step.done) return false;
+      if (fn(step.value)) {
+        if (typeof it['return'] === 'function') it['return']();
+        return true;
+      }
+    }
+  }
+  function elements(set) { var out = []; forEach.call(set, function (v) { out.push(v); }); return out; }
+  function copy(set) { var out = new Set(); forEach.call(set, function (v) { add.call(out, v); }); return out; }
+  function canonical(v) { return v === 0 ? 0 : v; } // -0 → +0
+
+  def('union', function union(other) {
+    var O = requireSet(this, 'union'), rec = setRecord(other, 'union');
+    var result = copy(O);
+    eachKey(rec, function (v) { add.call(result, canonical(v)); return false; });
+    return result;
+  });
+  def('intersection', function intersection(other) {
+    var O = requireSet(this, 'intersection'), rec = setRecord(other, 'intersection');
+    var result = new Set();
+    if (sizeOf.call(O) <= rec.size) {
+      elements(O).forEach(function (v) { if (otherHas(rec, v)) add.call(result, v); });
+    } else {
+      eachKey(rec, function (v) { v = canonical(v); if (has.call(O, v)) add.call(result, v); return false; });
+    }
+    return result;
+  });
+  def('difference', function difference(other) {
+    var O = requireSet(this, 'difference'), rec = setRecord(other, 'difference');
+    var result = copy(O);
+    if (sizeOf.call(O) <= rec.size) {
+      elements(O).forEach(function (v) { if (otherHas(rec, v)) del.call(result, v); });
+    } else {
+      eachKey(rec, function (v) { v = canonical(v); if (has.call(O, v)) del.call(result, v); return false; });
+    }
+    return result;
+  });
+  def('symmetricDifference', function symmetricDifference(other) {
+    var O = requireSet(this, 'symmetricDifference'), rec = setRecord(other, 'symmetricDifference');
+    var result = copy(O);
+    eachKey(rec, function (v) {
+      v = canonical(v);
+      if (has.call(O, v)) del.call(result, v); else add.call(result, v);
+      return false;
+    });
+    return result;
+  });
+  def('isSubsetOf', function isSubsetOf(other) {
+    var O = requireSet(this, 'isSubsetOf'), rec = setRecord(other, 'isSubsetOf');
+    if (sizeOf.call(O) > rec.size) return false;
+    var list = elements(O);
+    for (var i = 0; i < list.length; i++) if (!otherHas(rec, list[i])) return false;
+    return true;
+  });
+  def('isSupersetOf', function isSupersetOf(other) {
+    var O = requireSet(this, 'isSupersetOf'), rec = setRecord(other, 'isSupersetOf');
+    if (sizeOf.call(O) < rec.size) return false;
+    return !eachKey(rec, function (v) { return !has.call(O, v); });
+  });
+  def('isDisjointFrom', function isDisjointFrom(other) {
+    var O = requireSet(this, 'isDisjointFrom'), rec = setRecord(other, 'isDisjointFrom');
+    if (sizeOf.call(O) <= rec.size) {
+      var list = elements(O);
+      for (var i = 0; i < list.length; i++) if (otherHas(rec, list[i])) return false;
+      return true;
+    }
+    return !eachKey(rec, function (v) { return has.call(O, v); });
+  });
+})();
+"""#
+    // END Pre17SetMethodsPolyfill
+}
+
+// MARK: - iOS < 17.4 polyfills
+
+/// `Promise.withResolvers` and `AbortSignal.any` (both Safari 17.4), added only where missing. Must stay ES2020.
+enum Pre174WebKitPolyfills {
+    static let userScript = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
+    // BEGIN Pre174WebKitPolyfills
+    static let source = #"""
+(function () {
+  'use strict';
+  function def(target, name, fn) {
+    if (!target || name in target) return;
+    try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); } catch (e) {}
+    try { Object.defineProperty(target, name, { value: fn, writable: true, configurable: true, enumerable: false }); } catch (e) {}
+  }
+
+  // Promise.withResolvers
+  if (typeof Promise === 'function') {
+    def(Promise, 'withResolvers', function () {
+      var C = typeof this === 'function' ? this : Promise;
+      var resolve, reject;
+      var promise = new C(function (res, rej) { resolve = res; reject = rej; });
+      return { promise: promise, resolve: resolve, reject: reject };
+    });
+  }
+
+  // AbortSignal.any: a signal that aborts (with the first source's reason) as soon as any source aborts.
+  if (typeof AbortSignal === 'function' && typeof AbortController === 'function') {
+    def(AbortSignal, 'any', function (signals) {
+      if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') {
+        throw new TypeError('AbortSignal.any: argument is not iterable');
+      }
+      var list = Array.from(signals);
+      for (var i = 0; i < list.length; i++) {
+        if (!(list[i] instanceof AbortSignal)) throw new TypeError('AbortSignal.any: element is not an AbortSignal');
+      }
+      var controller = new AbortController();
+      for (var j = 0; j < list.length; j++) {
+        if (list[j].aborted) { controller.abort(list[j].reason); return controller.signal; }
+      }
+      var handlers = [];
+      function cleanup() {
+        for (var k = 0; k < handlers.length; k++) list[k].removeEventListener('abort', handlers[k]);
+        handlers = [];
+      }
+      list.forEach(function (signal) {
+        var onAbort = function () { cleanup(); controller.abort(signal.reason); };
+        handlers.push(onAbort);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      return controller.signal;
+    });
+  }
+})();
+"""#
+    // END Pre174WebKitPolyfills
 }
 
 // BEGIN WebCompatPure

@@ -1,9 +1,11 @@
 #!/bin/bash
-# Web compatibility tests (no simulator needed):
-#  1. LegacyWebKitPolyfills (ContentBlockerManager.swift) + Pre164WebKitPolyfills (WebCompatibility.swift), as loaded
-#     on iOS 15: ES2020 syntax check (acorn), then scripts/ios15_polyfills_test.js under node (V8) and macOS
-#     JavaScriptCore with the natives removed.
-#  2. Pre164WebKitPolyfills alone (iOS 16.0–16.3): scripts/pre164_polyfills_test.js under node and jsc.
+# Web compatibility tests (no simulator needed). Every polyfill tier is tested as it's loaded on each OS range:
+#  1. iOS 15: LegacyWebKitPolyfills (ContentBlockerManager.swift) + Pre164WebKitPolyfills + Pre17SetMethodsPolyfill +
+#     Pre174WebKitPolyfills (WebCompatibility.swift): ES2020 syntax check (acorn), then scripts/ios15_polyfills_test.js
+#     under node (V8) and macOS JavaScriptCore with the natives removed.
+#  2. iOS 16.0–16.3: Pre164 + Pre17 + Pre174: scripts/pre164_polyfills_test.js under node and jsc.
+#  3. iOS 16.4–16.7: Pre17 + Pre174, and iOS 17.0–17.3: Pre174 alone: scripts/pre174_polyfills_test.js.
+#     (iOS 17.5+ attaches no polyfill and no CSS bridge at all.)
 #  3. CSSCompatRewriter + WebTextSanitizer (the `WebCompatPure` block of WebCompatibility.swift), compiled with
 #     scripts/css_compat_rewriter_test.swift.
 set -euo pipefail
@@ -19,20 +21,35 @@ extract() { # <file> <marker> <out>
 }
 extract Prisim/Services/ContentBlockerManager.swift LegacyWebKitPolyfills "$WORK/legacy.js"
 extract Prisim/Services/WebCompatibility.swift Pre164WebKitPolyfills "$WORK/pre164.js"
-cat "$WORK/legacy.js" "$WORK/pre164.js" > "$WORK/ios15.js"
+extract Prisim/Services/WebCompatibility.swift Pre17SetMethodsPolyfill "$WORK/pre17.js"
+extract Prisim/Services/WebCompatibility.swift Pre174WebKitPolyfills "$WORK/pre174.js"
+cat "$WORK/legacy.js" "$WORK/pre164.js" "$WORK/pre17.js" "$WORK/pre174.js" > "$WORK/ios15.js"
+cat "$WORK/pre164.js" "$WORK/pre17.js" "$WORK/pre174.js" > "$WORK/ios160.js"
 
 if command -v npx >/dev/null; then
-  npx --yes acorn@8 --ecma2020 --silent "$WORK/legacy.js" && npx --yes acorn@8 --ecma2020 --silent "$WORK/pre164.js" \
+  for f in legacy pre164 pre17 pre174; do npx --yes acorn@8 --ecma2020 --silent "$WORK/$f.js"; done \
     && echo "ES2020 syntax: OK (acorn --ecma2020)"
 fi
 
 jsvar() { node -e 'process.stdout.write("var " + process.argv[2] + " = " + JSON.stringify(require("fs").readFileSync(process.argv[1], "utf8")) + ";\n")' "$1" "$2"; }
 { jsvar "$WORK/ios15.js" POLYFILL_SOURCE; cat scripts/ios15_polyfills_test.js; } > "$WORK/run15.js"
-{ jsvar "$WORK/pre164.js" PRE164_SOURCE; jsvar "$WORK/legacy.js" LEGACY_SOURCE; cat scripts/pre164_polyfills_test.js; } > "$WORK/run164.js"
+{ jsvar "$WORK/ios160.js" PRE164_SOURCE; jsvar "$WORK/legacy.js" LEGACY_SOURCE; cat scripts/pre164_polyfills_test.js; } > "$WORK/run164.js"
+for tier in 16.4 17.0; do
+  { echo "var TIER = '$tier';"; jsvar "$WORK/pre17.js" PRE17_SOURCE; jsvar "$WORK/pre174.js" PRE174_SOURCE
+    cat scripts/pre174_polyfills_test.js; } > "$WORK/tier${tier/./}.js"
+done
 
 JSC=/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc
-for test in run15 run164; do
-  echo "=== ${test/run15/iOS 15 (Legacy + Pre164)}" | sed 's/run164/iOS 16.0–16.3 (Pre164)/'
+label() {
+  case "$1" in
+    run15) echo "iOS 15 (Legacy + Pre164 + Pre17 + Pre174)" ;;
+    run164) echo "iOS 16.0–16.3 (Pre164 + Pre17 + Pre174)" ;;
+    tier164) echo "iOS 16.4–16.7 (Pre17 + Pre174)" ;;
+    tier170) echo "iOS 17.0–17.3 (Pre174)" ;;
+  esac
+}
+for test in run15 run164 tier164 tier170; do
+  echo "=== $(label $test)"
   echo "--- node $(node --version)"
   node "$WORK/$test.js"
   if [ -x "$JSC" ]; then
