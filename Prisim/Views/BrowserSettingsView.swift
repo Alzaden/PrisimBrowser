@@ -472,6 +472,17 @@ struct BrowserSettingsView: View {
                 }
         case .privacy:
             Form { privacySections }
+                .onAppear {
+                    #if DEBUG
+                    // `-AGTestDNSProvider adguard|mullvad|nextdns|quad9`: runs the System DNS Protection menu action
+                    // (simctl has no touch injection).
+                    if let raw = UserDefaults.standard.string(forKey: "AGTestDNSProvider"),
+                       let provider = SystemDNSProvider(rawValue: raw) {
+                        UserDefaults.standard.removeObject(forKey: "AGTestDNSProvider")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openDNSProvider(provider) }
+                    }
+                    #endif
+                }
                 .navigationTitle(tab.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { doneToolbarItem }
@@ -1146,6 +1157,7 @@ struct BrowserSettingsView: View {
         downloadManager.removeAllDownloads()
         siteSettingsManager.removeAllSites()
         SiteContentBlocking.shared.removeAll()
+        tabManager.discardSavedInteractionStates()
         clearedBanner = true
     }
 
@@ -1291,6 +1303,36 @@ struct BrowserSettingsView: View {
         }
 
         Section {
+            Menu {
+                ForEach(SystemDNSProvider.allCases) { provider in
+                    Button {
+                        openDNSProvider(provider)
+                    } label: {
+                        Label(provider.title, systemImage: "arrow.up.right.square")
+                    }
+                }
+            } label: {
+                HStack {
+                    settingLabel(
+                        "System DNS Protection",
+                        subtitle: "Block ads & trackers in every app with an encrypted DNS profile from a provider you trust.",
+                        icon: "network",
+                        tint: .indigo
+                    )
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+        } header: {
+            Text("System DNS Protection")
+        } footer: {
+            Text("Opens the provider's official setup page in a new tab. Install its profile there, then turn it on in Settings > General > VPN & Device Management. Prisim doesn't ship or install any profiles itself.")
+        }
+
+        Section {
             Toggle(isOn: $lockApp) {
                 settingLabel(
                     "Lock Prisim with Face ID",
@@ -1389,6 +1431,12 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Cookies & Storage")
         }
+    }
+
+    /// System DNS Protection: opens the provider's official encrypted-DNS page in a new tab and closes Settings.
+    private func openDNSProvider(_ provider: SystemDNSProvider) {
+        tabManager.addTab(url: provider.url)
+        dismiss()
     }
 
     // MARK: - Helpers
@@ -1862,4 +1910,31 @@ private struct CustomRulesEditorView: View {
 private struct DiagnosticsReportFile: Identifiable {
     let url: URL
     var id: String { url.path }
+}
+
+
+/// Settings > Privacy > System DNS Protection: official encrypted DNS (DoH / DoT) setup pages. Prisim only links to
+/// them; it never bundles or installs a `.mobileconfig` itself.
+enum SystemDNSProvider: String, CaseIterable, Identifiable {
+    case adguard, mullvad, nextdns, quad9
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .adguard: return "AdGuard DNS"
+        case .mullvad: return "Mullvad Adblock DNS"
+        case .nextdns: return "NextDNS"
+        case .quad9: return "Quad9"
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .adguard: return URL(string: "https://adguard-dns.io/en/public-dns.html")!
+        case .mullvad: return URL(string: "https://mullvad.net/en/help/dns-over-https-and-dns-over-tls")!
+        case .nextdns: return URL(string: "https://my.nextdns.io/")!
+        case .quad9: return URL(string: "https://www.quad9.net/service/service-addresses-and-features")!
+        }
+    }
 }

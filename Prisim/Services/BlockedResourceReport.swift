@@ -8,9 +8,9 @@ import WebKit
 /// WebKit applies `WKContentRuleList`s without saying what it blocked, so the page reports the addresses of the
 /// elements (scripts, images, styles, media) whose load fired an `error` event and never reached the network (no
 /// Resource Timing entry). Native code counts the ones whose host is a known ad / tracker host (`TrackerHostList`,
-/// derived from the bundled filter list plus a built-in list). Requests without an element (fetch/XHR, beacons) and
-/// frames (no `error` event) are missed, so the count is close, not exact; in exchange the script does no DOM
-/// scanning at all.
+/// derived from the bundled filter list plus a built-in list). Requests without an element (fetch/XHR, beacons) are
+/// reported by a thin `.page`-world hook (`networkHook`) when they fail fast; frames (no `error` event) are missed,
+/// so the count is close, not exact; in exchange the script does no DOM scanning at all.
 ///
 /// The script and its handler live in an isolated content world, so page scripts can see neither of them. Only
 /// addresses cross the bridge, and only from the main frame.
@@ -25,6 +25,69 @@ enum BlockedResourceReport {
         forMainFrameOnly: true,
         in: world
     )
+
+    /// Thin `.page`-world hook for requests that have no element (fetch, XMLHttpRequest, sendBeacon): a request
+    /// that fails fast (a content-rule-list block rejects within milliseconds; a real network error takes longer) is
+    /// handed to the isolated report script above through a DOM event carrying only the URLs, batched and throttled
+    /// to one event per ~1.5 s. The isolated script still drops anything with a Resource Timing entry.
+    @MainActor static let networkHookScript = WKUserScript(
+        source: networkHook,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true,
+        in: .page
+    )
+
+    static let eventName = "prisim-net-fail"
+
+    static let networkHook = """
+    (function () {
+      if (window.__prisimNetHook) return;
+      try { Object.defineProperty(window, '__prisimNetHook', { value: true }); } catch (e) { return; }
+      var FAST = 1500, q = [], timer = null, sent = 0;
+      var now = function () { try { return performance.now(); } catch (e) { return Date.now(); } };
+      function report(u) {
+        if (sent >= 500) return;
+        try { u = new URL(String(u), location.href).href; } catch (e) { return; }
+        if (u.slice(0, 4) !== 'http') return;
+        sent++;
+        q.push(u);
+        if (!timer) timer = setTimeout(function () {
+          timer = null;
+          var out = q; q = [];
+          try { document.dispatchEvent(new CustomEvent('\(eventName)', { detail: out.join('\\n') })); } catch (e) {}
+        }, 1500);
+      }
+      var f = window.fetch;
+      if (typeof f === 'function') {
+        window.fetch = function (input) {
+          var start = now(), u;
+          try { u = typeof input === 'string' ? input : (input && input.url) || String(input); } catch (e) {}
+          var p = f.apply(this, arguments);
+          if (u) p.then(null, function (err) {
+            if (err && err.name === 'TypeError' && now() - start < FAST) report(u);
+          });
+          return p;
+        };
+      }
+      var X = XMLHttpRequest.prototype, open = X.open, send = X.send;
+      X.open = function (method, url) { this.__prisimURL = url; return open.apply(this, arguments); };
+      X.send = function () {
+        var xhr = this, start = now();
+        if (xhr.__prisimURL) xhr.addEventListener('error', function () {
+          if (xhr.status === 0 && now() - start < FAST) report(xhr.__prisimURL);
+        });
+        return send.apply(this, arguments);
+      };
+      var nav = window.navigator, beacon = nav && nav.sendBeacon;
+      if (typeof beacon === 'function') {
+        nav.sendBeacon = function (url) {
+          var ok = beacon.apply(this, arguments);
+          if (ok === false) report(url);
+          return ok;
+        };
+      }
+    })();
+    """
 
     /// One handler serves every tab: messages are routed to the tab that owns the sending web view.
     @MainActor static let handler = Handler()
@@ -65,6 +128,21 @@ enum BlockedResourceReport {
         queue = [];
         if (out.length) { try { handler.postMessage({ urls: out }); } catch (e) {} }
       }
+      function enqueue(href) {
+        if (href.slice(0, 4) !== 'http' || seen[href] || count >= 3000) return;
+        seen[href] = true;
+        count++;
+        queue.push(href);
+        // Debounced batching: one message per burst of failures.
+        if (!timer) timer = setTimeout(flush, 1000);
+      }
+      // fetch / XHR / sendBeacon fast failures, from the `.page`-world hook (`networkHook`): URLs only.
+      document.addEventListener('\(eventName)', function (e) {
+        var d = e && e.detail;
+        if (typeof d !== 'string') return;
+        var list = d.split('\\n');
+        for (var i = 0; i < list.length && i < 200; i++) enqueue(list[i]);
+      });
       document.addEventListener('error', function (e) {
         var t = e.target;
         if (!t || t.nodeType !== 1 || !t.getAttribute || count >= 3000) return;

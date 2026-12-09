@@ -319,6 +319,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var lastCommittedURL: URL?
     /// Set on tabs restored at launch (and by `sleep()`): their next initial load replays a saved address.
     var replaysSavedAddress = false
+    /// `WKWebView.interactionState` (back/forward list + scroll position) saved when the tab's web view was
+    /// released by `sleep()`; restored on wake instead of a plain reload of the saved address.
+    var savedInteractionState: Any?
+    /// A restored tab whose interaction state is on disk (`TabSessionStore`), read lazily when the tab wakes.
+    var hasPersistedInteractionState = false
+    /// True while this background tab's media is suspended by `suspendMediaInBackground`.
+    private var mediaSuspended = false
     /// True while that replayed load is in flight: if it turns out to be a download, it is dropped, not re-downloaded.
     private var isReplayingSavedAddress = false
     /// The last main-frame load failed (offline, host not found, ...): `BrowserView` shows an error panel over the
@@ -440,8 +447,55 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         replaysSavedAddress = false
         if webView.url == nil && !webView.isLoading {
             isReplayingSavedAddress = replaying
+            if restoreInteractionState(for: url) { return }
             appLoad(url)
         }
+    }
+
+    /// Instant tab wake: puts back the back/forward list and scroll position saved when the tab went to sleep (or
+    /// at the last app suspension) instead of loading the address fresh. True when WebKit took the state.
+    private func restoreInteractionState(for url: URL) -> Bool {
+        var state = savedInteractionState
+        savedInteractionState = nil
+        if state == nil, hasPersistedInteractionState, !isPrivate {
+            state = TabSessionStore.loadInteractionState(for: id, matching: url)
+        }
+        hasPersistedInteractionState = false
+        guard let state else { return false }
+        if showsFavoritesPage { showsFavoritesPage = false }
+        appLoadAt = CACurrentMediaTime()
+        webView.interactionState = state
+        let restored = webView.backForwardList.currentItem != nil || webView.isLoading || webView.url != nil
+        if restored {
+            DiagnosticsManager.shared.record("Tab woke from saved interaction state", category: "Tabs")
+        }
+        return restored
+    }
+
+    /// The live web view's interaction state (for `TabSessionStore`), else the one saved when the tab slept.
+    var currentInteractionState: Any? {
+        if let live = loadedWebView, live.url != nil { return live.interactionState }
+        return savedInteractionState
+    }
+
+    /// The tab left the screen: suspends its media (and keeps it from starting) unless Background Audio is on and
+    /// something is actually playing, which then keeps playing.
+    func suspendMediaInBackground() {
+        guard let wv = loadedWebView, !mediaSuspended, wv.url != nil else { return }
+        let allowBackgroundAudio = contentBlocker?.backgroundPlayback ?? false
+        wv.requestMediaPlaybackState { [weak self, weak wv] state in
+            guard let self, let wv, !self.isFrontmost, self.loadedWebView === wv else { return }
+            if allowBackgroundAudio && state == .playing { return }
+            self.mediaSuspended = true
+            wv.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        }
+    }
+
+    /// The tab is shown again: lifts the suspension from `suspendMediaInBackground`.
+    func resumeMediaIfSuspended() {
+        guard mediaSuspended else { return }
+        mediaSuspended = false
+        loadedWebView?.setAllMediaPlaybackSuspended(false, completionHandler: nil)
     }
 
     private func setupObservations() {
@@ -1657,6 +1711,9 @@ extension BrowserTab {
         // The tab may have been selected (or slept) while the preview was being taken.
         guard !isSleeping, !isFrontmost, let old = loadedWebView else { return }
         let savedURL = restorableURL
+        // Back/forward history + scroll offset, so `wake()` restores the page without starting over.
+        if old.url != nil { savedInteractionState = old.interactionState }
+        mediaSuspended = false
         dismissPendingDialog()
         old.stopLoading()
         observations.forEach { $0.invalidate() }
@@ -1730,8 +1787,14 @@ final class BrowserTabManager: ObservableObject {
             guard activeTabID != oldValue else { return }
             // Preview of the tab being left, taken while its page is still in the window (only the active tab's
             // web view is mounted, so it's about to leave the view hierarchy).
-            tabs.first(where: { $0.id == oldValue })?.captureSnapshot()
-            if let tab = tabs.first(where: { $0.id == activeTabID }) { tab.wake() }
+            if let left = tabs.first(where: { $0.id == oldValue }) {
+                left.captureSnapshot()
+                left.suspendMediaInBackground()
+            }
+            if let tab = tabs.first(where: { $0.id == activeTabID }) {
+                tab.resumeMediaIfSuspended()
+                tab.wake()
+            }
             WebExtensionManager.shared.activeTabDidChange(from: oldValue, to: activeTabID)
             sleepIdleTabs()
             sessionStore.scheduleSave(for: self)
@@ -1892,9 +1955,19 @@ final class BrowserTabManager: ObservableObject {
         tabs = reordered
     }
 
+    /// Clear All Browsing Data: forgets the saved back/forward + scroll states (in memory and on disk); sleeping
+    /// tabs then wake with a plain load of their address.
+    func discardSavedInteractionStates() {
+        for tab in tabs {
+            tab.savedInteractionState = nil
+            tab.hasPersistedInteractionState = false
+        }
+        TabSessionStore.removeAllInteractionStates()
+    }
+
     /// Writes the open regular tabs to disk right away (app going to the background).
     func persistOpenTabsNow() {
-        sessionStore.saveNow(for: self)
+        sessionStore.saveNow(for: self, includingInteractionStates: true)
     }
 
     private func makeTab(url: URL?, isPrivate: Bool) -> BrowserTab {
@@ -1987,5 +2060,38 @@ final class BrowserTabManager: ObservableObject {
             }
             tabs = nonPrivate
         }
+    }
+}
+
+
+// MARK: - Launch pre-warm
+
+/// Builds one blank `WKWebView` right after the first frame at launch, so WebKit's web content / networking
+/// processes and JavaScriptCore are already up when the first real page (or a new tab) loads. Released again
+/// after a few seconds or on a memory warning; never more than one.
+@MainActor
+enum WebViewPrewarmer {
+    private static var warmView: WKWebView?
+    private static var didPrewarm = false
+
+    static func prewarm(releaseAfter seconds: Double = 10) {
+        guard !didPrewarm else { return }
+        didPrewarm = true
+        // Default data store: the same networking process the tabs use gets started (a blank page writes nothing).
+        let config = WKWebViewConfiguration()
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        view.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        warmView = view
+        DiagnosticsManager.shared.record("Pre-warmed a blank web view", category: "Tabs")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { release() }
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { release() }
+        }
+    }
+
+    static func release() {
+        warmView?.stopLoading()
+        warmView = nil
     }
 }

@@ -63,6 +63,24 @@ final class TabSessionStore {
         directory?.appendingPathComponent("tab_snapshots", isDirectory: true)
     }
 
+    /// `WKWebView.interactionState` per tab (back/forward list + scroll position), written when the app leaves the
+    /// foreground, so a restored tab wakes instantly with its history instead of a fresh load.
+    nonisolated static var stateDirectory: URL? {
+        directory?.appendingPathComponent("tab_states", isDirectory: true)
+    }
+
+    /// Reads a tab's saved interaction state (a few KB; read when the tab wakes). Only used when it was saved for
+    /// the same address the tab is about to restore, so a stale state never overrides a newer page.
+    static func loadInteractionState(for id: UUID, matching url: URL?) -> Any? {
+        guard let file = stateDirectory?.appendingPathComponent("\(id.uuidString).plist"),
+              let data = try? Data(contentsOf: file),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let state = dict["state"] as? Data,
+              let saved = dict["url"] as? String else { return nil }
+        if let url, saved != url.absoluteString { return nil }
+        return state
+    }
+
     private nonisolated static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.tab-persistence", qos: .utility)
 
     private var saveTask: Task<Void, Never>?
@@ -71,6 +89,8 @@ final class TabSessionStore {
     /// `BrowserTab.snapshotVersion` of the preview last written (or restored) per tab, so unchanged previews aren't
     /// encoded again. A version number instead of the image itself, so no second reference keeps a decoded image alive.
     private var writtenSnapshots: [UUID: Int] = [:]
+    /// Hash of the interaction-state file last written per tab, so unchanged states aren't rewritten.
+    private var writtenStates: [UUID: Int] = [:]
 
     nonisolated init() {}
 
@@ -115,6 +135,7 @@ final class TabSessionStore {
             // launch); `BrowserTabManager` loads them off the main thread right after restoring.
             // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
             tab.replaysSavedAddress = true
+            tab.hasPersistedInteractionState = true
             tabs.append(tab)
         }
 
@@ -205,8 +226,9 @@ final class TabSessionStore {
         }
     }
 
-    /// Writes the current regular tabs (skipped when nothing changed since the last write).
-    func saveNow(for manager: BrowserTabManager) {
+    /// Writes the current regular tabs (skipped when nothing changed since the last write). With
+    /// `includingInteractionStates` (app leaving the foreground) each tab's back/forward + scroll state is saved too.
+    func saveNow(for manager: BrowserTabManager, includingInteractionStates: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
 
@@ -235,6 +257,26 @@ final class TabSessionStore {
         }
         writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
 
+        // Back/forward + scroll state of every saved tab (a few KB each; only changed ones are written). Written on
+        // each save, not just on suspension, so a force-quit or crash still restores history.
+        var stateWrites: [(UUID, Data)] = []
+        let urls = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.url) })
+        for tab in regular {
+            guard let url = urls[tab.id], let state = tab.currentInteractionState as? Data,
+                  let data = try? PropertyListSerialization.data(
+                    fromPropertyList: ["url": url, "state": state], format: .binary, options: 0),
+                  includingInteractionStates || writtenStates[tab.id] != data.hashValue
+            else { continue }
+            writtenStates[tab.id] = data.hashValue
+            stateWrites.append((tab.id, data))
+        }
+        let staleStates = writtenStates.keys.contains { !keep.contains($0) }
+        writtenStates = writtenStates.filter { keep.contains($0.key) }
+        if !stateWrites.isEmpty || staleStates {
+            let states = stateWrites
+            Self.ioQueue.async { Self.writeStates(states, keeping: keep) }
+        }
+
         let session = PersistedTabSession(selectedID: selectedID, tabs: entries)
         let sessionChanged = session != lastSaved
         guard sessionChanged || !snapshotWrites.isEmpty else { return }
@@ -243,6 +285,27 @@ final class TabSessionStore {
 
         Self.ioQueue.async {
             Self.write(sessionData: sessionData, snapshots: snapshotWrites, keeping: keep)
+        }
+    }
+
+    nonisolated static func removeAllInteractionStates() {
+        ioQueue.async {
+            guard let dir = stateDirectory else { return }
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private nonisolated static func writeStates(_ states: [(UUID, Data)], keeping keep: Set<UUID>) {
+        let fm = FileManager.default
+        guard let dir = stateDirectory else { return }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (id, data) in states {
+            try? data.write(to: dir.appendingPathComponent("\(id.uuidString).plist"), options: [.atomic, .completeFileProtection])
+        }
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), keep.contains(id) { continue }
+            try? fm.removeItem(at: file)
         }
     }
 

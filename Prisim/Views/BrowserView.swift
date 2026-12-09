@@ -816,6 +816,8 @@ struct BrowserView: View {
         .task {
             // "Lock Prisim": ask right away on launch (the lock screen is already covering everything).
             promptAppUnlockIfNeeded()
+            // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab.
+            WebViewPrewarmer.prewarm()
             // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
             if !diagnosticsPromptShown {
                 try? await Task.sleep(nanoseconds: 800_000_000)
