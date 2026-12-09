@@ -137,6 +137,66 @@ EXTRA_ANNOYANCE_SELECTORS = [
     ".app-banner", "#app-banner", ".open-in-app-banner", ".js-smartbanner",
 ]
 
+# Google Search ads (`*google.*`, expanded over ENTITY_TLDS): the text-ad blocks, their `data-text-ad` cards and the
+# Sponsored shopping / result cards. Plain selectors in one rule; each :has() selector gets a rule of its own, so a
+# WebKit without :has() (iOS < 15.4) skips just that rule instead of the whole group.
+GOOGLE_AD_SELECTORS = [
+    "#tads", "#tadsb", "#bottomads", "#tvcap", "[data-text-ad]", ".commercial-unit-mobile-top",
+    ".commercial-unit-mobile-bottom", ".commercial-unit-desktop-top", ".commercial-unit-desktop-rhs", ".pla-unit",
+    ".pla-unit-container", "div[data-pla]", "div[role=\"region\"][aria-label=\"Ads\"]",
+]
+GOOGLE_AD_HAS_SELECTORS = [
+    "#rso div.MjjYud:has([data-text-ad])",
+    "#rso div.MjjYud:has(.pla-unit)",
+    "#center_col div:has(> #tads)",
+    "#center_col div:has(> #tadsb)",
+    "div[jscontroller]:has(> [data-text-ad])",
+    "g-scrolling-carousel:has(.pla-unit)",
+    "div[data-hveid]:has(> div > [data-text-ad])",
+    "div[role=\"region\"]:has(> [aria-label=\"Sponsored\"])",
+]
+
+
+def google_domains():
+    return ["google." + tld for tld in ENTITY_TLDS]
+
+
+def google_ad_rules():
+    trigger = {"url-filter": ".*", "if-domain": webkit_domains(google_domains())}
+    rules = [{"trigger": dict(trigger), "action": {"type": "css-display-none", "selector": ", ".join(GOOGLE_AD_SELECTORS)}}]
+    for sel in GOOGLE_AD_HAS_SELECTORS:
+        rules.append({"trigger": dict(trigger), "action": {"type": "css-display-none", "selector": sel}})
+    return rules
+
+
+def merge_css_rules(rules):
+    """Merges css-display-none rules with identical triggers into one selector list (fewer rules, one stylesheet per
+    trigger), never across an ignore-previous-rules rule (that would change what the ignore switches off). Groups
+    stay <= SELECTORS_PER_RULE selectors, and :has() selectors are never merged into another group."""
+    out, open_groups = [], {}
+    for r in rules:
+        if r["action"]["type"] != "css-display-none":
+            if r["action"]["type"] == "ignore-previous-rules":
+                open_groups = {}
+            out.append(r)
+            continue
+        sel = r["action"]["selector"]
+        if ":has(" in sel:
+            out.append(r)
+            continue
+        key = json.dumps(r["trigger"], sort_keys=True)
+        idx = open_groups.get(key)
+        if idx is not None:
+            current = out[idx]["action"]["selector"]
+            if current.count(", ") + sel.count(", ") + 2 <= SELECTORS_PER_RULE:
+                out[idx] = {"trigger": out[idx]["trigger"],
+                            "action": {"type": "css-display-none", "selector": current + ", " + sel}}
+                continue
+        open_groups[key] = len(out)
+        out.append(r)
+    return out
+
+
 # Common TLDs used to expand uBO/AdGuard entity domains (`example.*`), which WebKit can't express.
 ENTITY_TLDS = ["com", "net", "org", "co.uk", "de", "fr", "it", "es", "nl", "pl", "ca", "com.au", "com.br",
                "co.jp", "ru", "in", "se", "ch", "at", "be", "pt", "mx", "com.tr", "co", "io", "to", "tv", "cc"]
@@ -145,10 +205,12 @@ RESOURCE_TYPES = {
     "script": ["script"], "image": ["image"], "stylesheet": ["style-sheet"], "css": ["style-sheet"],
     "font": ["font"], "media": ["media"], "object": ["media"], "xmlhttprequest": ["raw"], "xhr": ["raw"],
     "subdocument": ["document"], "frame": ["document"], "document": ["document"], "doc": ["document"],
-    "ping": ["raw"], "beacon": ["raw"], "websocket": ["raw"], "other": ["raw"], "popup": ["popup"],
+    "ping": ["raw"], "beacon": ["raw"], "websocket": ["websocket"], "other": ["raw"], "popup": ["popup"],
     "svg": ["svg-document"],
 }
-ALL_TYPES = ["image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "document"]
+# `websocket` is its own WebKit resource type (older WebKit folded it into `raw`; ContentBlockerManager rewrites it to
+# `raw` and recompiles if a device's WebKit rejects the name).
+ALL_TYPES = ["image", "style-sheet", "script", "font", "raw", "websocket", "svg-document", "media", "popup", "document"]
 IGNORED_OPTIONS = {"important", "badfilter", "all", "1p", "3p", "first-party", "third-party", "strict1p",
                    "strict3p", "strict-first-party", "strict-third-party", "match-case", "~match-case",
                    "~third-party", "~first-party", "~1p", "~3p", "_", "empty", "mp4", "inline-script", "inline-font"}
@@ -354,6 +416,48 @@ def pattern_to_regex(pattern):
     return regex
 
 
+SEP_END = "([/:?&=].*)?$"  # `^` at the end of a filter: a separator or the end of the URL
+
+
+def wildcard_positions(regex):
+    """Splits off a trailing separator anchor and returns (core, suffix, [offsets of unescaped `.*` in core])."""
+    suffix = ""
+    core = regex
+    if core.endswith(SEP_END):
+        core, suffix = core[:-len(SEP_END)], SEP_END
+    if core.endswith(".*$") and not core.endswith("\\.*$"):
+        core, suffix = core[:-3], ""  # `x.*$` matches exactly what `x` does (url-filter isn't anchored at the end)
+    positions, i = [], 0
+    while i < len(core):
+        if core[i] == "\\":
+            i += 2
+            continue
+        if core.startswith(".*", i):
+            positions.append(i)
+            i += 2
+            continue
+        i += 1
+    return core, suffix, positions
+
+
+def strip_mid_wildcards(regex, exception):
+    """WebKit compiles every url-filter into one DFA per list: each unanchored mid-pattern `.*` multiplies the
+    states it has to keep, so a few hundred of them bloat the compiled bytecode (and compile time) far beyond their
+    worth. Block rules with a mid-pattern `.*` are dropped (the budget goes to other rules). Exceptions are cut at
+    the first `.*`, a broader allow that can only unblock more, never break a page, provided enough literal text
+    (>= 6 characters besides the host prefix) is left to keep it specific."""
+    core, suffix, positions = wildcard_positions(regex)
+    if not positions:
+        return core + suffix
+    if not exception:
+        return None
+    cut = core[:positions[0]]
+    literal = cut[len(HOST_PREFIX):] if cut.startswith(HOST_PREFIX) else cut
+    if len(literal.replace("\\", "").lstrip("^")) < 6:
+        return None
+    return cut
+
+
 OPTIONS_RE = re.compile(r"~?[\w-]+(=[^,]*)?(,~?[\w-]+(=[^,]*)?)*")
 HOST_ONLY = re.compile(r"^\|\|([a-z0-9][a-z0-9_.-]*\.[a-z0-9-]+)\^?\|?$", re.I)
 
@@ -489,6 +593,13 @@ def parse_network(line, source, stats):
     if rule.regex is None:
         stats["skipped-pattern"] += 1
         return None
+    stripped = strip_mid_wildcards(rule.regex, exception)
+    if stripped is None:
+        stats["skipped-mid-wildcard"] += 1
+        return None
+    if stripped != rule.regex:
+        stats["trimmed-mid-wildcard-exception"] += 1
+        rule.regex = stripped
     return rule
 
 
@@ -700,7 +811,7 @@ def generic_priority(sel, votes):
 
 def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosmetic_exc, document_exc,
                         max_rules=MAX_RULES, generic_max=None, generic_votes=None, reserve=0,
-                        domain_budget=COSMETIC_DOMAIN_BUDGET):
+                        domain_budget=COSMETIC_DOMAIN_BUDGET, extra_rules=()):
     if generic_max is not None and len(generic) > generic_max:
         order = sorted(generic, key=lambda sel: generic_priority(sel, generic_votes or {}))
         keep = set(order[:generic_max])
@@ -741,7 +852,7 @@ def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosm
                                    {"trigger": {"url-filter": ".*", "if-domain": webkit_domains(doms)},
                                     "action": {"type": "css-display-none", "selector": ", ".join(group)}}))
     whole = set(cosmetic_exc.get("all", set())) | set(document_exc)
-    budget = max_rules - len(rules) - (1 if whole else 0) - reserve
+    budget = max_rules - len(rules) - (1 if whole else 0) - reserve - len(extra_rules)
     specific_rules.sort(key=lambda x: x[0])
     kept, domain_entries = [], 0
     for key, rule in specific_rules:
@@ -755,6 +866,10 @@ def build_cosmetic_list(name, generic, generic_exc, specific, specific_exc, cosm
           f"({domain_entries} domain entries; high-traffic sites first)")
     kept.sort(key=lambda x: x[0][2])
     rules.extend(r for _, r in kept)
+    # Prisim's own site rules: after every upstream rule, but before the site-wide ignore below (CSS rules always
+    # precede the ignore-previous-rules that may switch them off).
+    rules.extend(extra_rules)
+    rules = merge_css_rules(rules)
     if whole:
         rules.append({"trigger": {"url-filter": ".*", "if-domain": webkit_domains(whole)},
                       "action": {"type": "ignore-previous-rules"}})
@@ -895,7 +1010,15 @@ def validate(rules, name):
         assert not ("if-domain" in t and "unless-domain" in t), (name, r)
         if r["action"]["type"] == "ignore-previous-rules" and f == ".*":
             assert "if-domain" in t, (name, "global ignore-previous-rules", r)
+        assert not wildcard_positions(f)[2] or f == ".*", (name, "mid-pattern .*", f)
+        assert set(t.get("resource-type", [])) <= set(ALL_TYPES), (name, r)
     assert len(rules) <= 150_000, (name, len(rules))
+    # No element-hiding rule may come after the list's final site-wide ignore (it would escape that allowlist).
+    last_css = max((i for i, r in enumerate(rules) if r["action"]["type"] == "css-display-none"), default=-1)
+    last_ign = max((i for i, r in enumerate(rules) if r["action"]["type"] == "ignore-previous-rules"
+                    and r["trigger"]["url-filter"] == ".*" and "if-domain" in r["trigger"]), default=-1)
+    if last_css >= 0 and name in ("cosmetic",):
+        assert last_css < last_ign or last_ign < 0, (name, "css after the final site-wide ignore")
 
 
 def main():
@@ -938,8 +1061,12 @@ def main():
         for sel in collect_cosmetic(src([n]))[0]:
             generic_votes[sel] += 1
     g, ge, sp, spe = collect_cosmetic(src(COSMETIC_SOURCES))
+    # Google Search keeps its ads even if a list has a site-wide google.* element-hiding exception.
+    cos_doc_exc = {d for d in cos_doc_exc if not d.startswith("google.")}
+    cos_cos_exc["all"] = {d for d in cos_cos_exc["all"] if not d.startswith("google.")}
     cos_json = build_cosmetic_list("cosmetic", g, ge, sp, spe, cos_cos_exc, cos_doc_exc, max_rules=COSMETIC_MAX,
-                                   generic_max=COSMETIC_GENERIC_MAX, generic_votes=generic_votes)
+                                   generic_max=COSMETIC_GENERIC_MAX, generic_votes=generic_votes,
+                                   extra_rules=google_ad_rules())
 
     # Network rules after the cosmetic ones, so the cosmetic $generichide ignores can't touch them.
     ann_net, _ = build_network_list("annoyances", ann_blocks, ann_exc, ann_doc_exc, cap=ANNOYANCES_NETWORK_MAX)

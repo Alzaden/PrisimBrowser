@@ -309,6 +309,7 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Holds this manager weakly, so content controllers (which retain their handlers) never keep it alive.
     private lazy var autoconsentFrameHandler = AutoconsentFrames.Handler(manager: self)
+    private lazy var consentProbeHandler = ConsentProbe.Handler(manager: self)
 
     /// Consent-O-Matic, like autoconsent above: the ~520 KB bundle runs at document start in the main frame, frames
     /// get it on request from the consent-host stub. It runs in its own isolated world (`ConsentOMatic.world`),
@@ -736,8 +737,12 @@ final class ContentBlockerManager: ObservableObject {
         WebCompatibility.install(on: controller)
 
         controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
-        if let consent = activeConsentMainFrame() {
-            controller.addUserScript(consent.script)
+        controller.removeScriptMessageHandler(forName: ConsentProbe.handlerName, contentWorld: .defaultClient)
+        if activeConsentMainFrame() != nil {
+            // 2-stage lazy loader: only the ~1.5 KB probe runs on every page; the 480-520 KB consent engine is
+            // evaluated (`consentProbeDidFire`) only once the probe actually sees a consent banner / CMP.
+            controller.addUserScript(ConsentProbe.userScript)
+            controller.add(consentProbeHandler, contentWorld: .defaultClient, name: ConsentProbe.handlerName)
             controller.addUserScript(autoconsentFrameStubScript)
             controller.add(autoconsentFrameHandler, contentWorld: AutoconsentFrames.world, name: AutoconsentFrames.handlerName)
         }
@@ -763,6 +768,7 @@ final class ContentBlockerManager: ObservableObject {
         attachableRuleLists.forEach { controller.add($0) }
         if ubolEnabled {
             controller.addUserScript(BlockedResourceReport.userScript)
+            controller.addUserScript(BlockedResourceReport.networkHookScript)
             if ubolMode == .optimal || ubolMode == .complete {
                 controller.addUserScript(privacyUserScript)
             }
@@ -810,6 +816,38 @@ final class ContentBlockerManager: ObservableObject {
               SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
               let consent = activeConsentMainFrame() else { return }
         webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
+    }
+
+    /// Stage 2 of the lazy consent loader: the main-frame probe (`ConsentProbe`) saw a consent banner / CMP
+    /// (`reason`), or asks whether a CMP global exists (`reason == "globals?"`, checked here in the `.page` world,
+    /// which the isolated probe can't see). Evaluates the selected engine once per document, in its world.
+    func consentProbeDidFire(reason: String, frame: WKFrameInfo, webView: WKWebView) {
+        guard frame.isMainFrame,
+              SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
+              activeConsentMainFrame() != nil else { return }
+        if reason == "globals?" {
+            webView.evaluateJavaScript(ConsentProbe.globalsCheck, in: nil, in: .page) { [weak self, weak webView] result in
+                guard case .success(let value) = result, let found = value as? String, !found.isEmpty,
+                      let self, let webView else { return }
+                self.injectConsentEngine(reason: "global " + found, into: webView)
+            }
+            return
+        }
+        injectConsentEngine(reason: reason, into: webView)
+    }
+
+    private func injectConsentEngine(reason: String, into webView: WKWebView) {
+        guard let consent = activeConsentMainFrame() else { return }
+        // Marks the document in the probe's world first, so the probe stops and nothing is evaluated twice.
+        webView.evaluateJavaScript(ConsentProbe.markDone, in: nil, in: .defaultClient) { [weak webView] result in
+            guard let webView, case .success(let value) = result, value as? Bool == true else { return }
+            let started = Date()
+            webView.evaluateJavaScript(consent.source, in: nil, in: consent.world) { _ in
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                Self.logger.info("Consent banner detected (\(reason, privacy: .public)): loaded \(self.cookieBannerMode.rawValue, privacy: .public) in \(ms) ms")
+                DiagnosticsManager.shared.record("Consent banner detected: loaded \(self.cookieBannerMode.rawValue) engine", category: "ContentBlocker")
+            }
+        }
     }
 
     /// Per-site Anti-Anti-Adblock: attaches the anti-adblock-wall script to a tab's content controller while it shows
@@ -892,12 +930,25 @@ final class ContentBlockerManager: ObservableObject {
     }
 
     private static func compileRuleList(identifier: String, json: String) async -> WKContentRuleList? {
+        let hasWebSocketType = json.contains("\"websocket\"")
+        if let list = await compileRuleListOnce(identifier: identifier, json: json, logFailure: !hasWebSocketType) {
+            return list
+        }
+        // Older WebKit (iOS 15.x) doesn't know the `websocket` resource type and rejects the whole list; there `raw`
+        // already covers WebSocket loads, so retry with the type folded into it.
+        guard hasWebSocketType else { return nil }
+        let legacy = json.replacingOccurrences(of: "\"websocket\"", with: "\"raw\"")
+        logger.info("Retrying \(identifier, privacy: .public) with websocket folded into raw")
+        return await compileRuleListOnce(identifier: identifier, json: legacy, logFailure: true)
+    }
+
+    private static func compileRuleListOnce(identifier: String, json: String, logFailure: Bool) async -> WKContentRuleList? {
         await withCheckedContinuation { continuation in
             WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: identifier,
                 encodedContentRuleList: json
             ) { ruleList, error in
-                if let error {
+                if let error, logFailure {
                     logger.error("Failed to compile \(identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
                     DiagnosticsManager.shared.recordError(
                         "Failed to compile \(identifier): \(error.localizedDescription)", category: "ContentBlocker"
@@ -1405,6 +1456,11 @@ final class ScriptletEngine {
            let json = String(data: data, encoding: .utf8) {
             result = "(function (entries) {\n" + Self.runtime + "\n})(" + json + ");"
         }
+        // YouTube: json-prune only sees the first page's JSON; SPA navigations fetch /youtubei/v1/player and /next
+        // through fetch/XHR, which this interceptor prunes too, so later videos don't get ads either.
+        if YouTubeAdInterceptor.applies(toHost: host) {
+            result += (result.isEmpty ? "" : "\n") + YouTubeAdInterceptor.script
+        }
         if cache.count > 512 { cache.removeAll() }
         cache[cacheKey] = result
         return result.isEmpty ? nil : result
@@ -1656,6 +1712,174 @@ final class ScriptletEngine {
         if (fn) { try { fn.apply(null, calls[n].slice(1)); } catch (e) {} }
       }
     """#
+}
+
+// MARK: - Lazy consent loader (stage 1 probe)
+
+/// Stage 1 of the 2-stage cookie-banner loader. A ~1.5 KB probe in `.defaultClient` (isolated: pages can't see or
+/// call it) runs at document end in the main frame and looks for consent banners / CMPs: known banner containers,
+/// the TCF / CMP locator frames, CMP script hosts. It re-checks on `load` and 1.5 / 4 / 8 s later (CMPs load
+/// async), and once asks native code to check the CMP globals (`__tcfapi`, `__cmp`, OneTrust, Cookiebot, Didomi,
+/// `_sp_`) in the `.page` world. Only on a hit does `ContentBlockerManager.consentProbeDidFire` evaluate the full
+/// autoconsent / Consent-O-Matic engine. Pages without a banner never parse those 500 KB.
+enum ConsentProbe {
+    static let handlerName = "prisimConsentProbe"
+
+    @MainActor static let userScript = WKUserScript(
+        source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+    )
+
+    /// Evaluated in the probe's world before the engine: returns true only the first time for a document.
+    static let markDone = "(function(){if(window.__prisimCMPDone)return false;window.__prisimCMPDone=1;return true})()"
+
+    /// Evaluated in the `.page` world: the name of the first CMP global found, or "".
+    static let globalsCheck = """
+    (function(){try{var w=window;if(typeof w.__tcfapi==='function')return '__tcfapi';if(typeof w.__cmp==='function')return '__cmp';\
+    if(w.OneTrust||w.Optanon)return 'OneTrust';if(w.Cookiebot||w.CookieConsent&&w.CookieConsent.dialog)return 'Cookiebot';\
+    if(w.Didomi||w.didomiOnReady)return 'Didomi';if(w._sp_||w._sp_queue)return 'sp_message';}catch(e){}return ''})()
+    """
+
+    static let script = """
+    (function () {
+      if (window.__prisimCMPProbe) return;
+      window.__prisimCMPProbe = 1;
+      var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
+      if (!h) return;
+      var SEL = '#onetrust-banner-sdk,#onetrust-consent-sdk,#CybotCookiebotDialog,#didomi-host,#didomi-popup,' +
+        '[id^="sp_message_container"],iframe[name="__tcfapiLocator"],iframe[name="__cmpLocator"],#qc-cmp2-container,' +
+        '#truste-consent-track,.fc-consent-root,#usercentrics-root,#cmpbox,#cookiescript_injected,.cc-window,' +
+        '#cookie-law-info-bar,.cky-consent-container,#iubenda-cs-banner,[id*="cookie-banner" i],[class*="cookie-banner" i],' +
+        '[id*="consent-banner" i],[class*="consent-banner" i]';
+      var HOSTS = /cookielaw\\.org|onetrust|cookiebot|didomi|privacy-mgmt|sourcepoint|consensu\\.org|quantcast|trustarc|usercentrics|consentmanager|iubenda/i;
+      var done = false, asked = false;
+      function post(reason) { if (done || window.__prisimCMPDone) return; done = true; try { h.postMessage(reason); } catch (e) {} }
+      function check(askGlobals) {
+        if (done || window.__prisimCMPDone) return;
+        try {
+          var el = document.querySelector(SEL);
+          if (el) return post(el.id || el.getAttribute('name') || 'banner');
+          var s = document.scripts;
+          for (var i = 0; i < s.length && i < 300; i++) { if (s[i].src && HOSTS.test(s[i].src)) return post('script'); }
+        } catch (e) {}
+        if (askGlobals && !asked) { asked = true; try { h.postMessage('globals?'); } catch (e) {} }
+      }
+      function later() {
+        check(false);
+        setTimeout(function () { check(true); }, 1500);
+        setTimeout(function () { check(false); }, 4000);
+        setTimeout(function () { check(true); }, 8000);
+      }
+      check(false);
+      if (document.readyState === 'complete') later(); else window.addEventListener('load', later, { once: true });
+    })();
+    """
+
+    /// Forwards a probe hit to the manager, held weakly (content controllers retain their handlers).
+    final class Handler: NSObject, WKScriptMessageHandler {
+        private weak var manager: ContentBlockerManager?
+
+        init(manager: ContentBlockerManager) {
+            self.manager = manager
+            super.init()
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated {
+                guard message.world == .defaultClient, message.frameInfo.isMainFrame,
+                      let reason = message.body as? String, let webView = message.webView else { return }
+                manager?.consentProbeDidFire(reason: String(reason.prefix(64)), frame: message.frameInfo, webView: webView)
+            }
+        }
+    }
+}
+
+// MARK: - YouTube SPA ad interceptor
+
+/// Paired with the `json-prune` scriptlet on YouTube: json-prune strips the ad fields from the first page's embedded
+/// player JSON; this `.page`-world hook does the same for the `/youtubei/v1/player` and `/youtubei/v1/next`
+/// responses that every later (SPA) video fetches through fetch / XMLHttpRequest, and drops promoted items from
+/// the watch-next feed. Only those two endpoints are touched; everything else passes through unchanged.
+enum YouTubeAdInterceptor {
+    static func applies(toHost host: String) -> Bool {
+        host == "youtube.com" || host.hasSuffix(".youtube.com")
+    }
+
+    static let script = """
+    (function () {
+      if (window.__prisimYTI) return;
+      window.__prisimYTI = 1;
+      var RE = /\\/youtubei\\/v1\\/(player|next)([?#]|$)/;
+      var KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+      var AD_ITEMS = { adSlotRenderer: 1, promotedSparklesWebRenderer: 1, promotedVideoRenderer: 1,
+                       compactPromotedVideoRenderer: 1, promotedSparklesTextSearchRenderer: 1 };
+      function isAd(it) { for (var k in it) { if (AD_ITEMS[k]) return true; } return false; }
+      function scrub(o, depth) {
+        if (!o || typeof o !== 'object' || depth > 40) return 0;
+        var n = 0;
+        if (Array.isArray(o)) {
+          for (var i = o.length - 1; i >= 0; i--) {
+            var it = o[i];
+            if (it && typeof it === 'object' && !Array.isArray(it) && isAd(it)) { o.splice(i, 1); n++; }
+            else n += scrub(it, depth + 1);
+          }
+          return n;
+        }
+        for (var j = 0; j < KEYS.length; j++) { if (KEYS[j] in o) { delete o[KEYS[j]]; n++; } }
+        for (var key in o) { var v = o[key]; if (v && typeof v === 'object') n += scrub(v, depth + 1); }
+        return n;
+      }
+      function rewrite(text) {
+        if (typeof text !== 'string' || text.length < 2) return text;
+        var json;
+        try { json = JSON.parse(text); } catch (e) { return text; }
+        return scrub(json, 0) ? JSON.stringify(json) : text;
+      }
+      function urlOf(input) {
+        try { return typeof input === 'string' ? input : (input && input.url) || String(input); } catch (e) { return ''; }
+      }
+      var nativeFetch = window.fetch;
+      if (typeof nativeFetch === 'function') {
+        window.fetch = function (input, init) {
+          var p = nativeFetch.apply(this, arguments);
+          if (!RE.test(urlOf(input))) return p;
+          return p.then(function (res) {
+            if (!res || !res.ok) return res;
+            return res.clone().text().then(function (text) {
+              var body = rewrite(text);
+              if (body === text) return res;
+              var out = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+              try { Object.defineProperty(out, 'url', { value: res.url }); } catch (e) {}
+              return out;
+            }, function () { return res; });
+          });
+        };
+      }
+      var XP = XMLHttpRequest.prototype, open = XP.open;
+      XP.open = function (method, url) {
+        try { this.__prisimYT = RE.test(String(url)); } catch (e) {}
+        return open.apply(this, arguments);
+      };
+      function hook(name) {
+        var d = Object.getOwnPropertyDescriptor(XP, name);
+        if (!d || !d.get || !d.configurable) return;
+        Object.defineProperty(XP, name, {
+          configurable: true, enumerable: d.enumerable,
+          get: function () {
+            var v = d.get.call(this);
+            if (!this.__prisimYT || this.readyState !== 4) return v;
+            if (typeof v === 'string') {
+              if (this.__prisimYTText === undefined) this.__prisimYTText = rewrite(v);
+              return this.__prisimYTText;
+            }
+            if (v && typeof v === 'object' && !this.__prisimYTObj) { this.__prisimYTObj = 1; scrub(v, 0); }
+            return v;
+          }
+        });
+      }
+      hook('responseText');
+      hook('response');
+    })();
+    """
 }
 
 // MARK: - Consent-O-Matic
