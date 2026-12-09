@@ -5,7 +5,9 @@
 [![Website](https://img.shields.io/badge/Website-alzaden.github.io%2FPrisimBrowser-0A84FF)](https://alzaden.github.io/PrisimBrowser/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
 
-**Prisim** is a Mobile Safari–styled iOS browser (iOS 16.0+) built with SwiftUI and `WKWebView`—packed with 107,000+ ad & tracker rules, auto-rejected cookie banners, anti-fingerprinting, background audio, userscripts, and **Sparkle AI** with real **Browser Use** (supporting free on-device/local models, or toggle AI off completely).
+**Prisim** is a Mobile Safari–styled iOS browser (**iOS 15.0+** — *iOS 15 support is Beta; iOS 16+ is stable*) built with SwiftUI and `WKWebView`, packed with Ad & Tracker Blocker v2, Custom Blocklists, SponsorBlock, offline `.webarchive`/PDF saving, userscripts, and **Spark AI** with real **Browser Use** (or toggle AI off completely).
+
+> **Two builds available in [Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest):** **`Liquid Glass`** (iOS 26 Safari Liquid Glass + Frosted Glass fallback, Start Page & Tab Groups) and **`Old UI`** (classic layout).
 
 ---
 
@@ -19,11 +21,12 @@ https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
 
 > **All privacy features below are optional and can be toggled on or off anytime** (globally in Settings or per site).
 
-- **Ad & Tracker Blocker** — **107,000+ rules** from community ad & privacy filter lists (EasyList, EasyPrivacy, Peter Lowe) with **Basic**, **Optimal**, and **Complete** (strict 3rd-party beacon & telemetry blocking) modes, plus per-site **Block Ads & Trackers on this site** toggles and a live blocked-tracker count.
-- **Anti-Fingerprinting** — Adds per-site noise to Canvas & Audio readbacks and uses a standard Safari User-Agent.
-- **Mask Screen Size** — Reports a common iPhone screen size instead of your device's real dimensions.
-- **Mask Timezone (UTC)** — Hides your local timezone so sites see times in UTC.
-- **Auto-Reject Cookie Banners** — Automatically detects cookie-consent pop-ups and declines all non-essential cookies for you.
+- **Ad & Tracker Blocker v2** — Lean, fast split filter lists (ads, trackers, cosmetic, annoyances) with **Basic**, **Optimal**, and **Complete** modes, Google Sponsored card hiding, YouTube SPA ad blocking, per-site toggles, and a live blocked-tracker count.
+- **Custom Blocklists & Stronger Lists** — Subscribe to URL blocklists (with 48h auto-updates), paste custom rules, import `.txt`/`.json` files, or enable 1-tap **Recommended Stronger Lists** (AdGuard Mobile Ads, AdGuard Tracking Protection, uBO Filters, OISD Small).
+- **Anti-Anti-Adblock (Experimental)** & **System DNS Protection** — Per-site anti-adblock wall bypass in Page Tools and quick links to AdGuard DNS, Mullvad, NextDNS, and Quad9.
+- **Anti-Fingerprinting** — Adds per-site noise to Canvas & Audio readbacks (exempting CAPTCHA/challenge hosts), synchronous `about:blank` iframe WebRTC stubbing, and standard Safari User-Agent.
+- **Mask Screen Size** *(optional)* & **Mask Timezone (UTC)** — Report a common iPhone screen size or hide your local timezone.
+- **Auto-Reject Cookie Banners** — 2-stage lazy loader supporting DuckDuckGo Autoconsent (default), Consent-O-Matic, or Off.
 - **Easy Cookie Control** — Built-in **Cookie Manager** and **Site Settings** to inspect, manage, or wipe cookies and site data anytime.
 - **Block Popups & App Redirects** — Blocks pop-ups you didn't tap for and asks before a page opens another app.
 - **HTTPS-Only Mode** — Upgrades `http://` pages to `https://` (with an option to continue if a site has no secure version), plus automatic tracking-parameter stripping (`utm_*`, `fbclid`, `gclid`, etc.).
@@ -31,15 +34,16 @@ https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
 - **Restrict Media Players** — Disables Picture-in-Picture and AirPlay to prevent external `AVPlayer` connections.
 - **Lock Prisim with Face ID** — Require Face ID or passcode to open Prisim and when returning to it (covers all tabs).
 - **Lock Private Tabs with Face ID** — Require Face ID or passcode to view Private tabs.
-- **Disable AI in Private Tabs** — Sparkle and AI translation never read or send Private Browsing pages.
+- **Disable AI in Private Tabs** — Spark AI and AI translation never read or send Private Browsing pages.
 - **Per-Site Privacy & Cleanup (`Site & Privacy` menu)** — **Forget this site**, **Forget this site in History**, **Clear Browsing Data** (Last Hour / Today / All Time), and **Auto-Delete History** (1 / 7 / 30 days).
-- **Turn Off AI Completely** — Not into AI? Toggle **Enable Sparkle AI** off in **Settings → AI** to hide Sparkle and all AI UI completely—zero AI slop if you just want a fast, private browser.
+- **Privacy-Safe Diagnostics** — Optional on-device logging (with first-launch opt-in prompt), redacted `.txt` export, and one-tap Clear Data.
+- **Turn Off AI Completely** — Not into AI? Toggle **Enable Spark AI** off in **Settings → AI** to hide Spark and all AI UI completely—zero AI slop if you just want a fast, private browser.
 
 ---
 
-## ✨ Sparkle AI (with Real Browser Use)
+## ✨ Spark AI (with Real Browser Use)
 
-Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real Browser Use**—it can actually see the page and operate the browser for you (reading the DOM, clicking buttons and links, filling forms, typing, and scrolling through multi-step tasks), or you can switch to **Chat only** whenever you just want quick Q&A.
+Most mobile browsers only give you a basic text chatbox. **Spark AI has real Browser Use**—it can actually see the page and operate the browser for you (reading the semantic tree, clicking buttons and links, filling forms, typing, and scrolling through multi-step tasks), or you can switch to **Chat only** whenever you just want quick Q&A.
 
 ### Free & Local Models (No API Key Needed)
 - **Apple On-Device** — Runs privately on your iPhone via Apple FoundationModels (iOS 26+).
@@ -49,7 +53,7 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 ### Everything Else in Sparkle AI
 - **Cloud Providers (keys stored in iOS Keychain):** DeepSeek, OpenAI (GPT), Anthropic (Claude), Google (Gemini), OpenRouter, plus **Local / Custom OpenAI** (with optional Keychain API key for OpenCode Zen, Command Code, or any OpenAI-compatible endpoint).
 - **Multi-CLI Local & Cloud Bridge (`ag_bridge.py`):** Connect Sparkle to `agy`, `claude`, `codex`, `opencode`, or `commandcode` (`AG_BRIDGE_BACKEND` / `auto`) over HTTPS with Tailscale.
-- **Customizable Sparkle AI Drawer:** **Midnight** (default), **Iridescent**, **Winter Snowflakes**, **Forest**, **Sunset**, and **Advanced** (custom colors, opacity, and background image).
+- **Customizable Spark Drawer:** **Slate** (default), **Frost**, **Deep Ocean**, **Sage**, **Warm Sand**, and **Advanced** (custom colors, opacity, and background image).
 - **Prompt Macros, Voice Input & Chat History:** Save reusable prompts, dictate with the mic, search/pin past chats (Private tabs are never saved), and run all AI requests over an ephemeral `URLSession` (no cache, cookies, or credentials).
 
 ---
@@ -61,27 +65,20 @@ Most mobile browsers only give you a basic text chatbox. **Sparkle AI has real B
 - **Theme** — System, Light, or Dark (Private tabs always use a dark interface).
 - **Background Audio Playback** — Turn on **Background Audio Playback** so videos and music keep playing when you switch tabs, leave Prisim, or lock your screen (pause/control from Lock Screen or Control Center).
 - **Website Dark Mode** — Global toggle + per-site **Dark Mode for This Site** (plus native Google Dark Theme).
-- **Hide Toolbar on Scroll** — Bars shrink while you scroll down and come back when you scroll up or tap the address.
-- **Pull to Refresh** — Optional pull-down-to-reload toggle.
-- **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, and **Request Desktop Website**.
+- **Hide Toolbar on Scroll**, **Disable Input Auto-Zoom** (default on), and **Pull to Refresh** (default on).
+- **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, **Request Desktop Website**, **Hide Distracting Items** (session-only element picker), **Save Page (.webarchive)**, and **Save as PDF**.
+- **YouTube SponsorBlock (Opt-In)** — K-anonymous SponsorBlock segment skipping with Undo toast.
 - **WebExtensions (iOS 18.4+)** — `WKWebExtensionController` support for regular tabs (Private tabs stay isolated) with `.zip`/`.xpi`/`.crx`/folder import, **Install from Link** (Chrome Web Store, Firefox Add-ons, or direct URL), permission prompts, and **Site & Privacy → Extensions**.
 - **Browser Task Manager** — Live app memory (`phys_footprint`), open/sleeping tabs (Sleep, Wake, Switch, Reload, Close, Sleep All Inactive), loaded WebExtensions, active downloads, and background services.
-- **Tab Switcher & Launch Options** — Choose **Tab Layout** (`Stacked`, `2-Column Grid`, `4-Column Grid`), horizontal swipe-to-close, and **On App Launch** (`Last Page`, `Last Tab`, or `New Tab`).
+- **Tab Switcher & Launch Options** — Choose **Tab Layout** (`Stacked`, `2-Column Grid`, `4-Column Grid`), horizontal swipe-to-close, **Tab Groups** (Liquid Glass build), and **On App Launch** (`Last Page`, `Last Tab`, `Open to Favorites`, or `New Tab`).
 - **Userscripts (Mods)** — Full `@match`, `@include`, and `@exclude` userscript support per site.
-- **Essentials & Sleeping Tabs** — Pin favorite tabs to the top of the tab switcher, drag to reorder, and automatically sleep inactive tabs to save memory.
+- **Essentials & Sleeping Tabs** — Pin favorite tabs to the top of the tab switcher, drag to reorder, and instant `interactionState` tab wake.
 - **10-Language Localization** — English, Arabic (RTL), Spanish, Simplified Chinese, Hindi, French, Portuguese (BR), Russian, Japanese, and German.
-- **On-Device Translation (iOS 18+)**, **Reader Mode**, **Find on Page**, **Bookmarks**, **History**, and **Background Downloads Manager**.
+- **On-Device Translation (iOS 18+)**, **Reader Mode**, **Find on Page**, **Bookmarks**, **History**, and **Background Downloads Manager** (with Pause, Resume, Stop, Retry & PDF/Media download bar).
 
 ---
 
-## 🗺️ Roadmap & Releases
-
-- ✅ **Browser Extension Support (`v1.0.1`)** — Shipped! `WKWebExtensionController` (iOS 18.4+), link & file installer, Task Manager, Multi-CLI AI backends, Tab Switcher layouts + swipe-to-close, and 10-language localization.
-- 💡 **Have a feature or extension request?** Open an issue on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** or drop it in [Discord](https://discord.gg/8jyZ5fVtjF).
-
----
-
-## Working Example: Using Sparkle AI
+## Working Example: Using Spark AI
 
 1. Tap the **Sparkles (✨)** button in the bottom toolbar to open **Sparkle**.
 2. Keep **Browser Use on** (via the `+` menu) and ask:
@@ -101,12 +98,14 @@ Add the official repo source for one-tap installs and automatic updates:
   https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json
   ```
 
-### Option 2: Manual Sideload (`Prisim.ipa`)
-Download the latest unsigned `Prisim.ipa` from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install it using **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore**.
+### Option 2: Manual Sideload (`.ipa`)
+Download either unsigned `v1.0.3` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
+- **[Prisim-v1.0.3-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Liquid-Glass.ipa)** — Liquid Glass UI
+- **[Prisim-v1.0.3-Old-UI.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Old-UI.ipa)** — Old UI (classic layout)
 
 ### Option 3: Build from Source
 1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.
-2. Select the `Prisim` scheme and build for your iOS device or Simulator (iOS 16.0+).
+2. Select the `Prisim` scheme and build for your iOS device or Simulator (iOS 15.0+).
 
 ---
 
