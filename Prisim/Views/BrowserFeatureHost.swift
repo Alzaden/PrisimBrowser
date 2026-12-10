@@ -15,6 +15,7 @@ struct BrowserFeatureHost: View {
     @ObservedObject private var network = NetworkMonitor.shared
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
     @AppStorage(BrowserChromeState.hideOnScrollKey) private var hideBarOnScroll = true
+    @AppStorage(BrowsingPrefs.focusModeKey) private var focusMode = false
 
     var body: some View {
         let activeTab = tabManager.activeTab
@@ -35,10 +36,14 @@ struct BrowserFeatureHost: View {
             }
             .onAppear {
                 BrowserChromeState.shared.hideOnScrollEnabled = hideBarOnScroll
+                BrowserChromeState.shared.focusModeEnabled = focusMode
                 BrowserChromeState.shared.attach(to: activeTab.webView)
             }
             .onChange(of: hideBarOnScroll) { enabled in
                 BrowserChromeState.shared.hideOnScrollEnabled = enabled
+            }
+            .onChange(of: focusMode) { enabled in
+                BrowserChromeState.shared.focusModeEnabled = enabled
             }
             .onChange(of: websiteDarkMode) { _ in
                 WebsiteDarkMode.shared.globalSettingChanged()

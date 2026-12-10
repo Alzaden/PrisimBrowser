@@ -192,7 +192,7 @@ enum SecurePasteboard {
     }
 }
 
-// MARK: - Navigation privacy (tracking parameters & HTTPS-Only)
+// MARK: - Navigation privacy (tracking parameters, De-AMP & HTTPS-Only)
 
 enum NavigationPrivacy {
     static let httpsOnlyKey = "ag_httpsOnly"
@@ -205,7 +205,11 @@ enum NavigationPrivacy {
     static let trackingParameters: Set<String> = [
         "gclid", "fbclid", "mc_cid", "mc_eid",
         "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
-        "igshid", "si"
+        "igshid", "si",
+        // Brave's QueryStringFilter set: ad-click IDs, email-marketing and referral tokens.
+        "yclid", "msclkid", "ttclid", "twclid", "wickedid", "oly_enc_id", "oly_anon_id",
+        "_hsenc", "_hsmi", "mkt_tok", "vero_id", "vero_conv", "igsh", "ref_src", "ref_url",
+        "spm", "scm", "dclid", "gbraid", "wbraid", "s_cid", "mc_tc", "_openstat", "rb_clickid"
     ]
 
     /// Returns `url` without known tracking parameters, or nil if there was nothing to strip.
@@ -217,6 +221,30 @@ enum NavigationPrivacy {
         guard kept.count != items.count else { return nil }
         components.queryItems = kept.isEmpty ? nil : kept
         return components.url
+    }
+
+    /// De-AMP: the publisher's own page behind a Google AMP viewer or AMP cache URL, or nil for any other URL.
+    /// `https://www.google.<tld>/amp/s/<target>` and `https://<any>.cdn.ampproject.org/c/s/<target>` → `https://<target>`.
+    static func deAMPed(_ url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let path = components.percentEncodedPath
+        let prefix: String
+        let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        if bareHost.hasPrefix("google."), !bareHost.dropFirst("google.".count).isEmpty, path.hasPrefix("/amp/s/") {
+            prefix = "/amp/s/"
+        } else if host == "cdn.ampproject.org" || host.hasSuffix(".cdn.ampproject.org"), path.hasPrefix("/c/s/") {
+            prefix = "/c/s/"
+        } else {
+            return nil
+        }
+        var target = "https://" + path.dropFirst(prefix.count)
+        if let query = components.percentEncodedQuery, !query.isEmpty { target += "?" + query }
+        if let fragment = components.percentEncodedFragment, !fragment.isEmpty { target += "#" + fragment }
+        guard let result = URL(string: target), let targetHost = result.host, targetHost.contains("."),
+              targetHost.lowercased() != host else { return nil }
+        return result
     }
 
     /// `https://` version of a plain-HTTP URL, or nil if it isn't plain HTTP.

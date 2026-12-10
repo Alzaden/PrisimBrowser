@@ -74,13 +74,20 @@ struct TabsButtonMenuContent: View {
                     Label("Move to Tab Group", systemImage: "arrow.up.forward.square")
                 }
             }
+            if tabManager.lastClosedTab != nil {
+                Button {
+                    tabManager.reopenLastClosedTab()
+                } label: {
+                    Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward")
+                }
+            }
             Button {
-                tabManager.addStartPageTab(isPrivate: true)
+                tabManager.addTabFromUser(isPrivate: true)
             } label: {
                 Label("New Private Tab", systemImage: "plus.square.on.square")
             }
             Button {
-                tabManager.addStartPageTab(isPrivate: active.isPrivate, groupID: active.groupID)
+                tabManager.addTabFromUser(isPrivate: active.isPrivate, groupID: active.groupID)
             } label: {
                 Label("New Tab", systemImage: "plus.square.on.square")
             }

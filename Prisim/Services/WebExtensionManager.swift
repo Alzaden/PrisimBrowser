@@ -15,6 +15,14 @@ struct InstalledWebExtension: Codable, Identifiable, Hashable {
     /// Folder name inside the extensions directory (the container path changes between installs, so it's relative).
     var folderName: String
     var installedAt: Date
+    /// Extension Hub entry this was installed from (drives the Hub's "Installed" badge).
+    var hubID: String?
+    /// Permissions the Manifest Sanitizer removed because WebKit on iOS can't grant them (nil: never sanitized).
+    var sanitizedPermissions: [String]?
+    /// `side_panel.default_path`, stripped from the manifest; `chrome.sidePanel.open` shows it in a sheet.
+    var sidePanelPath: String?
+    /// `chrome_url_overrides.newtab`, stripped from the manifest (recorded for diagnostics).
+    var newTabOverridePath: String?
 }
 
 /// A runtime permission request from an extension, handed to `WebExtensionManager.permissionPrompt`.
@@ -55,6 +63,30 @@ final class WebExtensionManager: ObservableObject {
 
     /// Type-erased `WebExtensionRuntime` (iOS 18.4+ only) so this class compiles on iOS 16.
     private var runtimeStorage: Any?
+
+    /// Settings → Extensions → "Allow Extensions in Private Mode" (off by default).
+    static let allowPrivateKey = "ag_allowExtensionsInPrivate"
+
+    /// Read by `BrowserTab` when it builds a Private tab's configuration.
+    nonisolated static var allowsPrivateAccess: Bool {
+        UserDefaults.standard.bool(forKey: allowPrivateKey)
+    }
+
+    /// Lets extensions reach Private tabs (`WKWebExtensionContext.hasAccessToPrivateData`). Private tabs opened
+    /// after turning this on get the extension controller; already-open ones keep their configuration.
+    @Published var allowInPrivate: Bool = WebExtensionManager.allowsPrivateAccess {
+        didSet {
+            guard allowInPrivate != oldValue else { return }
+            UserDefaults.standard.set(allowInPrivate, forKey: Self.allowPrivateKey)
+            if #available(iOS 18.4, *) { runtime.setPrivateAccess(allowInPrivate) }
+            notifyChange()
+        }
+    }
+
+    /// Prisim's bookmarks and history, for the Gap API bridge (`chrome.bookmarks` / `chrome.history`).
+    /// Set by `BrowserView`, which owns them.
+    weak var bookmarksManager: BookmarksManager?
+    weak var historyManager: HistoryManager?
 
     nonisolated static var extensionsDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -118,13 +150,21 @@ final class WebExtensionManager: ObservableObject {
 
     /// Imports an extension from an unpacked folder or a `.zip` / `.xpi` / `.crx` archive (security-scoped URLs
     /// from the file importer are fine). The extension is enabled right away.
-    func importExtension(from sourceURL: URL) async throws {
+    ///
+    /// Extensions on the Hub's discouraged list (Dark Reader) throw `.discouraged` unless `allowDiscouraged` is set.
+    func importExtension(from sourceURL: URL, hubID: String? = nil, allowDiscouraged: Bool = false) async throws {
         guard #available(iOS 18.4, *) else { throw WebExtensionInstallError.unsupportedOS }
         let id = UUID().uuidString
         let destination = Self.extensionsDirectory.appendingPathComponent(id, isDirectory: true)
         let manifest = try await Task.detached(priority: .userInitiated) {
             try WebExtensionInstaller.install(from: sourceURL, to: destination)
         }.value
+
+        if !allowDiscouraged,
+           let entry = ExtensionHubCatalog.shared.discouragedEntry(matching: [manifest.name, manifest.geckoID]) {
+            try? FileManager.default.removeItem(at: destination)
+            throw WebExtensionInstallError.discouraged(name: entry.name, warning: entry.warning)
+        }
 
         var item = InstalledWebExtension(
             id: id,
@@ -133,8 +173,15 @@ final class WebExtensionManager: ObservableObject {
             summary: manifest.summary,
             isEnabled: true,
             folderName: id,
-            installedAt: Date()
+            installedAt: Date(),
+            hubID: hubID,
+            sanitizedPermissions: manifest.sanitizer.removedPermissions,
+            sidePanelPath: manifest.sanitizer.sidePanelPath,
+            newTabOverridePath: manifest.sanitizer.newTabOverridePath
         )
+        if !manifest.sanitizer.removedPermissions.isEmpty {
+            log("\(item.name): removed unsupported permissions \(manifest.sanitizer.removedPermissions.joined(separator: ", "))")
+        }
         do {
             let info = try await runtime.load(item, folder: destination)
             if let name = info.name, !name.isEmpty { item.name = name }
@@ -150,10 +197,23 @@ final class WebExtensionManager: ObservableObject {
 
     /// Downloads and installs an extension from a pasted link: a Chrome Web Store page, a Firefox Add-ons page,
     /// or a direct `.zip` / `.crx` / `.xpi` download. The downloaded package is removed once installed.
-    func installFromURL(_ rawURL: String) async throws {
+    func installFromURL(_ rawURL: String, hubID: String? = nil, allowDiscouraged: Bool = false) async throws {
         guard #available(iOS 18.4, *) else { throw WebExtensionInstallError.unsupportedOS }
+        let link = try WebExtensionLink(parsing: rawURL)
+        // Refuse known-bad extensions before downloading anything (checked again against the manifest).
+        if !allowDiscouraged {
+            let key: String?
+            switch link {
+            case .chromeWebStore(let id): key = id
+            case .firefoxAddons(let slug): key = slug
+            case .direct: key = nil
+            }
+            if let entry = ExtensionHubCatalog.shared.discouragedEntry(matching: [key]) {
+                throw WebExtensionInstallError.discouraged(name: entry.name, warning: entry.warning)
+            }
+        }
         let package: URL
-        switch try WebExtensionLink(parsing: rawURL) {
+        switch link {
         case .chromeWebStore(let id):
             let crxURL = URL(string: "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D\(id)%26uc")!
             package = try await downloadPackage(from: crxURL, fileName: "\(id).crx")
@@ -165,7 +225,19 @@ final class WebExtensionManager: ObservableObject {
         }
         // `downloadPackage` puts the file in its own temporary folder.
         defer { try? FileManager.default.removeItem(at: package.deletingLastPathComponent()) }
-        try await importExtension(from: package)
+        try await importExtension(from: package, hubID: hubID, allowDiscouraged: allowDiscouraged)
+    }
+
+    /// True when an extension installed from this Hub entry is present.
+    func isInstalled(hubID: String) -> Bool {
+        extensions.contains { $0.hubID == hubID }
+    }
+
+    /// Opens `url` in a new regular tab (e.g. a Hub link that isn't a downloadable package). False with no browser window.
+    @discardableResult
+    func openInNewTab(_ url: URL) -> Bool {
+        if #available(iOS 18.4, *) { return runtime.openTab(url) }
+        return false
     }
 
     func setEnabled(_ enabled: Bool, for id: String) {
@@ -303,6 +375,21 @@ final class WebExtensionManager: ObservableObject {
 
     @available(iOS 18.4, *)
     private func loadOne(_ item: InstalledWebExtension) async {
+        var item = item
+        // Extensions installed before the Manifest Sanitizer existed are sanitized once, on their next load.
+        if item.sanitizedPermissions == nil {
+            let folder = folderURL(for: item)
+            let report = await Task.detached(priority: .utility) { ManifestSanitizer.sanitize(at: folder) }.value
+            item.sanitizedPermissions = report.removedPermissions
+            item.sidePanelPath = report.sidePanelPath
+            item.newTabOverridePath = report.newTabOverridePath
+            if let index = extensions.firstIndex(where: { $0.id == item.id }) {
+                extensions[index].sanitizedPermissions = report.removedPermissions
+                extensions[index].sidePanelPath = report.sidePanelPath
+                extensions[index].newTabOverridePath = report.newTabOverridePath
+                saveIndex()
+            }
+        }
         do {
             let info = try await runtime.load(item, folder: folderURL(for: item))
             loadErrors[item.id] = nil
@@ -332,6 +419,10 @@ final class WebExtensionManager: ObservableObject {
 
     fileprivate func name(forContextID id: String) -> String {
         extensions.first(where: { $0.id == id })?.name ?? "Extension"
+    }
+
+    fileprivate func item(forID id: String) -> InstalledWebExtension? {
+        extensions.first(where: { $0.id == id })
     }
 
     private func notifyChange() {
@@ -378,6 +469,7 @@ enum WebExtensionInstallError: LocalizedError {
     case notAPackageLink
     case unexpectedStoreResponse
     case notAnExtension(String)
+    case discouraged(name: String, warning: String)
 
     var errorDescription: String? {
         switch self {
@@ -413,6 +505,8 @@ enum WebExtensionInstallError: LocalizedError {
             return String(localized: "Firefox Add-ons returned an unexpected response. Try again later.")
         case .notAnExtension(let type):
             return String(localized: "This add-on is a \(type), not an extension, and can't be installed.")
+        case .discouraged(_, let warning):
+            return warning
         }
     }
 }
@@ -466,6 +560,9 @@ struct WebExtensionManifestInfo: Sendable {
     var name: String?
     var version: String?
     var summary: String?
+    /// `browser_specific_settings.gecko.id` (or legacy `applications.gecko.id`).
+    var geckoID: String?
+    var sanitizer = ManifestSanitizerReport()
 }
 
 enum WebExtensionInstaller {
@@ -508,7 +605,11 @@ enum WebExtensionInstaller {
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: root, to: destination)
-        return readManifest(at: destination)
+        // Strip manifest keys WebKit on iOS rejects or can't honor before `WKWebExtension` ever sees the file.
+        let report = ManifestSanitizer.sanitize(at: destination)
+        var info = readManifest(at: destination)
+        info.sanitizer = report
+        return info
     }
 
     static func locateManifestRoot(in dir: URL, depth: Int) -> URL? {
@@ -550,10 +651,12 @@ enum WebExtensionInstaller {
             let entry = messages[key] ?? messages.first(where: { $0.key.lowercased() == key.lowercased() })?.value
             return ((entry as? [String: Any])?["message"] as? String) ?? s
         }
+        let specific = (json["browser_specific_settings"] ?? json["applications"]) as? [String: Any]
         return WebExtensionManifestInfo(
             name: resolve(json["name"]) ?? resolve(json["short_name"]),
             version: resolve(json["version"]),
-            summary: resolve(json["description"])
+            summary: resolve(json["description"]),
+            geckoID: (specific?["gecko"] as? [String: Any])?["id"] as? String
         )
     }
 }
@@ -760,13 +863,30 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
     fileprivate weak var tabManager: BrowserTabManager?
     /// Loaded contexts keyed by `InstalledWebExtension.id`.
     private var contexts: [String: WKWebExtensionContext] = [:]
-    private lazy var window = ExtensionWindowAdapter(runtime: self)
+    private lazy var window = ExtensionWindowAdapter(runtime: self, isPrivate: false)
+    /// Private tabs' window, only announced while "Allow Extensions in Private Mode" is on and a Private tab is open.
+    private lazy var privateWindow = ExtensionWindowAdapter(runtime: self, isPrivate: true)
+    private var isPrivateWindowOpen = false
     private var tabAdapters: [UUID: ExtensionTabAdapter] = [:]
+    private let gapBridge: ExtensionGapBridge
+    fileprivate private(set) var allowsPrivate: Bool
 
     init(manager: WebExtensionManager) {
         self.manager = manager
-        self.controller = WKWebExtensionController()
+        self.allowsPrivate = WebExtensionManager.allowsPrivateAccess
+        // Extension pages (popup, options, background page) get the Gap API shim and its message bridge.
+        let bridge = ExtensionGapBridge()
+        let configuration = WKWebExtensionController.Configuration.default()
+        let webViewConfiguration = configuration.webViewConfiguration ?? WKWebViewConfiguration()
+        webViewConfiguration.userContentController.addUserScript(PrisimExtensionGapShim.userScript)
+        webViewConfiguration.userContentController.addScriptMessageHandler(
+            bridge, contentWorld: .page, name: PrisimExtensionGapShim.handlerName
+        )
+        configuration.webViewConfiguration = webViewConfiguration
+        self.gapBridge = bridge
+        self.controller = WKWebExtensionController(configuration: configuration)
         super.init()
+        bridge.runtime = self
         controller.delegate = self
     }
 
@@ -787,6 +907,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         let context = WKWebExtensionContext(for: webExtension)
         // A stable identifier keeps the extension's storage across launches.
         context.uniqueIdentifier = item.id
+        context.hasAccessToPrivateData = allowsPrivate
         #if DEBUG
         context.isInspectable = true
         #endif
@@ -824,15 +945,128 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         contexts.first(where: { $0.value === context })?.key ?? context.uniqueIdentifier
     }
 
+    /// The loaded extension whose pages live at `webkit-extension://<host>/...`.
+    fileprivate func context(forHost host: String) -> (id: String, context: WKWebExtensionContext)? {
+        let host = host.lowercased()
+        guard !host.isEmpty else { return nil }
+        return contexts.first(where: { $0.value.baseURL.host?.lowercased() == host }).map { ($0.key, $0.value) }
+    }
+
+    fileprivate func displayName(of context: WKWebExtensionContext) -> String {
+        context.webExtension.displayName ?? manager?.name(forContextID: contextID(context)) ?? "Extension"
+    }
+
+    fileprivate var webExtensionManager: WebExtensionManager? { manager }
+
+    // MARK: Private access
+
+    func setPrivateAccess(_ allowed: Bool) {
+        guard allowsPrivate != allowed else { return }
+        allowsPrivate = allowed
+        for context in contexts.values { context.hasAccessToPrivateData = allowed }
+        guard let tabManager else { return }
+        let privateTabs = tabManager.tabs.filter(\.isPrivate)
+        if allowed {
+            for tab in privateTabs { openInController(tab) }
+            if let active = activeAdapter(), active.tab?.isPrivate == true {
+                controller.didActivateTab(active, previousActiveTab: nil)
+            }
+        } else {
+            for tab in privateTabs {
+                if let adapter = tabAdapters.removeValue(forKey: tab.id) {
+                    controller.didCloseTab(adapter, windowIsClosing: true)
+                }
+            }
+            closePrivateWindowIfNeeded(force: true)
+        }
+    }
+
+    /// True when the tab is visible to extensions.
+    fileprivate func includes(_ tab: BrowserTab) -> Bool {
+        !tab.isPrivate || allowsPrivate
+    }
+
+    private func openInController(_ tab: BrowserTab) {
+        if tab.isPrivate && !isPrivateWindowOpen {
+            isPrivateWindowOpen = true
+            controller.didOpenWindow(privateWindow)
+        }
+        controller.didOpenTab(adapter(for: tab))
+    }
+
+    private func closePrivateWindowIfNeeded(force: Bool = false) {
+        guard isPrivateWindowOpen else { return }
+        let hasPrivateTabs = tabManager?.tabs.contains(where: \.isPrivate) ?? false
+        guard force || !allowsPrivate || !hasPrivateTabs else { return }
+        isPrivateWindowOpen = false
+        controller.didCloseWindow(privateWindow)
+    }
+
+    /// Opens `url` in a new regular tab.
+    func openTab(_ url: URL) -> Bool {
+        guard let tabManager else { return false }
+        tabManager.addTab(url: url, isPrivate: false)
+        return true
+    }
+
+    // MARK: Side panel (Gap API)
+
+    /// Shows the extension's stripped `side_panel.default_path` (or `path`) in a sheet, like its action popup.
+    fileprivate func presentSidePanel(for id: String, context: WKWebExtensionContext, path: String?) throws {
+        guard let path = (path ?? manager?.item(forID: id)?.sidePanelPath), !path.isEmpty else {
+            throw Self.error("This extension has no side panel.")
+        }
+        guard let configuration = context.webViewConfiguration else {
+            throw Self.error("The extension isn't loaded.")
+        }
+        guard let presenter = Self.topViewController() else {
+            throw Self.error("Nothing to present the side panel from.")
+        }
+        let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        guard let url = URL(string: trimmed, relativeTo: context.baseURL) else {
+            throw Self.error("Invalid side panel path.")
+        }
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.load(URLRequest(url: url))
+        let popup = ExtensionPopupViewController(webView: webView, title: displayName(of: context)) {}
+        let nav = UINavigationController(rootViewController: popup)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        nav.presentationController?.delegate = popup
+        presenter.present(nav, animated: true)
+    }
+
+    /// Asks once per extension and API; the answer is remembered.
+    fileprivate func requestGapAccess(
+        _ context: WKWebExtensionContext, id: String, api: String, description: String,
+        completion: @escaping (Bool) -> Void
+    ) {
+        let key = "\(id)|\(api)"
+        var decisions = UserDefaults.standard.dictionary(forKey: Self.gapDecisionsKey) as? [String: Bool] ?? [:]
+        if let decided = decisions[key] { return completion(decided) }
+        prompt(context, items: [description]) { allowed in
+            decisions = UserDefaults.standard.dictionary(forKey: Self.gapDecisionsKey) as? [String: Bool] ?? [:]
+            decisions[key] = allowed
+            UserDefaults.standard.set(decisions, forKey: Self.gapDecisionsKey)
+            completion(allowed)
+        }
+    }
+
+    static let gapDecisionsKey = "ag_extGapAPIDecisions"
+
     // MARK: Tabs
 
     func attach(_ manager: BrowserTabManager) {
         guard tabManager !== manager else { return }
         tabManager = manager
         tabAdapters.removeAll()
+        isPrivateWindowOpen = false
         controller.didOpenWindow(window)
-        for tab in manager.tabs where !tab.isPrivate {
-            controller.didOpenTab(adapter(for: tab))
+        for tab in manager.tabs where includes(tab) {
+            openInController(tab)
         }
         controller.didFocusWindow(window)
         if let active = activeAdapter() {
@@ -844,13 +1078,14 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         guard tabManager != nil else { return }
         let newIDs = Set(new.map(\.id))
         let oldIDs = Set(old.map(\.id))
-        for tab in old where !newIDs.contains(tab.id) && !tab.isPrivate {
+        for tab in old where !newIDs.contains(tab.id) && includes(tab) {
             if let adapter = tabAdapters.removeValue(forKey: tab.id) {
                 controller.didCloseTab(adapter, windowIsClosing: false)
             }
         }
-        for tab in new where !oldIDs.contains(tab.id) && !tab.isPrivate {
-            controller.didOpenTab(adapter(for: tab))
+        closePrivateWindowIfNeeded()
+        for tab in new where !oldIDs.contains(tab.id) && includes(tab) {
+            openInController(tab)
         }
         // The selection can move to a tab before it joins `tabs` (closing the last tab swaps in a fresh one).
         if let tabManager, !oldIDs.contains(tabManager.activeTabID), let active = activeAdapter() {
@@ -859,7 +1094,10 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
     }
 
     func activeTabDidChange(from oldID: UUID?, to newID: UUID) {
-        guard let tabManager, let tab = tabManager.tabs.first(where: { $0.id == newID }), !tab.isPrivate else { return }
+        guard let tabManager, let tab = tabManager.tabs.first(where: { $0.id == newID }), includes(tab) else { return }
+        // Moving between a regular and a Private tab switches the focused window.
+        let oldIsPrivate = oldID.flatMap { id in tabManager.tabs.first(where: { $0.id == id }) }?.isPrivate
+        if oldIsPrivate != tab.isPrivate { controller.didFocusWindow(tab.isPrivate ? privateWindow : window) }
         let previous = oldID.flatMap { tabAdapters[$0] }
         controller.didActivateTab(adapter(for: tab), previousActiveTab: previous)
     }
@@ -871,17 +1109,25 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         return created
     }
 
-    fileprivate var extensionTabs: [BrowserTab] {
-        tabManager?.tabs.filter { !$0.isPrivate } ?? []
+    fileprivate func extensionTabs(isPrivate: Bool) -> [BrowserTab] {
+        guard !isPrivate || allowsPrivate else { return [] }
+        return tabManager?.tabs.filter { $0.isPrivate == isPrivate } ?? []
     }
 
     fileprivate func activeAdapter() -> ExtensionTabAdapter? {
         guard let tabManager else { return nil }
         let active = tabManager.activeTab
-        return active.isPrivate ? nil : adapter(for: active)
+        return includes(active) ? adapter(for: active) : nil
     }
 
-    fileprivate var windowAdapter: ExtensionWindowAdapter { window }
+    fileprivate func activeAdapter(isPrivate: Bool) -> ExtensionTabAdapter? {
+        guard let active = activeAdapter(), active.tab?.isPrivate == isPrivate else { return nil }
+        return active
+    }
+
+    fileprivate func windowAdapter(isPrivate: Bool) -> ExtensionWindowAdapter {
+        isPrivate ? privateWindow : window
+    }
 
     // MARK: WKWebExtensionControllerDelegate
 
@@ -889,14 +1135,16 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         _ controller: WKWebExtensionController,
         openWindowsFor extensionContext: WKWebExtensionContext
     ) -> [any WKWebExtensionWindow] {
-        tabManager == nil ? [] : [window]
+        guard tabManager != nil else { return [] }
+        return isPrivateWindowOpen ? [window, privateWindow] : [window]
     }
 
     func webExtensionController(
         _ controller: WKWebExtensionController,
         focusedWindowFor extensionContext: WKWebExtensionContext
     ) -> (any WKWebExtensionWindow)? {
-        tabManager == nil ? nil : window
+        guard let tabManager else { return nil }
+        return tabManager.activeTab.isPrivate && isPrivateWindowOpen ? privateWindow : window
     }
 
     func webExtensionController(
@@ -1030,21 +1278,23 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
 @MainActor
 final class ExtensionWindowAdapter: NSObject, WKWebExtensionWindow {
     private weak var runtime: WebExtensionRuntime?
+    let isPrivate: Bool
 
-    init(runtime: WebExtensionRuntime) {
+    init(runtime: WebExtensionRuntime, isPrivate: Bool) {
         self.runtime = runtime
+        self.isPrivate = isPrivate
     }
 
     func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
         guard let runtime else { return [] }
-        return runtime.extensionTabs.map { runtime.adapter(for: $0) }
+        return runtime.extensionTabs(isPrivate: isPrivate).map { runtime.adapter(for: $0) }
     }
 
     func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
-        runtime?.activeAdapter()
+        runtime?.activeAdapter(isPrivate: isPrivate)
     }
 
-    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { isPrivate }
 }
 
 @available(iOS 18.4, *)
@@ -1059,12 +1309,13 @@ final class ExtensionTabAdapter: NSObject, WKWebExtensionTab {
     }
 
     func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        runtime?.windowAdapter
+        guard let tab else { return nil }
+        return runtime?.windowAdapter(isPrivate: tab.isPrivate)
     }
 
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
         guard let tab, let runtime else { return 0 }
-        return runtime.extensionTabs.firstIndex(where: { $0 === tab }) ?? 0
+        return runtime.extensionTabs(isPrivate: tab.isPrivate).firstIndex(where: { $0 === tab }) ?? 0
     }
 
     /// Nil for a sleeping tab: asking must not create a web view for every tab.
@@ -1172,6 +1423,474 @@ final class ExtensionPopupViewController: UIViewController, UIAdaptivePresentati
     }
 }
 
+// MARK: - Manifest Sanitizer
+
+/// What `ManifestSanitizer` changed in a manifest (kept for diagnostics and the Gap API shim).
+struct ManifestSanitizerReport: Sendable {
+    var removedPermissions: [String] = []
+    var sidePanelPath: String?
+    var newTabOverridePath: String?
+}
+
+/// Rewrites `manifest.json` before `WKWebExtension` loads it, dropping keys WebKit on iOS rejects or can't honor:
+/// Chrome-only permissions, `side_panel` and `chrome_url_overrides`. Manifests that aren't plain JSON (comments,
+/// trailing commas) are left untouched so WebKit can report its own error.
+enum ManifestSanitizer {
+    static let unsupportedPermissions: Set<String> = [
+        "browsingData", "bookmarks", "history", "downloads", "sidePanel", "tabGroups", "offscreen",
+        "nativeMessaging", "contentSettings", "privacy", "management", "fontSettings", "sessions", "topSites",
+        "search", "identity",
+    ]
+
+    static func sanitize(at root: URL) -> ManifestSanitizerReport {
+        var report = ManifestSanitizerReport()
+        let url = root.appendingPathComponent("manifest.json", isDirectory: false)
+        guard let data = try? Data(contentsOf: url),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return report }
+        var changed = false
+
+        for key in ["permissions", "optional_permissions"] {
+            guard let list = json[key] as? [Any] else { continue }
+            let kept = list.filter { entry in
+                guard let name = entry as? String, unsupportedPermissions.contains(name) else { return true }
+                if !report.removedPermissions.contains(name) { report.removedPermissions.append(name) }
+                return false
+            }
+            if kept.count != list.count {
+                json[key] = kept
+                changed = true
+            }
+        }
+
+        if let sidePanel = json.removeValue(forKey: "side_panel") {
+            report.sidePanelPath = (sidePanel as? [String: Any])?["default_path"] as? String
+            changed = true
+        }
+        if let overrides = json.removeValue(forKey: "chrome_url_overrides") {
+            report.newTabOverridePath = (overrides as? [String: Any])?["newtab"] as? String
+            changed = true
+        }
+
+        if changed,
+           JSONSerialization.isValidJSONObject(json),
+           let output = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+            try? output.write(to: url, options: .atomic)
+        }
+        return report
+    }
+}
+
+// MARK: - Gap API shim (iOS 18.4+)
+
+/// A tiny polyfill for `chrome.*` / `browser.*` namespaces WebKit doesn't implement, injected into extension
+/// pages (popup, options, background page) through the extension controller's web view configuration. Each
+/// namespace is only added when it's missing, so an extension never hits "Cannot read properties of undefined".
+/// Ordinary web pages are never touched: without an existing `chrome` / `browser` object the script returns.
+enum PrisimExtensionGapShim {
+    static let handlerName = "prisimExtBridge"
+
+    static var userScript: WKUserScript {
+        WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }
+
+    static let source = #"""
+    (function () {
+      'use strict';
+      if (window.__PrisimExtensionGapShim) { return; }
+      window.__PrisimExtensionGapShim = true;
+      var targets = [];
+      try { if (typeof chrome === 'object' && chrome) { targets.push(chrome); } } catch (e) {}
+      try { if (typeof browser === 'object' && browser && targets.indexOf(browser) < 0) { targets.push(browser); } } catch (e) {}
+      if (!targets.length) { return; }
+      var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prisimExtBridge;
+
+      function finish(promise, callback) {
+        if (!callback) { return promise; }
+        promise.then(function (r) { callback(r); }, function () { callback(undefined); });
+        return undefined;
+      }
+      function splitCallback(args) {
+        return typeof args[args.length - 1] === 'function' ? args.pop() : null;
+      }
+      function bridged(api, name) {
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          var callback = splitCallback(args);
+          var payload = [];
+          try { payload = JSON.parse(JSON.stringify(args)); } catch (e) {}
+          var promise = handler
+            ? Promise.resolve(handler.postMessage({ api: api, method: name, args: payload })).catch(function (e) {
+                throw new Error(String((e && e.message) || e));
+              })
+            : Promise.resolve(undefined);
+          return finish(promise, callback);
+        };
+      }
+      function stub(value) {
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          var callback = splitCallback(args);
+          return finish(Promise.resolve(typeof value === 'function' ? value.apply(null, args) : value), callback);
+        };
+      }
+      function unsupported(api, name) {
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          var callback = splitCallback(args);
+          return finish(Promise.reject(new Error(api + '.' + name + ' is not supported in Prisim.')), callback);
+        };
+      }
+      function event() {
+        return {
+          addListener: function () {}, removeListener: function () {},
+          hasListener: function () { return false; }, hasListeners: function () { return false; }
+        };
+      }
+      function define(ns, name, factory) {
+        var present = false;
+        try { present = !!ns[name]; } catch (e) {}
+        if (present) { return; }
+        var value = factory();
+        try {
+          Object.defineProperty(ns, name, { value: value, configurable: true, writable: true, enumerable: false });
+        } catch (e) {
+          try { ns[name] = value; } catch (e2) {}
+        }
+      }
+
+      var apis = {
+        bookmarks: function () {
+          return {
+            getTree: bridged('bookmarks', 'getTree'),
+            getSubTree: bridged('bookmarks', 'getSubTree'),
+            getChildren: bridged('bookmarks', 'getChildren'),
+            get: bridged('bookmarks', 'get'),
+            getRecent: bridged('bookmarks', 'getRecent'),
+            search: bridged('bookmarks', 'search'),
+            create: bridged('bookmarks', 'create'),
+            update: unsupported('bookmarks', 'update'),
+            move: unsupported('bookmarks', 'move'),
+            remove: unsupported('bookmarks', 'remove'),
+            removeTree: unsupported('bookmarks', 'removeTree'),
+            onCreated: event(), onRemoved: event(), onChanged: event(), onMoved: event(),
+            onChildrenReordered: event(), onImportBegan: event(), onImportEnded: event()
+          };
+        },
+        history: function () {
+          return {
+            search: bridged('history', 'search'),
+            getVisits: stub([]),
+            addUrl: unsupported('history', 'addUrl'),
+            deleteUrl: unsupported('history', 'deleteUrl'),
+            deleteRange: unsupported('history', 'deleteRange'),
+            deleteAll: unsupported('history', 'deleteAll'),
+            onVisited: event(), onVisitRemoved: event(), onTitleChanged: event()
+          };
+        },
+        sidePanel: function () {
+          return {
+            open: bridged('sidePanel', 'open'),
+            close: stub(undefined),
+            setOptions: stub(undefined),
+            getOptions: stub({ enabled: true }),
+            setPanelBehavior: stub(undefined),
+            getPanelBehavior: stub({ openPanelOnActionClick: false }),
+            onOpened: event(), onClosed: event()
+          };
+        },
+        browsingData: function () {
+          var api = { settings: stub({ options: {}, dataToRemove: {}, dataRemovalPermitted: {} }) };
+          ['remove', 'removeAppcache', 'removeCache', 'removeCacheStorage', 'removeCookies', 'removeDownloads',
+           'removeFileSystems', 'removeFormData', 'removeHistory', 'removeIndexedDB', 'removeLocalStorage',
+           'removePasswords', 'removePluginData', 'removeServiceWorkers', 'removeWebSQL'].forEach(function (n) {
+            api[n] = stub(undefined);
+          });
+          return api;
+        },
+        offscreen: function () {
+          return {
+            createDocument: stub(undefined),
+            closeDocument: stub(undefined),
+            hasDocument: stub(false),
+            Reason: {
+              TESTING: 'TESTING', AUDIO_PLAYBACK: 'AUDIO_PLAYBACK', IFRAME_SCRIPTING: 'IFRAME_SCRIPTING',
+              DOM_SCRAPING: 'DOM_SCRAPING', BLOBS: 'BLOBS', DOM_PARSER: 'DOM_PARSER', USER_MEDIA: 'USER_MEDIA',
+              DISPLAY_MEDIA: 'DISPLAY_MEDIA', WEB_RTC: 'WEB_RTC', CLIPBOARD: 'CLIPBOARD',
+              LOCAL_STORAGE: 'LOCAL_STORAGE', WORKERS: 'WORKERS', BATTERY_STATUS: 'BATTERY_STATUS',
+              MATCH_MEDIA: 'MATCH_MEDIA', GEOLOCATION: 'GEOLOCATION'
+            }
+          };
+        },
+        tabGroups: function () {
+          return {
+            TAB_GROUP_ID_NONE: -1,
+            Color: {
+              GREY: 'grey', BLUE: 'blue', RED: 'red', YELLOW: 'yellow', GREEN: 'green',
+              PINK: 'pink', PURPLE: 'purple', CYAN: 'cyan', ORANGE: 'orange'
+            },
+            query: stub([]),
+            get: stub(null),
+            update: stub(undefined),
+            move: stub(undefined),
+            onCreated: event(), onUpdated: event(), onRemoved: event(), onMoved: event()
+          };
+        }
+      };
+      targets.forEach(function (ns) {
+        Object.keys(apis).forEach(function (name) { define(ns, name, apis[name]); });
+      });
+    })();
+    """#
+}
+
+/// Answers the shim's `prisimExtBridge` messages from extension pages. Only pages whose origin is a loaded
+/// extension's `webkit-extension://` base URL are served; bookmarks and history ask the user once per extension.
+@available(iOS 18.4, *)
+@MainActor
+final class ExtensionGapBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var runtime: WebExtensionRuntime?
+
+    private static let rootID = "0"
+    private static let folderID = "1"
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor (Any?, String?) -> Void
+    ) {
+        guard let runtime,
+              let body = message.body as? [String: Any],
+              let api = body["api"] as? String,
+              let method = body["method"] as? String else {
+            return replyHandler(nil, "Invalid request.")
+        }
+        guard let (id, context) = runtime.context(forHost: message.frameInfo.securityOrigin.host) else {
+            return replyHandler(nil, "Only extension pages can use this API.")
+        }
+        let args = body["args"] as? [Any] ?? []
+        let name = runtime.displayName(of: context)
+
+        switch api {
+        case "bookmarks":
+            runtime.requestGapAccess(
+                context, id: id, api: api,
+                description: String(localized: "Read and add bookmarks in Prisim")
+            ) { [weak self] allowed in
+                guard let self else { return }
+                guard allowed else { return replyHandler(nil, "\(name) isn't allowed to access bookmarks.") }
+                self.handleBookmarks(method, args: args, reply: replyHandler)
+            }
+        case "history":
+            runtime.requestGapAccess(
+                context, id: id, api: api,
+                description: String(localized: "Read your browsing history in Prisim")
+            ) { [weak self] allowed in
+                guard let self else { return }
+                guard allowed else { return replyHandler(nil, "\(name) isn't allowed to access history.") }
+                self.handleHistory(method, args: args, reply: replyHandler)
+            }
+        case "sidePanel" where method == "open":
+            do {
+                try runtime.presentSidePanel(for: id, context: context, path: nil)
+                replyHandler(NSNull(), nil)
+            } catch {
+                replyHandler(nil, error.localizedDescription)
+            }
+        default:
+            replyHandler(nil, "\(api).\(method) is not supported in Prisim.")
+        }
+    }
+
+    // MARK: Bookmarks
+
+    private func handleBookmarks(_ method: String, args: [Any], reply: @MainActor (Any?, String?) -> Void) {
+        guard let bookmarks = runtime?.webExtensionManager?.bookmarksManager else {
+            return reply(nil, "Bookmarks aren't available right now.")
+        }
+        let items = bookmarks.bookmarks
+        let folder: [String: Any] = [
+            "id": Self.folderID, "parentId": Self.rootID, "index": 0, "title": "Bookmarks",
+            "children": items.enumerated().map { node($0.element, index: $0.offset) },
+        ]
+        switch method {
+        case "getTree":
+            reply([["id": Self.rootID, "title": "", "children": [folder]]], nil)
+        case "getSubTree":
+            let id = args.first as? String
+            if id == Self.rootID { return reply([["id": Self.rootID, "title": "", "children": [folder]]], nil) }
+            if id == Self.folderID { return reply([folder], nil) }
+            reply(items.enumerated().filter { $0.element.id.uuidString == id }.map { node($0.element, index: $0.offset) }, nil)
+        case "getChildren":
+            let id = args.first as? String
+            if id == Self.rootID { return reply([folder.filter { $0.key != "children" }], nil) }
+            reply(id == Self.folderID ? items.enumerated().map { node($0.element, index: $0.offset) } : [], nil)
+        case "get":
+            let ids = Set((args.first as? [String]) ?? [args.first as? String].compactMap { $0 })
+            reply(items.enumerated().filter { ids.contains($0.element.id.uuidString) }.map { node($0.element, index: $0.offset) }, nil)
+        case "getRecent":
+            let count = max(1, (args.first as? NSNumber)?.intValue ?? 10)
+            let recent = items.enumerated().sorted { $0.element.createdAt > $1.element.createdAt }.prefix(count)
+            reply(recent.map { node($0.element, index: $0.offset) }, nil)
+        case "search":
+            var text: String?
+            var url: String?
+            var title: String?
+            if let query = args.first as? String {
+                text = query
+            } else if let query = args.first as? [String: Any] {
+                text = query["query"] as? String
+                url = query["url"] as? String
+                title = query["title"] as? String
+            }
+            let words = (text ?? "").lowercased().split(separator: " ").map(String.init)
+            let matches = items.enumerated().filter { _, item in
+                if let url, item.urlString != url { return false }
+                if let title, item.title != title { return false }
+                let haystack = (item.title + " " + item.urlString).lowercased()
+                return words.allSatisfy { haystack.contains($0) }
+            }
+            reply(matches.map { node($0.element, index: $0.offset) }, nil)
+        case "create":
+            guard let details = args.first as? [String: Any],
+                  let urlString = details["url"] as? String, URL(string: urlString)?.scheme != nil else {
+                return reply(nil, "Prisim bookmarks don't support folders; a url is required.")
+            }
+            let item = bookmarks.addBookmark(title: details["title"] as? String ?? "", urlString: urlString)
+            let index = bookmarks.bookmarks.firstIndex(where: { $0.id == item.id }) ?? 0
+            reply(node(item, index: index), nil)
+        default:
+            reply(nil, "bookmarks.\(method) is not supported in Prisim.")
+        }
+    }
+
+    private func node(_ item: BookmarkItem, index: Int) -> [String: Any] {
+        [
+            "id": item.id.uuidString,
+            "parentId": Self.folderID,
+            "index": index,
+            "title": item.title,
+            "url": item.urlString,
+            "dateAdded": item.createdAt.timeIntervalSince1970 * 1000,
+        ]
+    }
+
+    // MARK: History
+
+    private func handleHistory(_ method: String, args: [Any], reply: @MainActor (Any?, String?) -> Void) {
+        guard method == "search" else { return reply(nil, "history.\(method) is not supported in Prisim.") }
+        guard let history = runtime?.webExtensionManager?.historyManager else {
+            return reply(nil, "History isn't available right now.")
+        }
+        let query = args.first as? [String: Any] ?? [:]
+        let words = ((query["text"] as? String) ?? "").lowercased().split(separator: " ").map(String.init)
+        // Like Chrome: without `startTime`, only the last 24 hours are searched.
+        let now = Date()
+        let start = (query["startTime"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+            ?? now.addingTimeInterval(-24 * 60 * 60)
+        let end = (query["endTime"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? now
+        let limit = max(0, min((query["maxResults"] as? NSNumber)?.intValue ?? 100, 1000))
+
+        var seen = Set<String>()
+        var results: [[String: Any]] = []
+        for entry in history.entries.sorted(by: { $0.visitedAt > $1.visitedAt }) where results.count < limit {
+            guard entry.visitedAt >= start, entry.visitedAt <= end, !seen.contains(entry.urlString) else { continue }
+            let haystack = (entry.title + " " + entry.urlString).lowercased()
+            guard words.allSatisfy({ haystack.contains($0) }) else { continue }
+            seen.insert(entry.urlString)
+            results.append([
+                "id": entry.id.uuidString,
+                "url": entry.urlString,
+                "title": entry.title,
+                "lastVisitTime": entry.visitedAt.timeIntervalSince1970 * 1000,
+                "visitCount": 1,
+                "typedCount": 0,
+            ])
+        }
+        reply(results, nil)
+    }
+}
+
+// MARK: - Extension Hub catalog
+
+/// The curated list in `extension_hub.json`, shown by the Extension Hub.
+struct ExtensionHubCatalog: Decodable, Sendable {
+    struct Source: Decodable, Sendable {
+        /// "chrome", "firefox" or "direct".
+        let store: String
+        let id: String?
+        let slug: String?
+        let url: String?
+
+        /// The link handed to `WebExtensionManager.installFromURL`.
+        var installLink: String? {
+            switch store {
+            case "chrome": return id.map { "https://chromewebstore.google.com/detail/\($0)" }
+            case "firefox": return slug.map { "https://addons.mozilla.org/firefox/addon/\($0)/" }
+            default: return url
+            }
+        }
+
+        var isDirect: Bool { store == "direct" }
+
+        var storeLabel: String {
+            switch store {
+            case "chrome": return "Chrome Web Store"
+            case "firefox": return "Firefox Add-ons"
+            default: return URL(string: url ?? "")?.host ?? "Web"
+            }
+        }
+    }
+
+    struct Entry: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let summary: String
+        let note: String?
+        let source: Source
+    }
+
+    struct Category: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let icon: String
+        let extensions: [Entry]
+    }
+
+    /// Extensions the Hub warns about (and installs only after confirmation).
+    struct Discouraged: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let match: [String]
+        let warning: String
+    }
+
+    let version: Int
+    let categories: [Category]
+    let discouraged: [Discouraged]
+
+    static let shared: ExtensionHubCatalog = {
+        guard let url = Bundle.main.url(forResource: "extension_hub", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(ExtensionHubCatalog.self, from: data) else {
+            return ExtensionHubCatalog(version: 0, categories: [], discouraged: [])
+        }
+        return catalog
+    }()
+
+    /// The discouraged entry matching any of `keys` (store ID, slug, manifest name or Gecko ID), case-insensitively.
+    func discouragedEntry(matching keys: [String?]) -> Discouraged? {
+        let normalized = keys.compactMap { $0?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return nil }
+        return discouraged.first { entry in
+            entry.match.contains { pattern in
+                let pattern = pattern.lowercased()
+                return normalized.contains { $0 == pattern || $0.contains(pattern) }
+            }
+        }
+    }
+}
+
 // MARK: - Diagnostics (counts and error messages only: no extension names or ids)
 
 extension WebExtensionManager {
@@ -1179,7 +1898,15 @@ extension WebExtensionManager {
         var lines = [
             "Supported on this OS: \(Self.isSupported ? "yes" : "no (iOS 18.4+)")",
             "Installed: \(extensions.count) (\(extensions.filter(\.isEnabled).count) enabled), load errors: \(loadErrors.count)",
+            "Private Mode access: \(allowInPrivate ? "on" : "off")",
         ]
+        let sanitized = Set(extensions.flatMap { $0.sanitizedPermissions ?? [] }).sorted()
+        if !sanitized.isEmpty { lines.append("Sanitized permissions: \(sanitized.joined(separator: ", "))") }
+        let sidePanels = extensions.filter { $0.sidePanelPath != nil }.count
+        let newTabOverrides = extensions.filter { $0.newTabOverridePath != nil }.count
+        if sidePanels + newTabOverrides > 0 {
+            lines.append("Stripped side_panel: \(sidePanels), chrome_url_overrides.newtab: \(newTabOverrides)")
+        }
         for message in loadErrors.values.sorted().prefix(10) { lines.append("Load error: \(message)") }
         return lines
     }

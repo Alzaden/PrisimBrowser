@@ -42,11 +42,20 @@ struct BrowserView: View {
     @AppStorage("ag_aiEnabled") private var aiEnabled: Bool = true
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled: Bool = AppDefaults.bottomBarEnabled
     @AppStorage("ag_lockApp") private var lockApp: Bool = false
-    /// One-time "On-Device Diagnostics" alert (first launch, once any App Lock screen is unlocked).
-    @AppStorage("ag_diagnosticsPromptShown") private var diagnosticsPromptShown: Bool = false
+    /// One-time "share anonymous diagnostics" alert (first launch, once any App Lock screen is unlocked), shown
+    /// until the user answers Share / No Thanks (here or in Settings → Diagnostics).
+    @AppStorage(DiagnosticsManager.shareConsentKey) private var diagnosticsShareConsent: String = ""
+    private var diagnosticsPromptShown: Bool { DiagnosticsManager.ShareConsent(rawValue: diagnosticsShareConsent) != nil }
     @State private var showDiagnosticsPrompt = false
+    /// In-app update ping (`UpdateChecker`): the alert for a newer version.
+    @ObservedObject private var updateChecker = UpdateChecker.shared
+    @State private var updatePrompt: UpdateChecker.UpdateInfo?
     @AppStorage("ag_lockPrivateTabs") private var lockPrivateTabs: Bool = false
     @AppStorage("ag_disableAIInPrivateTabs") private var disableAIInPrivateTabs: Bool = true
+    @AppStorage(BrowsingPrefs.focusModeKey) private var focusMode = false
+    @AppStorage(BrowsingPrefs.toolbarSwipeKey) private var toolbarSwipeEnabled = true
+    @AppStorage(BrowsingPrefs.pinchForTabsKey) private var pinchForTabs = false
+    @AppStorage(BrowsingPrefs.shakeToUndoCloseTabKey) private var shakeToUndoCloseTab = true
 
     private var activeBridgeURL: String {
         bridgeMode == "server" ? cloudBridgeURL : macBridgeURL
@@ -90,6 +99,9 @@ struct BrowserView: View {
     @State private var showBookmarks: Bool = false
     @State private var showHistory: Bool = false
     @State private var showDownloads: Bool = false
+    @State private var showReadingList: Bool = false
+    /// Shake to Undo Close Tab: the confirmation for reopening the last closed tab.
+    @State private var showUndoCloseTab: Bool = false
     @State private var showFindInPage: Bool = false
     @State private var findQuery: String = ""
     @State private var findMatchCount: Int = 0
@@ -144,17 +156,44 @@ struct BrowserView: View {
         DiagnosticsManager.shared.record("First-launch diagnostics prompt shown", category: "Diagnostics")
     }
 
-    /// "Keep Enabled" leaves the current setting as is; "Turn Off" switches logging off and wipes what was recorded.
-    private func answerDiagnosticsPrompt(keepEnabled: Bool) {
-        DiagnosticsManager.shared.record(
-            "First-launch diagnostics prompt: \(keepEnabled ? "Keep Enabled" : "Turn Off")", category: "Diagnostics"
-        )
-        if !keepEnabled {
-            UserDefaults.standard.set(false, forKey: DiagnosticsManager.enabledKey)
-            DiagnosticsManager.shared.clearData()
+    /// "Share" turns diagnostics on and sends an anonymous "accepted" ping; "No Thanks" turns diagnostics off and
+    /// sends a single anonymous "declined" ping.
+    private func answerDiagnosticsPrompt(share: Bool) {
+        if share {
+            DiagnosticsManager.shared.acceptSharing()
+        } else {
+            DiagnosticsManager.shared.declineSharing()
         }
-        diagnosticsPromptShown = true
+        UserDefaults.standard.set(true, forKey: "ag_diagnosticsPromptShown")
+        contentBlocker.diagnosticsSettingDidChange()
         showDiagnosticsPrompt = false
+        // The update alert waits for this one to be dismissed.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            presentUpdatePromptIfNeeded()
+        }
+    }
+
+    /// The first-launch diagnostics sharing alert and the in-app update alert (a separate modifier keeps `body`'s
+    /// modifier chain within the type checker's limits).
+    private var diagnosticsAndUpdateAlerts: DiagnosticsAndUpdateAlerts {
+        DiagnosticsAndUpdateAlerts(
+            showDiagnosticsPrompt: $showDiagnosticsPrompt,
+            updatePrompt: $updatePrompt,
+            updateChecker: updateChecker,
+            answerDiagnosticsPrompt: answerDiagnosticsPrompt(share:),
+            presentUpdatePromptIfNeeded: { presentUpdatePromptIfNeeded($0) }
+        )
+    }
+
+    /// Shows the update alert once nothing else is in the way (App Lock, the diagnostics prompt).
+    /// `published`: the value from `$pendingUpdate` (`@Published` emits before the property itself changes).
+    private func presentUpdatePromptIfNeeded(_ published: UpdateChecker.UpdateInfo? = nil) {
+        guard let pending = published ?? updateChecker.pendingUpdate, updatePrompt == nil,
+              !showDiagnosticsPrompt, !isAppLocked,
+              diagnosticsPromptShown || UserDefaults.standard.bool(forKey: UpdateChecker.forcePromptKey),
+              UIApplication.shared.applicationState == .active else { return }
+        updatePrompt = pending
     }
 
     /// Asks for Face ID once per activation while "Lock Prisim" is on. Like the diagnostics prompt, this reads
@@ -279,12 +318,7 @@ struct BrowserView: View {
                     }
                 }
             },
-            onOpenTabSwitcher: {
-                // Previews dropped on a memory warning come back from disk for the overview.
-                tabManager.reloadMissingSnapshots()
-                // Grab a fresh preview of the current page before the overview covers it.
-                tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
-            },
+            onOpenTabSwitcher: { openTabSwitcher() },
             onOpenBookmarks: { showBookmarks = true },
             onOpenHistory: { showHistory = true },
             onOpenDownloads: { showDownloads = true },
@@ -314,8 +348,8 @@ struct BrowserView: View {
                     deepseekAPIKey: secrets.value(.deepseekAPIKey)
                 )
             },
-            onNewTab: { tabManager.addStartPageTab(isPrivate: false) },
-            onNewPrivateTab: { tabManager.addStartPageTab(isPrivate: true) },
+            onNewTab: { tabManager.addTabFromUser(isPrivate: false) },
+            onNewPrivateTab: { tabManager.addTabFromUser(isPrivate: true) },
             onCloseTab: { tabManager.closeTab(tabManager.activeTab) },
             // Apple's on-device translation never sends page text anywhere, so it's allowed in Private tabs.
             onTranslateOnDevice: { code, name in
@@ -333,6 +367,15 @@ struct BrowserView: View {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                     HideDistractingItems.start(on: tabManager.activeTab)
                 }
+            },
+            onOpenReadingList: { showReadingList = true },
+            onReopenClosedTab: tabManager.lastClosedTab == nil ? nil : { tabManager.reopenLastClosedTab() },
+            openTabsProvider: {
+                let isPrivate = tabManager.activeTab.isPrivate
+                return tabManager.tabs.filter { $0.isPrivate == isPrivate }.map { ($0.id, $0.title, $0.urlString) }
+            },
+            onSwitchToTab: { id in
+                if let target = tabManager.tabs.first(where: { $0.id == id }) { tabManager.selectTab(target) }
             },
             // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
             isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
@@ -380,7 +423,8 @@ struct BrowserView: View {
                         } else if let webView = tab.liveWebView, webView.url != nil {
                             webView.reload()
                         }
-                    }
+                    },
+                    onPinchToTabs: pinchForTabs ? { openTabSwitcher() } : nil
                 )
                     .opacity(tab.id == activeID ? 1 : 0)
                     .allowsHitTesting(tab.id == activeID)
@@ -429,7 +473,8 @@ struct BrowserView: View {
     }
 
     private func tabSwipeChanged(_ dx: CGFloat) {
-        guard !isCommittingTabSwipe else { return }
+        // Settings > Gestures > Toolbar Swipe turns the address-capsule tab swipe off.
+        guard toolbarSwipeEnabled, !isCommittingTabSwipe else { return }
         let hasTarget = adjacentTab(swipeStep(for: dx)) != nil
         let offset = hasTarget ? dx : rubberBand(dx, limit: pageWidth * 0.5)
         tabSwipeOffset = offset
@@ -437,7 +482,7 @@ struct BrowserView: View {
     }
 
     private func tabSwipeEnded(_ dx: CGFloat, predicted: CGFloat) {
-        guard !isCommittingTabSwipe else { return }
+        guard toolbarSwipeEnabled || tabSwipeOffset != 0, !isCommittingTabSwipe else { return }
         let step = swipeStep(for: dx)
         let flung = abs(predicted) > pageWidth * 0.55 && (predicted < 0) == (dx < 0)
         guard let target = adjacentTab(step), abs(dx) > pageWidth * 0.33 || flung else {
@@ -482,8 +527,66 @@ struct BrowserView: View {
         }
     }
 
+    /// Focus Mode: once the bars collapse, the compact address strip goes too (only the page shows).
+    private var chromeHiddenForFocus: Bool {
+        chromeCollapsed && focusMode
+    }
+
+    @ViewBuilder
     private var compactAddressBar: some View {
-        CompactAddressBar(tab: tabManager.activeTab) { chrome.expandBars() }
+        if !focusMode {
+            CompactAddressBar(tab: tabManager.activeTab) { chrome.expandBars() }
+        }
+    }
+
+    /// Toolbar Swipe: a horizontal swipe across the address bar / toolbar switches to the neighbouring tab.
+    private var toolbarSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                guard toolbarSwipeEnabled, !isAddressBarFocused else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard abs(dx) > 70, abs(dx) > abs(dy) * 2 else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    tabManager.selectAdjacentTab(offset: dx < 0 ? 1 : -1)
+                }
+            }
+    }
+
+    private func openTabSwitcher() {
+        // Previews dropped on a memory warning come back from disk for the overview.
+        tabManager.reloadMissingSnapshots()
+        // Grab a fresh preview of the current page before the overview covers it.
+        tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
+    }
+
+    /// Bookmarks / Favorites: the current tab, or a new one with Open Bookmarks in New Tab.
+    private func openLibraryURL(_ urlString: String) {
+        let active = tabManager.activeTab
+        if BrowsingPrefs.openBookmarksInNewTab, !active.showsFavoritesPage, !active.urlString.isEmpty,
+           let url = URL(string: urlString), url.scheme != nil {
+            tabManager.openTab(url: url, isPrivate: active.isPrivate, openedBy: active)
+        } else {
+            active.navigate(to: urlString)
+        }
+    }
+
+    /// Reading List: the saved offline copy (or the live page), in this tab or a new one.
+    private func openReadingItem(_ item: ReadingListItem, offline: Bool) {
+        let archive = offline ? ReadingListManager.shared.archiveURL(for: item) : nil
+        let active = tabManager.activeTab
+        if BrowsingPrefs.openBookmarksInNewTab, !active.showsFavoritesPage, !active.urlString.isEmpty {
+            if let archive {
+                tabManager.addTab(url: nil, isPrivate: active.isPrivate)
+                tabManager.activeTab.openOfflineArchive(archive)
+            } else if let url = URL(string: item.urlString) {
+                tabManager.openTab(url: url, isPrivate: active.isPrivate, openedBy: active)
+            }
+        } else if let archive {
+            active.openOfflineArchive(archive)
+        } else {
+            active.navigate(to: item.urlString)
+        }
     }
 
     /// Fullscreen: the page alone, with a small exit pill and edge-swipe strips.
@@ -682,14 +785,16 @@ struct BrowserView: View {
                         // runs edge-to-edge underneath (see `WebViewContainer` for the obscured-inset handling).
                         VStack(spacing: 8) {
                             MediaDownloadBarView(tab: tabManager.activeTab, floating: true)
+                            AppLinkOfferBarView(tab: tabManager.activeTab, floating: true)
                             BlockedRedirectBarView(tab: tabManager.activeTab, floating: true)
                             TranslateBarView(tab: tabManager.activeTab, floating: true)
                             HideDistractionsBar(tab: tabManager.activeTab, floating: true)
                             if showFindInPage { findBar }
-                            safariBar(.full)
+                            if !chromeHiddenForFocus { safariBar(.full) }
                         }
-                        .padding(.top, 8)
-                        .padding(.bottom, barRaised ? 8 : max(8, bottomHomeInset - 12))
+                        // Focus Mode: once the bars collapse, the whole glass bar goes too (only the page shows).
+                        .padding(.top, chromeHiddenForFocus ? 0 : 8)
+                        .padding(.bottom, chromeHiddenForFocus ? 0 : (barRaised ? 8 : max(8, bottomHomeInset - 12)))
                         .background(
                             GeometryReader { g in
                                 Color.clear.preference(key: ChromeHeightKey.self, value: g.size.height)
@@ -715,7 +820,8 @@ struct BrowserView: View {
                     // While the address bar is being edited (suggestions, hidden toolbar) or rides the keyboard,
                     // keep the page's viewport stable underneath instead of re-laying it out on every keystroke.
                     guard !barRaised, !isAddressBarFocused else { return }
-                    if h > 0, abs(h - bottomChromeHeight) > 0.5 { bottomChromeHeight = h }
+                    // Focus Mode hides the whole bar, so the page gets the full height (a 0 height is real then).
+                    if h > 0 || chromeHiddenForFocus, abs(h - bottomChromeHeight) > 0.5 { bottomChromeHeight = h }
                 }
             } else {
                 // Safari "Single Tab" layout: address bar on top, toolbar on the bottom.
@@ -724,9 +830,11 @@ struct BrowserView: View {
                         compactAddressBar
                     } else {
                         safariBar(.addressOnly)
+                            .simultaneousGesture(toolbarSwipeGesture)
                     }
                     if showFindInPage { findBar }
                     TranslateBarView(tab: tabManager.activeTab)
+                    AppLinkOfferBarView(tab: tabManager.activeTab)
                     BlockedRedirectBarView(tab: tabManager.activeTab)
                     MediaDownloadBarView(tab: tabManager.activeTab)
                     ZStack {
@@ -738,6 +846,7 @@ struct BrowserView: View {
                     HideDistractionsBar(tab: tabManager.activeTab, floating: false)
                     if !chromeCollapsed {
                         safariBar(.toolbarOnly)
+                            .simultaneousGesture(toolbarSwipeGesture)
                     }
                 }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -759,6 +868,32 @@ struct BrowserView: View {
         .onReceive(tabManager.activeTab.$pendingExternalURL) { url in
             externalAppURL = url
         }
+        // Shake to Undo Close Tab (`ShakeDetectingWindow` posts the shake).
+        .onReceive(NotificationCenter.default.publisher(for: .prisimDeviceDidShake)) { _ in
+            guard shakeToUndoCloseTab, tabManager.lastClosedTab != nil, !showTabSwitcher, !isAppLocked,
+                  jsDialog == nil, externalAppURL == nil else { return }
+            showUndoCloseTab = true
+        }
+        .alert(
+            "Undo Close Tab?",
+            isPresented: $showUndoCloseTab,
+            presenting: tabManager.lastClosedTab
+        ) { _ in
+            Button("Reopen") { tabManager.reopenLastClosedTab() }
+            Button("Cancel", role: .cancel) {}
+        } message: { closed in
+            Text(verbatim: closed.title.isEmpty ? (closed.url.host ?? closed.url.absoluteString) : closed.title)
+        }
+        // Show Keyboard on New Tab: focus the address bar once the new tab (and any closing overview) has settled.
+        .onReceive(tabManager.$pendingAddressFocus) { pending in
+            guard pending else { return }
+            tabManager.pendingAddressFocus = false
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                chrome.expandBars()
+                isAddressBarFocused = true
+            }
+        }
         .fullScreenCover(isPresented: $showTabSwitcher) {
             TabSwitcherView(
                 tabManager: tabManager,
@@ -766,6 +901,9 @@ struct BrowserView: View {
                 hidePrivateContent: lockPrivateTabs && !biometricAuth.isPrivateUnlocked,
                 onUnlockPrivate: {
                     Task { _ = await biometricAuth.authenticate(reason: "Unlock Private Browsing Tabs", scope: .privateTabs) }
+                },
+                onCloseAllAndClearData: {
+                    await CloseAllTabsAndClearData.run(tabManager: tabManager, historyManager: historyManager)
                 }
             )
             // The overview is a separate presentation, so it needs its own app lock and cover for private previews.
@@ -777,10 +915,16 @@ struct BrowserView: View {
         }
         // Sheets are separate presentations too: each gets the app lock so returning to Prisim never shows them unlocked.
         .sheet(isPresented: $showBookmarks) {
-            BookmarksView(bookmarksManager: bookmarksManager) { url in
-                tabManager.activeTab.navigate(to: url)
-            }
+            BookmarksView(
+                bookmarksManager: bookmarksManager,
+                onSelectURL: { url in openLibraryURL(url) },
+                onOpenReadingItem: { item, offline in openReadingItem(item, offline: offline) }
+            )
             .overlay { appLockOverlay }
+        }
+        .sheet(isPresented: $showReadingList) {
+            ReadingListView { item, offline in openReadingItem(item, offline: offline) }
+                .overlay { appLockOverlay }
         }
         .sheet(isPresented: $showHistory) {
             HistoryView(historyManager: historyManager) { url in
@@ -971,14 +1115,13 @@ struct BrowserView: View {
             promptAppUnlockIfNeeded()
             promptPrivateUnlockIfNeeded()
             presentDiagnosticsPromptIfNeeded()
+            presentUpdatePromptIfNeeded()
         }
-        .alert("On-Device Diagnostics", isPresented: $showDiagnosticsPrompt) {
-            Button("Keep Enabled", role: .cancel) { answerDiagnosticsPrompt(keepEnabled: true) }
-            Button("Turn Off", role: .destructive) { answerDiagnosticsPrompt(keepEnabled: false) }
-        } message: {
-            Text("Prisim can keep local error and crash logs on this device to help troubleshoot problems. They are never uploaded automatically, and no browsing history, URLs, cookies or keys are recorded. They're only shared if you tap Export Diagnostics in Settings.")
-        }
+        .modifier(diagnosticsAndUpdateAlerts)
         .task {
+            // Gap API bridge: extensions' `chrome.bookmarks` / `chrome.history` read Prisim's own stores.
+            WebExtensionManager.shared.bookmarksManager = bookmarksManager
+            WebExtensionManager.shared.historyManager = historyManager
             // "Lock Prisim" / "Lock Private Tabs": ask right away on launch.
             promptAppUnlockIfNeeded()
             promptPrivateUnlockIfNeeded()
@@ -989,13 +1132,29 @@ struct BrowserView: View {
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 presentDiagnosticsPromptIfNeeded()
                 #if DEBUG
-                // `-AGAnswerDiagnosticsPrompt keep|off`: answers the alert after 4 s (no touch injection in simctl).
+                // `-AGAnswerDiagnosticsPrompt share|off`: answers the alert after 4 s (no touch injection in simctl).
                 if let answer = UserDefaults.standard.string(forKey: "AGAnswerDiagnosticsPrompt"), showDiagnosticsPrompt {
                     try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    answerDiagnosticsPrompt(keepEnabled: answer != "off")
+                    answerDiagnosticsPrompt(share: answer != "off")
                 }
                 #endif
             }
+            // 24-hour auto-report (opt-in only): the report's subsystem snapshot comes from this view's managers.
+            DiagnosticsManager.shared.healthProvider = { [tabManager, contentBlocker, userscriptManager, downloadManager] in
+                .collect(
+                    tabManager: tabManager,
+                    contentBlocker: contentBlocker,
+                    userscriptManager: userscriptManager,
+                    downloadManager: downloadManager
+                )
+            }
+            Task { @MainActor in
+                // Let the launch settle (first page, filter lists) before building / uploading a report.
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                await DiagnosticsManager.shared.autoUploadIfDue()
+            }
+            // In-app update ping (launch + foreground, throttled to every 6 hours).
+            UpdateChecker.shared.start()
             if cloudBridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cloudBridgeURL = AgentDefaults.cloudBridgeURL
             }
@@ -1225,6 +1384,14 @@ struct BrowserView: View {
                 Button("Open") {
                     externalAppURL = nil
                     tabManager.activeTab.openExternalURL(url)
+                }
+                if let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
+                    // Remembered per scheme (Settings → Privacy → App Links → Reset Allowed Apps forgets it).
+                    Button("Always Allow \(scheme):") {
+                        AppOpenerManager.shared.alwaysAllow(url)
+                        externalAppURL = nil
+                        tabManager.activeTab.openExternalURL(url)
+                    }
                 }
                 Button("Cancel", role: .cancel) { cancelExternalOpen() }
             } message: { url in
@@ -1572,6 +1739,47 @@ private struct MediaDownloadBarView: View {
     }
 }
 
+/// App Links set to Ask: after a tapped link to another site, offers to open it in its app (hides after a few seconds).
+private struct AppLinkOfferBarView: View {
+    @ObservedObject var tab: BrowserTab
+    var floating: Bool = false
+
+    var body: some View {
+        if let url = tab.appLinkOffer {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.up.forward.app.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                Text("Open \(url.host ?? "this link") in its app?")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Button("Open") { tab.openAppLinkOffer(always: false) }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.accentColor)
+                Button("Always") { tab.openAppLinkOffer(always: true) }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                Button {
+                    tab.appLinkOffer = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .accessibilityLabel("Dismiss")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .modifier(ChromeBannerStyle(floating: floating))
+            .task(id: url) {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if tab.appLinkOffer == url { tab.appLinkOffer = nil }
+            }
+        }
+    }
+}
+
 /// Shown when pop-up blocking stopped a page from sending the tab to another site without a tap.
 private struct BlockedRedirectBarView: View {
     @ObservedObject var tab: BrowserTab
@@ -1643,4 +1851,43 @@ private struct TabSwipePreview: View {
 final class UnobservedOwner<Object: AnyObject>: ObservableObject {
     let object: Object
     init(_ object: Object) { self.object = object }
+}
+
+/// Diagnostics sharing prompt + update prompt alerts for `BrowserView`.
+private struct DiagnosticsAndUpdateAlerts: ViewModifier {
+    @Binding var showDiagnosticsPrompt: Bool
+    @Binding var updatePrompt: UpdateChecker.UpdateInfo?
+    @ObservedObject var updateChecker: UpdateChecker
+    let answerDiagnosticsPrompt: (Bool) -> Void
+    let presentUpdatePromptIfNeeded: (UpdateChecker.UpdateInfo?) -> Void
+
+    private func respond(_ action: UpdateChecker.Action) {
+        updateChecker.handle(action)
+        updatePrompt = nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Help Improve Prisim", isPresented: $showDiagnosticsPrompt) {
+                Button("No Thanks", role: .cancel) { answerDiagnosticsPrompt(false) }
+                Button("Share") { answerDiagnosticsPrompt(true) }
+            } message: {
+                Text("Would you like to share anonymous, privacy-safe diagnostics to help improve Prisim?")
+            }
+            .onReceive(updateChecker.$pendingUpdate) { pending in
+                guard pending != nil else { return }
+                presentUpdatePromptIfNeeded(pending)
+            }
+            .alert(
+                updatePrompt?.title ?? "Update Available",
+                isPresented: Binding(get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }),
+                presenting: updatePrompt
+            ) { _ in
+                Button("Update Now") { respond(.updateNow) }
+                Button("Remind Me Later", role: .cancel) { respond(.remindLater) }
+                Button("Don't Show Again", role: .destructive) { respond(.dontShowAgain) }
+            } message: { info in
+                Text(info.message)
+            }
+    }
 }

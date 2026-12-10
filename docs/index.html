@@ -26,9 +26,9 @@
     "@type": "SoftwareApplication",
     "name": "Prisim Browser for iOS",
     "alternateName": "Prisim",
-    "operatingSystem": "iOS 16.0+",
+    "operatingSystem": "iOS 15.0+",
     "applicationCategory": "BrowserApplication",
-    "softwareVersion": "1.0.2",
+    "softwareVersion": "1.0.3",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "url": "https://alzaden.github.io/PrisimBrowser/",
     "downloadUrl": "https://github.com/Alzaden/PrisimBrowser/releases/latest/download/Prisim.ipa",
@@ -339,6 +339,7 @@
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#install">Sideload</a>
+        <a href="#diagnostics">Diagnostics</a>
         <a href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
         <a href="https://discord.gg/8jyZ5fVtjF" target="_blank" rel="noopener">Discord</a>
       </nav>
@@ -348,17 +349,19 @@
   <main class="container">
     <section class="hero">
       <div>
-        <div class="badge">v1.0.2 · iOS 16.0+ · Open Source (GPLv3) · ~6 MB IPA</div>
+        <div class="badge">v1.0.3 · iOS 15.0+ (iOS 15 Beta) · Open Source (GPLv3) · ~6 MB IPA</div>
         <h1>Prisim Browser for iOS</h1>
         <p class="lead">
-          Mobile Safari looks, real privacy, WebExtensions (iOS 18.4+), a live Task Manager, and Sparkle AI with real Browser Use—or toggle AI off completely.
+          Mobile Safari looks, real privacy, Ad &amp; Tracker Blocker v2, WebExtensions (iOS 18.4+), SponsorBlock, and Spark AI with real Browser Use—or toggle AI off completely.
         </p>
 
         <div class="cta-group">
           <a class="btn btn-primary" href="sidestore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to SideStore</a>
           <a class="btn" href="altstore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to AltStore</a>
-          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/latest/download/Prisim.ipa">Download .ipa</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Liquid-Glass.ipa">Download Liquid Glass (.ipa)</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Old-UI.ipa">Download Old UI (.ipa)</a>
           <a class="btn" href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
+          <a class="btn" href="#diagnostics">Submit Diagnostics</a>
         </div>
 
         <div class="source-box" title="AltStore / SideStore / Feather Source URL">
@@ -383,30 +386,30 @@
         <div class="card">
           <h3>Privacy &amp; Ad Blocking</h3>
           <ul>
-            <li>107,000+ ad &amp; tracker rules (EasyList, EasyPrivacy, Peter Lowe)</li>
-            <li>Auto-rejects cookie consent banners</li>
-            <li>Anti-fingerprinting (screen mask, UTC timezone, canvas/audio noise)</li>
-            <li>WebRTC leak blocking, HTTPS-Only mode &amp; tracking-param stripping</li>
+            <li>Ad &amp; Tracker Blocker v2 with Custom Blocklists &amp; 1-tap Stronger Lists</li>
+            <li>Google Sponsored card hiding, YouTube SPA ad blocking &amp; Anti-Anti-Adblock</li>
+            <li>Auto-rejects cookie consent banners + System DNS Protection</li>
+            <li>Anti-fingerprinting, WebRTC blocking, HTTPS-Only &amp; Privacy-Safe Diagnostics</li>
             <li>Face ID app &amp; Private tab locks, Cookie Manager &amp; Userscripts</li>
           </ul>
         </div>
         <div class="card">
-          <h3>Sparkle AI (Optional)</h3>
+          <h3>Spark AI (Optional)</h3>
           <ul>
-            <li>Real Browser Use: reads the page DOM, clicks, types &amp; scrolls</li>
+            <li>Real Browser Use: reads the semantic tree, clicks, types &amp; scrolls</li>
             <li>Free &amp; local models: Apple On-Device, Ollama, OpenRouter <code>:free</code></li>
             <li>BYO Keychain API keys: DeepSeek, Gemini, Claude, OpenAI &amp; custom OpenAI</li>
             <li>Multi-CLI bridge (<code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>commandcode</code>)</li>
-            <li>Toggle Sparkle AI off completely in Settings</li>
+            <li>Toggle Spark AI off completely in Settings</li>
           </ul>
         </div>
         <div class="card">
           <h3>WebExtensions &amp; Tools</h3>
           <ul>
             <li>WKWebExtension support on iOS 18.4+ (<code>.zip</code>, <code>.xpi</code>, <code>.crx</code>, folder, or URL)</li>
-            <li>Browser Task Manager with live RAM &amp; tab sleeping</li>
-            <li>Background audio playback, Website Dark Mode &amp; On-Device Translation</li>
-            <li>Stacked, 2-column &amp; 4-column Tab Switcher with swipe-to-close</li>
+            <li>YouTube SponsorBlock, Save Page (<code>.webarchive</code> / PDF) &amp; Hide Distracting Items</li>
+            <li>Browser Task Manager, instant tab wake &amp; Background Audio Playback</li>
+            <li>Stacked, 2-column &amp; 4-column Tab Switcher with swipe-to-close &amp; Tab Groups</li>
             <li>10-language localization including RTL Arabic</li>
           </ul>
         </div>
@@ -415,7 +418,7 @@
 
     <section id="screenshots">
       <h2 class="section-title">Screenshots</h2>
-      <p class="section-sub">New in v1.0.2: WebExtensions, a live Task Manager, pausable downloads and a redesigned Tab Switcher, alongside Sparkle AI and granular privacy controls.</p>
+      <p class="section-sub">New in v1.0.3: WebExtensions, a live Task Manager, 1-tap Stronger Filter Lists, SponsorBlock, offline .webarchive/PDF saving, iOS 15.0+ support, and Spark AI.</p>
       <div class="shots">
         <div class="shot">
           <img src="screenshots/task-manager.png" alt="Browser Task Manager with live RAM usage and sleeping tabs" loading="lazy" />
@@ -483,16 +486,40 @@
           <h3>Feather / ESign / TrollStore</h3>
           <ul>
             <li>Add the <code>source.json</code> URL in Feather's Sources tab, or</li>
-            <li>Download <code>Prisim.ipa</code> from <a href="https://github.com/Alzaden/PrisimBrowser/releases/latest" style="text-decoration:underline;">GitHub Releases</a> and import it directly.</li>
+            <li>Download either <code>Liquid Glass</code> or <code>Old UI</code> <code>.ipa</code> from <a href="https://github.com/Alzaden/PrisimBrowser/releases/latest" style="text-decoration:underline;">GitHub Releases</a> and import it directly.</li>
           </ul>
         </div>
         <div class="card">
           <h3>Build from Source</h3>
           <ul>
             <li>Clone <code>Alzaden/PrisimBrowser</code> and open <code>Prisim.xcodeproj</code> in Xcode.</li>
-            <li>Select the <code>Prisim</code> scheme and run on iOS 16.0+.</li>
+            <li>Select the <code>Prisim</code> scheme and run on iOS 15.0+ (iOS 15 is Beta).</li>
           </ul>
         </div>
+      </div>
+    </section>
+
+    <section id="diagnostics">
+      <h2 class="section-title">Submit Diagnostics</h2>
+      <p class="section-sub">
+        Export a report in Prisim (<strong>Settings → Diagnostics → Export Diagnostics</strong>) and upload the <code>.txt</code> file privately to Prisim moderators. Reports contain no browsing history, URLs, cookies, or API keys.
+      </p>
+      <div class="card" style="max-width: 640px;">
+        <form id="diag-form" style="display: flex; flex-direction: column; gap: 14px;">
+          <div>
+            <label for="diag-file" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Diagnostics Report (<code>.txt</code>, max 512 KB)</label>
+            <input id="diag-file" type="file" accept=".txt,text/plain" required style="color: var(--text); font-size: 0.9rem;" />
+          </div>
+          <div>
+            <label for="diag-note" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Optional Note (what happened / device)</label>
+            <textarea id="diag-note" rows="3" maxlength="500" placeholder="e.g. Crash on iOS 15.4.1 when opening a PDF..." style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(0,0,0,0.28); color:var(--text); font:inherit; resize:vertical;"></textarea>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
+            <button class="btn btn-primary" id="diag-submit" type="submit">Send Privately to Mods</button>
+            <a class="btn" href="https://discord.com/channels/1579080632590671996/1580075668807614547" target="_blank" rel="noopener">Or Drop in #diagnostics-drop</a>
+          </div>
+          <p id="diag-status" style="margin:0; font-size:0.88rem; color:var(--muted);"></p>
+        </form>
       </div>
     </section>
 
@@ -522,6 +549,52 @@
             btn.classList.remove('copied');
           }, 1800);
         });
+      });
+    })();
+
+    (function () {
+      // Set this to your deployed Cloudflare Worker URL (from `scripts/diagnostics-worker/`):
+      var DIAGNOSTICS_ENDPOINT = 'https://prisim-diagnostics-relay.h9xh1h28dg147gs87f1463yh.workers.dev';
+      var form = document.getElementById('diag-form');
+      var fileInput = document.getElementById('diag-file');
+      var noteInput = document.getElementById('diag-note');
+      var submitBtn = document.getElementById('diag-submit');
+      var statusEl = document.getElementById('diag-status');
+      if (!form || !fileInput || !submitBtn || !statusEl) return;
+
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        if (!DIAGNOSTICS_ENDPOINT) {
+          statusEl.style.color = '#fbbf24';
+          statusEl.textContent = 'Web relay not deployed yet — please use "Or Drop in #diagnostics-drop" for now.';
+          return;
+        }
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (file.size > 512 * 1024) {
+          statusEl.style.color = '#f87171';
+          statusEl.textContent = 'File is larger than 512 KB.';
+          return;
+        }
+        submitBtn.disabled = true;
+        statusEl.style.color = 'var(--muted)';
+        statusEl.textContent = 'Uploading privately...';
+        try {
+          var body = new FormData();
+          body.append('file', file);
+          body.append('note', (noteInput.value || '').trim());
+          var res = await fetch(DIAGNOSTICS_ENDPOINT, { method: 'POST', body: body });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || ('Upload failed (' + res.status + ')'));
+          statusEl.style.color = '#4ade80';
+          statusEl.textContent = 'Uploaded privately to Prisim moderators. Thank you!';
+          form.reset();
+        } catch (err) {
+          statusEl.style.color = '#f87171';
+          statusEl.textContent = err && err.message ? err.message : 'Upload failed.';
+        } finally {
+          submitBtn.disabled = false;
+        }
       });
     })();
   </script>

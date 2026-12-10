@@ -99,7 +99,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
-        let window = UIWindow(windowScene: windowScene)
+        // Reports shakes (Shake to Undo Close Tab).
+        let window = ShakeDetectingWindow(windowScene: windowScene)
         // Dark until the user picks another appearance in Settings → Customization.
         let storedAppearance = UserDefaults.standard.string(forKey: AppDefaults.appearanceKey) ?? ""
         let appearance = AppAppearance(rawValue: storedAppearance) ?? AppDefaults.appearance

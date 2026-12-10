@@ -10,6 +10,11 @@ import UIKit
 /// - Writes uncaught Objective-C exception stack traces to `Application Support/Prisim/Diagnostics/last_exception.txt`.
 /// - Builds a readable `.txt` report on demand (`exportReportFile`).
 ///
+/// - Persists every redacted event to `Application Support/Prisim/Diagnostics/events.log` (capped at ~250 KB) so
+///   events survive crashes and relaunches across the 24-hour upload window.
+/// - With the user's explicit opt-in (first-launch prompt or Settings), uploads the redacted report to the Prisim
+///   diagnostics relay at most once every 24 hours, and sends a single anonymous accepted / declined status ping.
+///
 /// **Never** record browsing history, URLs, page titles, cookies, API keys or tokens here. Every message is still
 /// passed through `redact(_:)`, which strips anything URL-shaped, as a second line of defence.
 final class DiagnosticsManager: @unchecked Sendable {
@@ -17,6 +22,16 @@ final class DiagnosticsManager: @unchecked Sendable {
 
     static let enabledKey = "ag_diagnosticsEnabled"
     static let enabledDefault = true
+
+    /// "accepted" / "declined" answer to "share anonymous diagnostics"; missing until the user answers.
+    static let shareConsentKey = "ag_diagnosticsShareConsent"
+    static let lastUploadKey = "lastDiagnosticsUploadAt"
+    private static let windowStatsKey = "ag_diagnosticsWindowStats"
+    private static let updatePromptStateKey = "ag_diagnosticsUpdatePromptState"
+    static let relayURL = URL(string: "https://prisim-diagnostics-relay.h9xh1h28dg147gs87f1463yh.workers.dev")!
+    static let uploadInterval: TimeInterval = 86_400
+    private static let maxEventLogBytes = 250 * 1024
+    private static let maxReportLogLines = 600
 
     private static let maxEvents = 200
     private static let maxOSLogEntries = 250
@@ -58,8 +73,24 @@ final class DiagnosticsManager: @unchecked Sendable {
     private(set) var previousExit: PreviousExit = .unknown
     private let logger = Logger(subsystem: DiagnosticsManager.subsystem, category: "Diagnostics")
     private var observers: [NSObjectProtocol] = []
+    /// Serial queue for `events.log` appends / rotation (never blocks the caller).
+    private let fileQueue = DispatchQueue(label: "com.alzaden.prisim.diagnostics.file", qos: .utility)
+    private var memorySampleTimer: Timer?
+    private var isUploading = false
+
+    /// Builds the non-sensitive subsystem snapshot for the automatic 24-hour report. Set by `BrowserView` once its
+    /// managers exist (main actor only).
+    var healthProvider: (@MainActor () -> SubsystemHealth)?
 
     private init() {}
+
+    enum ShareConsent: String {
+        case accepted, declined
+    }
+
+    var shareConsent: ShareConsent? {
+        UserDefaults.standard.string(forKey: Self.shareConsentKey).flatMap(ShareConsent.init(rawValue:))
+    }
 
     var isEnabled: Bool {
         let defaults = UserDefaults.standard
@@ -75,6 +106,9 @@ final class DiagnosticsManager: @unchecked Sendable {
     }
 
     static var lastExceptionURL: URL { diagnosticsDirectory.appendingPathComponent("last_exception.txt") }
+
+    /// Redacted event lines, appended as they're recorded (rotated at ~250 KB).
+    static var eventLogURL: URL { diagnosticsDirectory.appendingPathComponent("events.log") }
 
     /// Session marker: `active <unix time>` while in the foreground, `clean` after background / terminate,
     /// missing when unknown (first launch, diagnostics off, or cleared). A file rather than `UserDefaults`: a
@@ -107,16 +141,20 @@ final class DiagnosticsManager: @unchecked Sendable {
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.record("App entered background", category: "Lifecycle")
             self?.setSessionActive(false)
+            self?.stopMemorySampling()
         })
         observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.setSessionActive(true)
             self?.record("App entering foreground", category: "Lifecycle")
+            self?.startMemorySampling()
+            Task { @MainActor in await self?.autoUploadIfDue() }
         })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.record("App will terminate", category: "Lifecycle")
             self?.setSessionActive(false)
         })
         observers.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.updateWindowStats { $0.memoryWarnings += 1 }
             self?.record("Memory warning (footprint \(Self.formatBytes(Self.memoryFootprint())))", level: .warning, category: "Lifecycle")
         })
 
@@ -128,6 +166,88 @@ final class DiagnosticsManager: @unchecked Sendable {
         }
         record("App launched (\(Self.appVersionString), iOS \(UIDevice.current.systemVersion))", category: "Lifecycle")
         setSessionActive(true)
+        startMemorySampling()
+    }
+
+    // MARK: - Memory sampling (peak phys_footprint for the 24-hour window)
+
+    /// A `task_info` call every 30 s while in the foreground (microseconds of work; no allocations to speak of).
+    private func startMemorySampling() {
+        let start = { [weak self] in
+            guard let self, self.memorySampleTimer == nil else { return }
+            self.sampleMemory()
+            let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.sampleMemory() }
+            timer.tolerance = 10
+            RunLoop.main.add(timer, forMode: .common)
+            self.memorySampleTimer = timer
+        }
+        if Thread.isMainThread { start() } else { DispatchQueue.main.async(execute: start) }
+    }
+
+    private func stopMemorySampling() {
+        sampleMemory()
+        memorySampleTimer?.invalidate()
+        memorySampleTimer = nil
+    }
+
+    private func sampleMemory() {
+        guard isEnabled else { return }
+        let footprint = Self.memoryFootprint()
+        guard footprint > 0 else { return }
+        lock.lock()
+        let peak = cachedPeakFootprint
+        lock.unlock()
+        guard footprint > peak else { return }
+        updateWindowStats { $0.peakFootprint = max($0.peakFootprint, footprint) }
+    }
+
+    // MARK: - 24-hour window stats (persisted in UserDefaults; reset after each successful upload)
+
+    struct WindowStats {
+        var peakFootprint: Int64 = 0
+        var memoryWarnings = 0
+        var contentProcessTerminations = 0
+        var windowStart: Date?
+    }
+
+    private var cachedPeakFootprint: Int64 = 0
+
+    var windowStats: WindowStats {
+        let dict = UserDefaults.standard.dictionary(forKey: Self.windowStatsKey) ?? [:]
+        var stats = WindowStats()
+        stats.peakFootprint = (dict["peakFootprint"] as? NSNumber)?.int64Value ?? 0
+        stats.memoryWarnings = (dict["memoryWarnings"] as? NSNumber)?.intValue ?? 0
+        stats.contentProcessTerminations = (dict["contentProcessTerminations"] as? NSNumber)?.intValue ?? 0
+        stats.windowStart = (dict["windowStart"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        return stats
+    }
+
+    private func updateWindowStats(_ update: (inout WindowStats) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        var stats = windowStats
+        if stats.windowStart == nil { stats.windowStart = Date() }
+        update(&stats)
+        cachedPeakFootprint = stats.peakFootprint
+        UserDefaults.standard.set([
+            "peakFootprint": NSNumber(value: stats.peakFootprint),
+            "memoryWarnings": NSNumber(value: stats.memoryWarnings),
+            "contentProcessTerminations": NSNumber(value: stats.contentProcessTerminations),
+            "windowStart": NSNumber(value: (stats.windowStart ?? Date()).timeIntervalSince1970),
+        ], forKey: Self.windowStatsKey)
+    }
+
+    private func resetWindowStats() {
+        lock.lock()
+        cachedPeakFootprint = 0
+        UserDefaults.standard.removeObject(forKey: Self.windowStatsKey)
+        lock.unlock()
+    }
+
+    /// Latest in-app update prompt state ("shown 1.0.5", "update_now 1.0.5", …) for the report.
+    func noteUpdatePromptState(_ state: String) {
+        UserDefaults.standard.set("\(Self.redact(state)) at \(Self.timestampFormatter.string(from: Date()))", forKey: Self.updatePromptStateKey)
+        record("Update prompt: \(state)", category: "Update")
     }
 
     /// Writes the session marker file (only while diagnostics is on; turning it off removes the marker).
@@ -164,10 +284,50 @@ final class DiagnosticsManager: @unchecked Sendable {
         case .warning: logger.warning("[\(category, privacy: .public)] \(clean, privacy: .public)")
         case .error: logger.error("[\(category, privacy: .public)] \(clean, privacy: .public)")
         }
+        let event = Event(date: Date(), level: level, category: category, message: clean)
         lock.lock()
-        events.append(Event(date: Date(), level: level, category: category, message: clean))
+        events.append(event)
         if events.count > Self.maxEvents { events.removeFirst(events.count - Self.maxEvents) }
         lock.unlock()
+        appendToEventLog(Self.line(for: event))
+    }
+
+    private static func line(for event: Event) -> String {
+        "\(timestampFormatter.string(from: event.date)) [\(event.level.rawValue)] [\(event.category)] \(event.message)"
+    }
+
+    /// Appends one line to `events.log`; past ~250 KB the oldest half is dropped (cut at a line boundary).
+    private func appendToEventLog(_ line: String) {
+        fileQueue.async {
+            let fm = FileManager.default
+            let url = Self.eventLogURL
+            guard let data = (line.replacingOccurrences(of: "\n", with: " ") + "\n").data(using: .utf8) else { return }
+            if !fm.fileExists(atPath: url.path) {
+                try? fm.createDirectory(at: Self.diagnosticsDirectory, withIntermediateDirectories: true)
+                fm.createFile(atPath: url.path, contents: nil)
+            }
+            guard let handle = try? FileHandle(forWritingTo: url) else { return }
+            handle.seekToEndOfFile()
+            handle.write(data)
+            let size = handle.offsetInFile
+            try? handle.close()
+            guard size > UInt64(Self.maxEventLogBytes),
+                  let existing = try? Data(contentsOf: url) else { return }
+            var tail = existing.suffix(Self.maxEventLogBytes / 2)
+            if let newline = tail.firstIndex(of: UInt8(ascii: "\n")) {
+                tail = tail[tail.index(after: newline)...]
+            }
+            try? Data(tail).write(to: url, options: .atomic)
+        }
+    }
+
+    /// The last `maxReportLogLines` lines of `events.log` (events from this and earlier sessions).
+    private func persistedEventLines() -> [String] {
+        fileQueue.sync {
+            guard let text = try? String(contentsOf: Self.eventLogURL, encoding: .utf8) else { return [] }
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            return Array(lines.suffix(Self.maxReportLogLines))
+        }
     }
 
     func recordError(_ message: String, category: String) {
@@ -232,6 +392,8 @@ final class DiagnosticsManager: @unchecked Sendable {
     func recordContentProcessTermination(frontmost: Bool, crashesInLast30s: Int, willReload: Bool) {
         guard isEnabled else { return }
         updateCounters { $0.contentProcessTerminations += 1 }
+        updateWindowStats { $0.contentProcessTerminations += 1 }
+        sampleMemory()
         record(
             "Web content process terminated (\(frontmost ? "visible" : "background") tab, \(crashesInLast30s) in 30 s, "
                 + "\(willReload ? "reloading" : "not reloading"), footprint \(Self.formatBytes(Self.memoryFootprint())))",
@@ -295,6 +457,135 @@ final class DiagnosticsManager: @unchecked Sendable {
         return false
     }
 
+    // MARK: - Opt-in sharing (status ping + 24-hour auto-upload)
+
+    /// "Share": turns diagnostics on, sends one anonymous "accepted" status ping and starts the 24-hour window
+    /// (the first automatic report goes out 24 hours later, so it covers a full day of events).
+    @MainActor
+    func acceptSharing() {
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: Self.enabledKey)
+        defaults.set(ShareConsent.accepted.rawValue, forKey: Self.shareConsentKey)
+        if defaults.object(forKey: Self.lastUploadKey) == nil {
+            defaults.set(Date(), forKey: Self.lastUploadKey)
+        }
+        enabledDidChange(true)
+        record("Diagnostics sharing accepted", category: "Diagnostics")
+        sendStatusPing(.accepted)
+    }
+
+    /// "No Thanks": turns diagnostics off locally and sends a single anonymous "declined" status ping.
+    @MainActor
+    func declineSharing() {
+        let defaults = UserDefaults.standard
+        record("Diagnostics sharing declined", category: "Diagnostics")
+        defaults.set(false, forKey: Self.enabledKey)
+        defaults.set(ShareConsent.declined.rawValue, forKey: Self.shareConsentKey)
+        defaults.removeObject(forKey: Self.lastUploadKey)
+        enabledDidChange(false)
+        sendStatusPing(.declined)
+    }
+
+    /// App / OS identification shared by every relay payload (no identifiers, no user data).
+    static var anonymousDeviceFields: [String: String] {
+        let info = Bundle.main.infoDictionary
+        return [
+            "appVersion": info?["CFBundleShortVersionString"] as? String ?? "?",
+            "build": info?["CFBundleVersion"] as? String ?? "?",
+            "iosVersion": UIDevice.current.systemVersion,
+            "deviceModel": deviceModelIdentifier,
+        ]
+    }
+
+    private func sendStatusPing(_ consent: ShareConsent) {
+        var payload = Self.anonymousDeviceFields
+        payload["type"] = "diagnostics_status"
+        payload["status"] = consent.rawValue
+        Self.postJSON(payload)
+    }
+
+    /// Ephemeral session: no cookies, cache or credentials are stored or sent.
+    static let relaySession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config)
+    }()
+
+    /// Fire-and-forget JSON POST to the relay (status pings, update telemetry).
+    static func postJSON(_ payload: [String: String]) {
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var request = URLRequest(url: relayURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let kind = payload["type"] ?? "ping"
+        relaySession.dataTask(with: request) { _, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error != nil || !(200..<300).contains(status) {
+                DiagnosticsManager.shared.record("Relay \(kind) failed (HTTP \(status))", level: .warning, category: "Diagnostics")
+            }
+        }.resume()
+    }
+
+    /// On launch and every return to the foreground: when sharing was accepted, logging is on and 24 hours have
+    /// passed since `lastDiagnosticsUploadAt`, uploads the redacted report. The timestamp only advances on a 2xx.
+    @MainActor
+    func autoUploadIfDue() async {
+        let defaults = UserDefaults.standard
+        var force = false
+        #if DEBUG
+        // `-AGForceDiagnosticsUpload YES`: upload now (still requires accepted sharing).
+        force = defaults.bool(forKey: "AGForceDiagnosticsUpload")
+        #endif
+        guard isEnabled, shareConsent == .accepted, !isUploading, let healthProvider else { return }
+        let last = defaults.object(forKey: Self.lastUploadKey) as? Date
+        if let last, !force, Date().timeIntervalSince(last) < Self.uploadInterval { return }
+        if last == nil, !force {
+            // Accepted before a timestamp existed: start the window now.
+            defaults.set(Date(), forKey: Self.lastUploadKey)
+            return
+        }
+        isUploading = true
+        defer { isUploading = false }
+
+        guard let fileURL = await exportReportFile(health: healthProvider(), logExport: false),
+              let report = try? Data(contentsOf: fileURL) else { return }
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+
+        let boundary = "PrisimBoundary-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ string: String) { body.append(Data(string.utf8)) }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"note\"\r\n\r\n")
+        append("Auto 24h Report\r\n")
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n")
+        append("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+        body.append(report)
+        append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(url: Self.relayURL)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        do {
+            let (_, response) = try await Self.relaySession.upload(for: request, from: body)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(status) {
+                defaults.set(Date(), forKey: Self.lastUploadKey)
+                resetWindowStats()
+                record("Uploaded 24-hour diagnostics report (\(report.count / 1024) KB)", category: "Diagnostics")
+            } else {
+                record("24-hour diagnostics upload failed (HTTP \(status))", level: .warning, category: "Diagnostics")
+            }
+        } catch {
+            record("24-hour diagnostics upload failed: \((error as NSError).domain) \((error as NSError).code)", level: .warning, category: "Diagnostics")
+        }
+    }
+
     // MARK: - Clear
 
     /// Wipes the ring buffer, `Application Support/Prisim/Diagnostics/`, cached exported reports in tmp, and the
@@ -304,8 +595,10 @@ final class DiagnosticsManager: @unchecked Sendable {
         events.removeAll()
         webCounters = WebCounters()
         lock.unlock()
+        resetWindowStats()
+        UserDefaults.standard.removeObject(forKey: Self.updatePromptStateKey)
         let fm = FileManager.default
-        try? fm.removeItem(at: Self.diagnosticsDirectory)
+        fileQueue.sync { try? fm.removeItem(at: Self.diagnosticsDirectory) }
         let tmp = fm.temporaryDirectory
         if let files = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
             for file in files where file.lastPathComponent.hasPrefix("prisim-diagnostics-") && file.pathExtension == "txt" {
@@ -331,16 +624,21 @@ final class DiagnosticsManager: @unchecked Sendable {
         var customBlocklists: [String] = []
         var downloads: [String] = []
         var webExtensions: [String] = []
+        var userscripts: [String] = []
         var tabs: [String] = []
     }
 
     /// Writes `tmp/prisim-diagnostics-<timestamp>.txt` and returns its URL.
     @MainActor
-    func exportReportFile(health: SubsystemHealth) async -> URL? {
+    func exportReportFile(health: SubsystemHealth, logExport: Bool = true) async -> URL? {
         let header = Self.headerLines()
-        let events = recentEvents
+        let inMemoryEvents = recentEvents
         let previous = previousExit
+        let stats = windowStats
         let osLog = await Task.detached(priority: .userInitiated) { Self.recentOSLogLines() }.value
+        let storage = await StorageInspector.compute()
+        let persisted = await Task.detached(priority: .userInitiated) { self.persistedEventLines() }.value
+        let eventLines = persisted.isEmpty ? inMemoryEvents.map(Self.line(for:)) : persisted
 
         var lines: [String] = []
         lines.append("Prisim Diagnostics Report")
@@ -359,6 +657,28 @@ final class DiagnosticsManager: @unchecked Sendable {
             lines.append("Last uncaught exception: none recorded")
         }
         lines.append("")
+        lines.append("== Diagnostics Sharing ==")
+        lines.append("Share consent: \(shareConsent?.rawValue ?? "not answered")")
+        if let last = UserDefaults.standard.object(forKey: Self.lastUploadKey) as? Date {
+            lines.append("Window start / last upload: \(Self.timestampFormatter.string(from: last))")
+        }
+        lines.append("Latest update prompt: \(UserDefaults.standard.string(forKey: Self.updatePromptStateKey) ?? "none")")
+        lines.append("")
+        lines.append("== Tab & Memory Health ==")
+        if let start = stats.windowStart {
+            lines.append("Window since: \(Self.timestampFormatter.string(from: start))")
+        }
+        lines.append("Peak phys_footprint: \(Self.formatBytes(max(stats.peakFootprint, Self.memoryFootprint())))")
+        lines.append("Memory warnings: \(stats.memoryWarnings)")
+        lines.append("Web content process terminations: \(stats.contentProcessTerminations)")
+        lines.append(contentsOf: health.tabs)
+        lines.append("")
+        lines.append("== Storage Breakdown ==")
+        lines.append("Website Cache: \(StorageInspector.format(storage.websiteCache))")
+        lines.append("Compiled Blocker Rules: \(StorageInspector.format(storage.compiledBlockerRules))")
+        lines.append("Downloads: \(StorageInspector.format(storage.downloads))")
+        lines.append("Tab Previews: \(StorageInspector.format(storage.tabPreviews))")
+        lines.append("")
         lines.append("== Feature Flags ==")
         lines.append(contentsOf: Self.featureFlagLines())
         lines.append("")
@@ -371,16 +691,14 @@ final class DiagnosticsManager: @unchecked Sendable {
         lines.append(contentsOf: health.downloads.map { "  " + Self.redact($0) })
         lines.append("Web Extensions:")
         lines.append(contentsOf: health.webExtensions.map { "  " + Self.redact($0) })
-        lines.append("Tabs:")
-        lines.append(contentsOf: health.tabs.map { "  " + $0 })
+        lines.append("Userscripts:")
+        lines.append(contentsOf: health.userscripts.map { "  " + Self.redact($0) })
         lines.append("Web Compatibility:")
         lines.append(contentsOf: webCompatLines().map { "  " + Self.redact($0) })
         lines.append("")
-        lines.append("== Recent App Events (\(events.count)) ==")
+        lines.append("== Recent App Events (\(eventLines.count), persisted across sessions) ==")
         if !isEnabled { lines.append("(Diagnostics logging is off: no new events are recorded.)") }
-        for event in events {
-            lines.append("\(Self.timestampFormatter.string(from: event.date)) [\(event.level.rawValue)] [\(event.category)] \(event.message)")
-        }
+        lines.append(contentsOf: eventLines)
         lines.append("")
         lines.append("== System Log (Prisim, last 10 minutes) ==")
         lines.append(contentsOf: osLog)
@@ -390,7 +708,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("prisim-diagnostics-\(stamp).txt")
         do {
             try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
-            record("Exported diagnostics report", category: "Diagnostics")
+            if logExport { record("Exported diagnostics report", category: "Diagnostics") }
             return url
         } catch {
             recordError("Failed to write diagnostics report: \(error.localizedDescription)", category: "Diagnostics")
@@ -430,7 +748,9 @@ final class DiagnosticsManager: @unchecked Sendable {
     private static let featureFlagKeys = [
         "ag_liquidGlassEnabled", "ag_bottomBarEnabled", "ag_ubolEnabled", "ag_ubolMode", "ag_blockAnnoyances",
         "ag_cookieBannerMode", "ag_disableInputAutoZoom", "ag_pullToRefresh", "ag_startupBehavior", "ag_aiEnabled",
-        "ag_lockApp", "ag_lockPrivateTabs", enabledKey,
+        "ag_lockApp", "ag_lockPrivateTabs", enabledKey, shareConsentKey,
+        "ag_dataSaverEnabled", "ag_dataSaverDisableJS", "ag_lowPowerModeEnabled", "ag_httpsOnly",
+        "ag_proxyRelayEnabled", "ag_blockThirdPartyFonts", "ag_blockPingBeacons", "ag_allowExtensionsInPrivate",
     ]
 
     private static func featureFlagLines() -> [String] {
@@ -567,4 +887,45 @@ private func prisimUncaughtExceptionHandler(_ exception: NSException) {
     let url = DiagnosticsManager.lastExceptionURL
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? text.write(to: url, atomically: true, encoding: .utf8)
+}
+
+// MARK: - Subsystem snapshot (shared by Settings → Export Diagnostics and the 24-hour auto-report)
+
+extension DiagnosticsManager.SubsystemHealth {
+    /// Counts, states and extension names / versions only: no tab URLs or titles, list sources or file names.
+    @MainActor
+    static func collect(
+        tabManager: BrowserTabManager,
+        contentBlocker: ContentBlockerManager,
+        userscriptManager: UserscriptManager,
+        downloadManager: DownloadManager
+    ) -> Self {
+        var health = Self()
+        health.filterLists = contentBlocker.diagnosticsFilterListLines
+        let custom = contentBlocker.customBlocklists
+        health.customBlocklists = custom.diagnosticsLines
+        health.customBlocklists.insert(
+            "Status: \(custom.status.ruleCount) rules, \(custom.status.truncated) truncated, error: \(custom.status.error ?? "none")",
+            at: 0
+        )
+        health.downloads = downloadManager.diagnosticsLines
+        let extensions = WebExtensionManager.shared
+        health.webExtensions = extensions.diagnosticsLines
+        for item in extensions.extensions where item.isEnabled {
+            let name = String(item.name.prefix(60))
+            let version = item.version.isEmpty ? "?" : String(item.version.prefix(20))
+            let error = extensions.loadErrors[item.id] == nil ? "" : " — load error"
+            health.webExtensions.append("Enabled: \(name) v\(version)\(error)")
+        }
+        let scripts = userscriptManager.scripts
+        health.userscripts = ["Installed: \(scripts.count) (\(scripts.filter(\.isEnabled).count) enabled)"]
+        let tabs = tabManager.tabs
+        let privateCount = tabs.filter(\.isPrivate).count
+        let sleeping = tabs.filter(\.isSleeping).count
+        health.tabs = [
+            "Tabs: \(tabs.count) total, \(tabs.count - privateCount) regular, \(privateCount) private",
+            "Awake: \(tabs.count - sleeping), sleeping: \(sleeping), liveTabLimit: \(BrowserTabManager.liveTabLimit)",
+        ]
+        return health
+    }
 }

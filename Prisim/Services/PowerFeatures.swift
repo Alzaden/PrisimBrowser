@@ -331,11 +331,109 @@ enum OfflinePageSaver {
         top.present(sheet, animated: true)
     }
 
-    private static func presentAlert(title: String, message: String) {
+    static func presentAlert(title: String, message: String) {
         guard let top = topViewController else { return }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         top.present(alert, animated: true)
+    }
+}
+
+// MARK: - Time Machine & Capture Page
+
+/// Page Tools → **Time Machine**: the Internet Archive's Wayback Machine snapshots of the current page, in a new tab.
+@MainActor
+enum TimeMachine {
+    static func archiveURL(for pageURL: URL?) -> URL? {
+        guard let pageURL, let scheme = pageURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        return URL(string: "https://web.archive.org/web/*/" + pageURL.absoluteString)
+    }
+
+    static func open(for tab: BrowserTab) {
+        guard let url = archiveURL(for: tab.liveWebView?.url ?? URL(string: tab.urlString)) else { return }
+        tab.tabManager?.addTab(url: url, isPrivate: tab.isPrivate)
+    }
+}
+
+/// Page Tools → **Capture Page**: the whole page (not just the visible part) as a PDF or a PNG image, handed to the
+/// Share Sheet. Files go to a temporary folder that's emptied before each capture, so nothing accumulates.
+@MainActor
+enum PageCapture {
+    enum Format { case pdf, png }
+
+    /// PNG height cap (points). A taller page is cut off here: at 3x scale this is already ~30,000 px.
+    static let maxSnapshotHeight: CGFloat = 10_000
+    /// Upper bound on the decoded bitmap (pixels, 4 bytes each ≈ 100 MB), so a capture never risks a Jetsam kill on
+    /// 3 GB devices. The snapshot is rendered at a lower scale when the page would exceed it.
+    static let maxSnapshotPixels: CGFloat = 25_000_000
+
+    static func canCapture(_ tab: BrowserTab) -> Bool {
+        OfflinePageSaver.canSave(tab)
+    }
+
+    static func capture(_ format: Format, from tab: BrowserTab) {
+        guard canCapture(tab), let webView = tab.liveWebView else { return }
+        let base = OfflinePageSaver.filename(title: webView.title, url: webView.url, ext: format == .pdf ? "pdf" : "png")
+        Task { @MainActor in
+            do {
+                let data: Data
+                switch format {
+                case .pdf:
+                    // No rect: WebKit renders the entire page content.
+                    data = try await webView.pdf(configuration: WKPDFConfiguration())
+                case .png:
+                    data = try await pngSnapshot(of: webView)
+                }
+                let file = try writeTemporary(data, named: base)
+                DiagnosticsManager.shared.record("Captured page (\(format == .pdf ? "pdf" : "png"), \(data.count / 1024) KB)", category: "Downloads")
+                OfflinePageSaver.presentShareSheet(for: file)
+            } catch {
+                DiagnosticsManager.shared.recordError("Capture page failed: \(error.localizedDescription)", category: "Downloads")
+                OfflinePageSaver.presentAlert(title: String(localized: "Couldn't Capture Page"), message: error.localizedDescription)
+            }
+        }
+    }
+
+    private struct CaptureError: LocalizedError {
+        var errorDescription: String? { String(localized: "The page couldn't be rendered as an image.") }
+    }
+
+    private static func pngSnapshot(of webView: WKWebView) async throws -> Data {
+        let scrollView = webView.scrollView
+        let contentSize = scrollView.contentSize
+        let width = max(contentSize.width, 1)
+        let height = min(max(contentSize.height, 1), maxSnapshotHeight)
+        // The snapshot rect is in the web view's coordinates: map the top of the content (whatever the scroll offset).
+        let rect = webView.convert(CGRect(x: 0, y: 0, width: width, height: height), from: scrollView)
+        let screenScale = webView.window?.screen.scale ?? UIScreen.main.scale
+        let pixels = width * height * screenScale * screenScale
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = rect
+        configuration.afterScreenUpdates = true
+        if pixels > maxSnapshotPixels {
+            // `snapshotWidth` scales the whole image (height follows the rect's aspect ratio).
+            configuration.snapshotWidth = NSNumber(value: Double(width * (maxSnapshotPixels / pixels).squareRoot()))
+        }
+        let image: UIImage = try await withCheckedThrowingContinuation { continuation in
+            webView.takeSnapshot(with: configuration) { image, error in
+                if let image {
+                    continuation.resume(returning: image)
+                } else {
+                    continuation.resume(throwing: error ?? CaptureError())
+                }
+            }
+        }
+        guard let data = autoreleasepool(invoking: { image.pngData() }) else { throw CaptureError() }
+        return data
+    }
+
+    private static func writeTemporary(_ data: Data, named name: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PageCaptures", isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(name)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
     }
 }
 

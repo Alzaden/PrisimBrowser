@@ -48,6 +48,22 @@ final class BookmarksManager: ObservableObject {
         }
     }
 
+    /// Adds a bookmark unless the URL is already bookmarked; returns the (new or existing) item.
+    @discardableResult
+    func addBookmark(title: String, urlString: String) -> BookmarkItem {
+        let norm = normalize(urlString)
+        if let existing = bookmarks.first(where: { normalize($0.urlString) == norm }) { return existing }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = BookmarkItem(
+            id: UUID(),
+            title: cleanTitle.isEmpty ? (URL(string: urlString)?.host ?? urlString) : cleanTitle,
+            urlString: urlString,
+            createdAt: Date()
+        )
+        bookmarks.insert(item, at: 0)
+        return item
+    }
+
     func delete(at offsets: IndexSet) {
         bookmarks.remove(atOffsets: offsets)
     }
@@ -596,6 +612,14 @@ final class SiteSettingsManager: ObservableObject {
 
     func allowsPopups(forHost rawHost: String, isPrivate: Bool = false) -> Bool {
         config(forHost: rawHost, isPrivate: isPrivate).popups != .deny
+    }
+
+    /// True when the site has its own saved settings (Website Settings), which take precedence over global modes
+    /// such as Data Saver's Disable JavaScript.
+    func hasExplicitConfig(forHost rawHost: String, isPrivate: Bool = false) -> Bool {
+        let host = Self.normalize(rawHost)
+        if isPrivate, privateSiteConfigs[host] != nil { return true }
+        return siteConfigs[host] != nil
     }
 
     func isJavaScriptEnabled(forHost rawHost: String, isPrivate: Bool = false) -> Bool {
