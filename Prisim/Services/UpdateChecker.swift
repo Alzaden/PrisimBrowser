@@ -73,7 +73,12 @@ final class UpdateChecker: ObservableObject {
         if info != nil { defaults.set(Date(), forKey: Self.lastCheckKey) }
 
         if force {
-            // Visual check in the Simulator: always show something, even offline.
+            // Visual check in the Simulator: always show something, even offline. A remote version that isn't
+            // newer than this build (e.g. source.json not bumped yet) would read "1.0.3 Is Available… you're on
+            // 1.0.4", so fall back to a placeholder newer version then.
+            let info = info.flatMap {
+                Self.isVersion($0.latestVersion, newerThan: Self.currentVersion) ? $0 : nil
+            }
             let latest = info?.latestVersion ?? "99.0.0"
             pendingUpdate = UpdateInfo(
                 latestVersion: latest,
