@@ -30,7 +30,7 @@ enum BrowsingDataTimeRange: String, CaseIterable, Identifiable {
 @MainActor
 enum BrowsingDataCleaner {
     /// Removes website data of every type (cookies, storage, caches, service workers...) modified since
-    /// `cutoff`, plus the app's own URL cache, shared cookies and history entries from that period.
+    /// `cutoff`, plus the app's own URL cache, shared cookies, history entries and Privacy Report days from that period.
     /// Mayo chats, downloads and site settings are only removed by "All Time" (see `BrowserSettingsView`).
     static func clear(since cutoff: Date, historyManager: HistoryManager) async {
         let store = WKWebsiteDataStore.default()
@@ -38,6 +38,8 @@ enum BrowsingDataCleaner {
         HTTPCookieStorage.shared.removeCookies(since: cutoff)
         URLCache.shared.removeCachedResponses(since: cutoff)
         historyManager.removeEntries(since: cutoff)
+        // Start Page Privacy Report: its per-day tracker hosts were never cleared with the rest.
+        PrivacyReportStore.shared.removeData(since: cutoff)
     }
 }
 

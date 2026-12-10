@@ -1938,6 +1938,8 @@ final class BrowserTabManager: ObservableObject {
         let title: String
         let index: Int
         let interactionState: Any?
+        /// The Tab Group it was in (nil: ungrouped), so Reopen Closed Tab puts it back there.
+        var groupID: UUID? = nil
     }
 
     /// Most recently closed last; capped at `closedTabLimit`.
@@ -2181,14 +2183,14 @@ final class BrowserTabManager: ObservableObject {
         pane == .primary ? splitPrimaryTabID : splitSecondaryTabID
     }
 
-    /// Pairs the visible tab (top / left) with another open tab of the same kind (bottom / right), which gets focus.
-    /// Regular and Private tabs never share the screen: a mismatched pair is refused.
+    /// Pairs the visible tab (top / left) with another open tab of the same space (bottom / right), which gets focus.
+    /// Regular and Private tabs, or tabs of different Tab Groups, never share the screen: such a pair is refused.
     @discardableResult
     func openSplitView(with existingTabID: UUID) -> Bool {
         let current = activeTab
         guard existingTabID != current.id,
               let other = tabs.first(where: { $0.id == existingTabID }),
-              other.isPrivate == current.isPrivate else { return false }
+              other.space == current.space else { return false }
         if isSplitViewActive, let pane = splitPane(of: existingTabID) {
             focusSplitPane(pane)
             return true
@@ -2324,8 +2326,9 @@ final class BrowserTabManager: ObservableObject {
         sleepIdleTabs()
     }
 
-    /// `activeTabID` moved: a paired tab only shifts focus; any other tab of the same kind takes the place of the
-    /// focused pane (a link opened in a new tab, a tab picked in the overview); a tab of the other kind ends Split View.
+    /// `activeTabID` moved: a paired tab only shifts focus; any other tab of the same space takes the place of the
+    /// focused pane (a link opened in a new tab, a tab picked in the overview); a tab of the other kind, or of
+    /// another Tab Group (switching groups), ends Split View, so a pane of the group being left never stays on screen.
     private func syncSplitPairWithActiveTab(leaving oldID: UUID) {
         guard isSplitViewActive else { return }
         if let pane = splitPane(of: activeTabID) {
@@ -2335,7 +2338,7 @@ final class BrowserTabManager: ObservableObject {
         guard let new = tabs.first(where: { $0.id == activeTabID }) else { return }
         let replacedPane = splitPane(of: oldID) ?? focusedSplitPane
         let stayingID = tabID(for: replacedPane == .primary ? .secondary : .primary)
-        guard let staying = tabs.first(where: { $0.id == stayingID }), staying.isPrivate == new.isPrivate else {
+        guard let staying = tabs.first(where: { $0.id == stayingID }), staying.space == new.space else {
             clearSplitState()
             return
         }
@@ -2478,6 +2481,9 @@ final class BrowserTabManager: ObservableObject {
             return
         }
         tab.lastActiveAt = Date()
+        // Open in Background: same Tab Group as the page it came from, like a link opened in the foreground
+        // (`insertAndActivate`); it used to land in the ungrouped tabs.
+        if !tab.isPrivate, let group = parent?.groupID { tab.groupID = group }
         if let parent, let idx = tabs.firstIndex(where: { $0.id == parent.id }) {
             tabs.insert(tab, at: idx + 1)
         } else {
@@ -2604,6 +2610,12 @@ final class BrowserTabManager: ObservableObject {
         guard changed else { return }
         objectWillChange.send()
         sessionStore.scheduleSave(for: self)
+        // A Split View pane moved to another Tab Group: the pair would span two groups, so it ends (both tabs stay
+        // open; the focused one stays visible).
+        if isSplitViewActive, let primary = splitPrimaryTab, let secondary = splitSecondaryTab,
+           primary.space != secondary.space {
+            closeSplitView()
+        }
     }
 
     /// Closes every tab of a space. The visible tab moves to another space (or a fresh Start Page tab).
@@ -2759,7 +2771,8 @@ extension BrowserTabManager {
         guard !tab.isPrivate, let url = tab.restorableURL,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" || url.isFileURL else { return }
         var stack = recentlyClosedTabs
-        stack.append(ClosedTab(url: url, title: tab.title, index: index, interactionState: tab.currentInteractionState))
+        stack.append(ClosedTab(url: url, title: tab.title, index: index, interactionState: tab.currentInteractionState,
+                               groupID: tab.groupID))
         if stack.count > Self.closedTabLimit { stack.removeFirst(stack.count - Self.closedTabLimit) }
         recentlyClosedTabs = stack
     }
@@ -2772,6 +2785,9 @@ extension BrowserTabManager {
         let tab = BrowserTab(initialURL: closed.url, isPrivate: false, deferInitialLoad: true)
         tab.title = closed.title
         tab.savedInteractionState = closed.interactionState
+        // Back into its Tab Group if that still exists (it used to come back ungrouped, and so, in Split View with a
+        // grouped pair, ended Duo instead of taking the focused pane).
+        if let group = closed.groupID, tabGroups.contains(where: { $0.id == group }) { tab.groupID = group }
         tab.tabManager = self
         tabConfigurator?(tab)
         tab.startInitialLoadIfNeeded()
@@ -2792,10 +2808,11 @@ extension BrowserTabManager {
         for tab in tabs { tab.liveWebView?.allowsBackForwardNavigationGestures = edgeSwipe }
     }
 
-    /// Toolbar Swipe: the next / previous tab of the same kind (regular or Private) as the visible one.
+    /// Toolbar Swipe: the next / previous tab in the visible tab's space (Private, ungrouped tabs or its Tab Group),
+    /// like the address-capsule swipe; it never jumps into another Tab Group.
     func selectAdjacentTab(offset: Int) {
         let current = activeTab
-        let sameKind = tabs.filter { $0.isPrivate == current.isPrivate }
+        let sameKind = tabs(in: current.space)
         guard sameKind.count > 1, let index = sameKind.firstIndex(where: { $0.id == current.id }) else { return }
         let next = index + offset
         guard sameKind.indices.contains(next) else { return }

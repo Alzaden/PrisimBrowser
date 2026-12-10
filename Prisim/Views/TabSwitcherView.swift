@@ -211,7 +211,7 @@ struct TabSwitcherView: View {
     /// Nil for the visible tab itself and for tabs already on screen in Split View.
     private func splitPairing(for tab: BrowserTab) -> (() -> Void)? {
         guard tab.id != tabManager.activeTabID, !tabManager.isInSplitPair(tab.id),
-              tab.isPrivate == tabManager.activeTab.isPrivate else { return nil }
+              tab.space == tabManager.activeTab.space else { return nil }
         return {
             if tabManager.openSplitView(with: tab.id) { dismiss() }
         }

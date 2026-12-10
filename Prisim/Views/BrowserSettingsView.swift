@@ -1379,6 +1379,7 @@ struct BrowserSettingsView: View {
         siteSettingsManager.removeAllSites()
         SiteContentBlocking.shared.removeAll()
         tabManager.discardSavedInteractionStates()
+        PrivacyReportStore.shared.reset()
         clearedBanner = true
     }
 

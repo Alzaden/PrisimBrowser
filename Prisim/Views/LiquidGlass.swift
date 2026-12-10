@@ -551,6 +551,16 @@ final class PrivacyReportStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Clear Browsing Data: drops the days that overlap the cleared range (whole days, so "Last Hour" drops today).
+    /// The tracker hosts tallied per day hint at the sites visited, so they go with the history.
+    func removeData(since cutoff: Date) {
+        let cutoffKey = Self.formatter.string(from: cutoff)
+        let kept = days.filter { $0.key < cutoffKey }
+        guard kept.count != days.count else { return }
+        days = kept
+        scheduleSave()
+    }
+
     private func prune() {
         let cal = Calendar(identifier: .gregorian)
         guard let cutoff = cal.date(byAdding: .day, value: -30, to: Date()) else { return }
