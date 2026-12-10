@@ -276,6 +276,8 @@ struct BrowserView: View {
     }
 
     @State private var bottomChromeHeight: CGFloat = 100
+    /// Wider than tall (landscape, iPad): Split View puts its panes side by side, and its menu icon follows.
+    @State private var isWideLayout: Bool = false
     /// True while the address field is being edited (bound into `TopBarView`).
     @State private var isAddressBarFocused: Bool = false
     /// Home-indicator inset, measured with the keyboard excluded (the GeometryReader's own inset includes it).
@@ -358,6 +360,9 @@ struct BrowserView: View {
             onSwitchToTab: { id in
                 if let target = tabManager.tabs.first(where: { $0.id == id }) { tabManager.selectTab(target) }
             },
+            isSplitViewActive: tabManager.isSplitViewActive,
+            splitSideBySide: isWideLayout,
+            onToggleSplitView: { toggleSplitView() },
             // The top layout's separate toolbar has no address field, so it doesn't share the focus state.
             isURLFocused: part == .toolbarOnly ? .constant(false) : $isAddressBarFocused
         )
@@ -382,30 +387,114 @@ struct BrowserView: View {
         let activeID = tabManager.activeTab.id
         let driven = agentIsRunning ? agentController.drivenWebView : nil
         return tabManager.tabs.filter { tab in
-            if tab.id == activeID { return true }
+            if tab.id == activeID || tabManager.isInSplitPair(tab.id) { return true }
             guard let driven, let live = tab.liveWebView else { return false }
             return live === driven
         }
     }
 
+    @ViewBuilder
     private func webViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        if tabManager.isSplitViewActive,
+           let primary = tabManager.splitPrimaryTab, let secondary = tabManager.splitSecondaryTab {
+            splitWebViews(primary: primary, secondary: secondary, topInset: topInset, bottomInset: bottomInset)
+        } else {
+            singleWebViews(topInset: topInset, bottomInset: bottomInset)
+        }
+    }
+
+    private func webViewContainer(for tab: BrowserTab, topInset: CGFloat, bottomInset: CGFloat,
+                                  onTouchDown: (() -> Void)? = nil) -> some View {
+        WebViewContainer(
+            webView: tab.webView,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            onPullToRefresh: { [weak tab] in
+                guard let tab else { return }
+                if tab.pageError != nil {
+                    tab.retryFailedLoad()
+                } else if let webView = tab.liveWebView, webView.url != nil {
+                    webView.reload()
+                }
+            },
+            onPinchToTabs: pinchForTabs ? { openTabSwitcher() } : nil,
+            onTouchDown: onTouchDown
+        )
+    }
+
+    /// Split View (Duo): both paired tabs on screen; touching a pane gives it the address bar and toolbar.
+    private func splitWebViews(primary: BrowserTab, secondary: BrowserTab,
+                               topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        ZStack {
+            // A tab Spark is driving outside the pair stays mounted (hidden), as in the single-tab layout.
+            ForEach(mountedTabs.filter { !tabManager.isInSplitPair($0.id) }) { tab in
+                webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+            }
+            SplitDuoView(
+                primary: primary,
+                secondary: secondary,
+                focusedPane: tabManager.focusedSplitPane,
+                ratio: tabManager.splitRatio,
+                topInset: topInset,
+                bottomInset: bottomInset,
+                pane: { tab, pane, top, bottom in
+                    splitPane(tab, pane, topInset: top, bottomInset: bottom)
+                },
+                onFocus: { focusSplitPane($0) },
+                onRatioChange: { tabManager.splitRatio = $0 },
+                onSwap: { withAnimation(.easeInOut(duration: 0.2)) { tabManager.swapSplitPanes() } },
+                onReset: { withAnimation(.easeInOut(duration: 0.2)) { tabManager.resetSplitRatio() } },
+                onClose: { withAnimation(.easeInOut(duration: 0.2)) { tabManager.closeSplitView() } }
+            )
+        }
+    }
+
+    private func splitPane(_ tab: BrowserTab, _ pane: BrowserTabManager.SplitPane,
+                           topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        ZStack {
+            webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset) {
+                // Called from UIKit's touch dispatch: defer the state change out of it, and only when it moves focus.
+                guard tabManager.activeTabID != tab.id else { return }
+                DispatchQueue.main.async { focusSplitPane(pane) }
+            }
+            BrowserErrorPanelView(tab: tab)
+                .padding(.top, topInset)
+                .padding(.bottom, bottomInset)
+                .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
+            ClassicFavoritesStartView(
+                tab: tab,
+                bookmarksManager: bookmarksManager,
+                topInset: topInset,
+                bottomInset: bottomInset
+            )
+            .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
+        }
+    }
+
+    private func focusSplitPane(_ pane: BrowserTabManager.SplitPane) {
+        guard tabManager.isSplitViewActive, tabManager.focusedSplitPane != pane else { return }
+        tabManager.focusSplitPane(pane)
+    }
+
+    /// Split View from the page / tabs menu: opens Duo with a new tab next to this one, or leaves it.
+    private func toggleSplitView() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            if tabManager.isSplitViewActive {
+                tabManager.closeSplitView()
+            } else {
+                if showFindInPage { closeFindInPage() }
+                tabManager.openSplitViewWithNewTab()
+            }
+        }
+    }
+
+    private func singleWebViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let activeID = tabManager.activeTab.id
         return ZStack {
             ForEach(mountedTabs) { tab in
-                WebViewContainer(
-                    webView: tab.webView,
-                    topInset: topInset,
-                    bottomInset: bottomInset,
-                    onPullToRefresh: { [weak tab] in
-                        guard let tab else { return }
-                        if tab.pageError != nil {
-                            tab.retryFailedLoad()
-                        } else if let webView = tab.liveWebView, webView.url != nil {
-                            webView.reload()
-                        }
-                    },
-                    onPinchToTabs: pinchForTabs ? { openTabSwitcher() } : nil
-                )
+                webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset)
                     .opacity(tab.id == activeID ? 1 : 0)
                     .allowsHitTesting(tab.id == activeID)
             }
@@ -749,6 +838,14 @@ struct BrowserView: View {
             }
         }
         .background(Color(.systemBackground).ignoresSafeArea())
+        .background(
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { isWideLayout = g.size.width > g.size.height }
+                    .onChange(of: g.size) { isWideLayout = $0.width > $0.height }
+            }
+            .ignoresSafeArea()
+        )
         .overlay { appLockOverlay }
         .overlay { privacyCover(showsPrivacyCover) }
         // Each alert sits on its own host view so it can't collide with the HTTPS-Only alert below.

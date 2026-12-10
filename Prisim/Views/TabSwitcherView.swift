@@ -126,6 +126,16 @@ struct TabSwitcherView: View {
         }
     }
 
+    /// "Pair in Split View": the tab joins the visible tab (same browsing mode) in Duo, and the overview closes.
+    /// Nil for the visible tab itself and for tabs already on screen in Split View.
+    private func splitPairing(for tab: BrowserTab) -> (() -> Void)? {
+        guard tab.id != tabManager.activeTabID, !tabManager.isInSplitPair(tab.id),
+              tab.isPrivate == tabManager.activeTab.isPrivate else { return nil }
+        return {
+            if tabManager.openSplitView(with: tab.id) { dismiss() }
+        }
+    }
+
     // MARK: - Essentials Bar
 
     private var essentialsBar: some View {
@@ -200,6 +210,8 @@ struct TabSwitcherView: View {
                                         }
                                     },
                                     onToggleEssential: essentialToggle(for: tab),
+                                    isPairedInSplit: tabManager.isInSplitPair(tab.id),
+                                    onPairInSplit: splitPairing(for: tab),
                                     onDragStart: {
                                         // A previous drag that ended outside the grid still has its preview: keep it.
                                         commitPendingReorder()
@@ -421,6 +433,10 @@ private struct TabCardView: View {
     let onClose: () -> Void
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
+    /// Shown on screen in Split View right now (Duo badge).
+    var isPairedInSplit: Bool = false
+    /// Pair in Split View with the visible tab; nil when not offered.
+    var onPairInSplit: (() -> Void)? = nil
     /// Long-press drag-to-reorder. Attached to the card underneath the X, so it never competes for the X's touch.
     var onDragStart: (() -> NSItemProvider)? = nil
 
@@ -476,6 +492,11 @@ private struct TabCardView: View {
                     } else {
                         Label("Pin to Essentials", systemImage: "pin")
                     }
+                }
+            }
+            if let onPairInSplit {
+                Button(action: onPairInSplit) {
+                    Label("Pair in Split View", systemImage: "rectangle.split.1x2")
                 }
             }
             if !hideContent, !tab.urlString.isEmpty {
@@ -575,6 +596,18 @@ private struct TabCardView: View {
         }
     }
 
+    /// Marks the tabs currently paired in Split View.
+    private var duoBadge: some View {
+        Text("Duo")
+            .font(.system(size: layout == .grid4 ? 8 : 10, weight: .bold))
+            .foregroundColor(.white)
+            .padding(.horizontal, layout == .grid4 ? 4 : 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.accentColor))
+            .fixedSize()
+            .accessibilityLabel("In Split View")
+    }
+
     private var header: some View {
         HStack(spacing: layout == .grid4 ? 3 : 6) {
             if layout != .grid4 {
@@ -590,6 +623,8 @@ private struct TabCardView: View {
                 .lineLimit(1)
 
             Spacer(minLength: 2)
+
+            if isPairedInSplit { duoBadge }
 
             // Room for the X, which is drawn as an overlay above the card's gestures.
             Color.clear.frame(width: closeHitSize - (layout == .grid4 ? 6 : 8), height: 1)

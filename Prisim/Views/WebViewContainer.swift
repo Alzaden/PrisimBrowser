@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 
 /// Hosts an existing WKWebView instance inside SwiftUI without recreating it on view updates.
@@ -29,6 +30,8 @@ struct WebViewContainer: UIViewRepresentable {
     var onPullToRefresh: (() -> Void)? = nil
     /// Two-finger pinch in on a fully zoomed-out page (Settings → Tabs & Gestures); nil turns the gesture off.
     var onPinchToTabs: (() -> Void)? = nil
+    /// Runs when a finger comes down anywhere on the page (tap, scroll, pinch); Split View uses it to focus the pane.
+    var onTouchDown: (() -> Void)? = nil
 
     @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
 
@@ -47,6 +50,7 @@ struct WebViewContainer: UIViewRepresentable {
         container.onPullToRefresh = onPullToRefresh
         container.setPullToRefreshEnabled(pullToRefresh)
         container.setPinchHandler(onPinchToTabs)
+        container.setTouchDownHandler(onTouchDown)
         container.apply(top: topInset, bottom: bottomInset)
     }
 
@@ -109,6 +113,26 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         addSubview(webView)
         syncRefreshControl()
         setNeedsLayout()
+    }
+
+    // MARK: - Touch down (Split View pane focus)
+
+    private var touchDownRecognizer: TouchDownGestureRecognizer?
+
+    func setTouchDownHandler(_ handler: (() -> Void)?) {
+        if let handler {
+            let recognizer = touchDownRecognizer ?? {
+                let recognizer = TouchDownGestureRecognizer()
+                recognizer.delegate = self
+                addGestureRecognizer(recognizer)
+                touchDownRecognizer = recognizer
+                return recognizer
+            }()
+            recognizer.onTouchDown = handler
+        } else if let recognizer = touchDownRecognizer {
+            removeGestureRecognizer(recognizer)
+            touchDownRecognizer = nil
+        }
     }
 
     // MARK: - Pinch for Tab Overview
@@ -295,5 +319,28 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         if wasAtTop {
             scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: -top)
         }
+    }
+}
+
+/// Reports the first finger of every touch sequence, then fails at once: it never claims, delays or cancels a touch,
+/// so the page's own taps, scrolling and zooming behave exactly as without it.
+final class TouchDownGestureRecognizer: UIGestureRecognizer {
+    var onTouchDown: (() -> Void)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    convenience init() {
+        self.init(target: nil, action: nil)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if numberOfTouches == touches.count { onTouchDown?() }
+        state = .failed
     }
 }
