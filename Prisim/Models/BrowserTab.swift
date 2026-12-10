@@ -170,14 +170,6 @@ extension SearchEngine {
 enum SearchPrewarmer {
     private static var lastWarm: [String: CFTimeInterval] = [:]
     private static var world: WKContentWorld { PrisimContentWorld.helpers }
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 6
-        return URLSession(configuration: config)
-    }()
 
     static func warm(for tab: BrowserTab) {
         guard let origin = SearchEngine.current(isPrivate: tab.isPrivate).origin else { return }
@@ -198,10 +190,10 @@ enum SearchPrewarmer {
         }
         // Private tabs only get the in-page preconnect (inside their own non-persistent data store).
         guard !tab.isPrivate else { return }
-        var request = URLRequest(url: origin)
+        // The shared ephemeral, cookie-less session; a short timeout, and failures are simply ignored.
+        var request = URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.httpMethod = "HEAD"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        session.dataTask(with: request).resume()
+        PrivacyNetwork.session.dataTask(with: request).resume()
     }
 
     private static func jsStringLiteral(_ value: String) -> String {
@@ -1448,11 +1440,13 @@ extension BrowserTab: WKNavigationDelegate {
             if urlString != url.absoluteString { urlString = url.absoluteString }
         }
         // A standalone PDF / media document gets its Download offer; any other page drops the previous one.
-        mediaDownloadOffer = pendingMediaOffer
+        // Each `@Published` write notifies every observer even when nothing changes (nil -> nil on almost every
+        // commit), so only write what actually differs.
+        if mediaDownloadOffer != nil || pendingMediaOffer != nil { mediaDownloadOffer = pendingMediaOffer }
         pendingMediaOffer = nil
         if let host = webView.url?.host?.lowercased() { pendingUpgradeHosts.remove(host) }
-        blockedRedirectURL = nil
-        pageError = nil
+        if blockedRedirectURL != nil { blockedRedirectURL = nil }
+        if pageError != nil { pageError = nil }
         // A new document starts at 100%: this lands before the page is painted.
         if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
     }

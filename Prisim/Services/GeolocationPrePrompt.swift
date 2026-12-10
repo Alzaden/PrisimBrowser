@@ -55,15 +55,13 @@ final class GeolocationPrePrompt: ObservableObject {
 
     // MARK: Install
 
+    /// Built once and shared by every content controller (each apply pass used to build a fresh copy).
+    private static let userScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
     /// Adds the page script and (re)registers the reply handler on a content controller. Safe to call repeatedly:
     /// the handler is removed first (adding a name twice raises an exception), and it holds no tab strongly.
     static func install(on controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(
-            source: script,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: .page
-        ))
+        controller.addUserScript(userScript)
         controller.removeScriptMessageHandler(forName: handlerName, contentWorld: .page)
         controller.addScriptMessageHandler(GeolocationPrePromptHandler.shared, contentWorld: .page, name: handlerName)
     }

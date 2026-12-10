@@ -284,13 +284,28 @@ enum OfflinePageSaver {
                 case .webArchive: data = try await webArchiveData(of: webView)
                 case .pdf: data = try await webView.pdf(configuration: WKPDFConfiguration())
                 }
-                let saved = try manager.saveGeneratedFile(data, suggestedFilename: name, sourceURL: source, isPrivate: isPrivate)
-                DiagnosticsManager.shared.record("Saved page offline (\(format.fileExtension), \(data.count / 1024) KB)", category: "Downloads")
+                let bytes = data.count
+                guard bytes <= maxSavedPageBytes else { throw PageTooLargeError(bytes: bytes) }
+                // Written off the main thread; `data` is the only copy and is released once the write is done.
+                let saved = try await manager.saveGeneratedFile(data, suggestedFilename: name, sourceURL: source, isPrivate: isPrivate)
+                DiagnosticsManager.shared.record("Saved page offline (\(format.fileExtension), \(bytes / 1024) KB)", category: "Downloads")
                 presentShareSheet(for: saved)
             } catch {
                 DiagnosticsManager.shared.recordError("Save page offline failed: \(error.localizedDescription)", category: "Downloads")
                 presentAlert(title: "Couldn't Save Page", message: error.localizedDescription)
             }
+        }
+    }
+
+    /// Largest offline page (.webarchive / PDF) that is kept: 48 MB on ~3 GB devices, 96 MB elsewhere. A media-heavy
+    /// page can produce an archive of hundreds of MB; writing (and later re-opening) that is a Jetsam risk.
+    static let maxSavedPageBytes = BrowserTabManager.isLowMemoryDevice ? 48 * 1024 * 1024 : 96 * 1024 * 1024
+
+    struct PageTooLargeError: LocalizedError {
+        let bytes: Int
+        var errorDescription: String? {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            return String(localized: "This page is too large to save offline (\(size)).")
         }
     }
 
@@ -455,19 +470,21 @@ extension BrowserTab {
 
 extension DownloadManager {
     /// Writes app-generated data (an offline page) into Downloads and lists it as a finished download.
-    func saveGeneratedFile(_ data: Data, suggestedFilename: String, sourceURL: URL?, isPrivate: Bool) throws -> URL {
-        let dir: URL
-        if isPrivate {
-            dir = Self.privateDownloadsDirectory
-            try FileManager.default.createDirectory(
-                at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete]
-            )
-        } else {
-            dir = downloadsDirectory
-        }
-        let destination = DownloadFileNamer.shared.reserve(Self.sanitizedFilename(suggestedFilename), in: dir)
-        defer { DownloadFileNamer.shared.release(destination.path) }
-        try data.write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen])
+    /// The directory work and the (possibly tens of MB) write run off the main thread; only the list update is on it.
+    func saveGeneratedFile(_ data: Data, suggestedFilename: String, sourceURL: URL?, isPrivate: Bool) async throws -> URL {
+        let dir = isPrivate ? Self.privateDownloadsDirectory : downloadsDirectory
+        let filename = Self.sanitizedFilename(suggestedFilename)
+        let destination = try await Task.detached(priority: .userInitiated) { () throws -> URL in
+            if isPrivate {
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete]
+                )
+            }
+            let destination = DownloadFileNamer.shared.reserve(filename, in: dir)
+            defer { DownloadFileNamer.shared.release(destination.path) }
+            try data.write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen])
+            return destination
+        }.value
         downloads.insert(DownloadItem(
             filename: destination.lastPathComponent,
             sourceURL: sourceURL,

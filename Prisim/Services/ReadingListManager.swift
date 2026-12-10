@@ -88,7 +88,8 @@ final class ReadingListManager: ObservableObject {
                 self.ensureLoaded()
                 self.savingURLs.remove(urlString)
                 var item = ReadingListItem(title: title, urlString: urlString)
-                if case .success(let data) = result {
+                // Oversized archives (media-heavy pages) are skipped: the entry is still added, online only.
+                if case .success(let data) = result, data.count <= OfflinePageSaver.maxSavedPageBytes {
                     let filename = "\(item.id.uuidString).webarchive"
                     if await Self.write(data, filename: filename) { item.archiveFilename = filename }
                 }
