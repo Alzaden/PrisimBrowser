@@ -1271,11 +1271,12 @@ struct BrowserView: View {
         }
         // `activeTab` is a nested ObservableObject, so observe its publisher directly
         // (an `.onChange(of: tabManager.activeTab.isLightPageBackground)` would never re-evaluate).
-        .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { _ in
-            updateStatusBarStyle()
+        // `@Published` emits before the property itself changes, so pass the new value through.
+        .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { isLight in
+            updateStatusBarStyle(isLightPage: isLight)
         }
-        .onReceive(tabManager.activeTab.$showsFavoritesPage.removeDuplicates()) { _ in
-            updateStatusBarStyle()
+        .onReceive(tabManager.activeTab.$showsFavoritesPage.removeDuplicates()) { showsFavorites in
+            updateStatusBarStyle(showsFavoritesPage: showsFavorites)
         }
         .onChange(of: bottomBarEnabled) { _ in
             isAddressBarFocused = false
@@ -1421,15 +1422,18 @@ struct BrowserView: View {
         showBrowserSettings = true
     }
 
-    private func updateStatusBarStyle() {
+    /// `isLightPage` / `showsFavoritesPage`: values just emitted by the active tab's `@Published` properties, which
+    /// still hold the old value while their publishers fire.
+    private func updateStatusBarStyle(isLightPage: Bool? = nil, showsFavoritesPage: Bool? = nil) {
+        let showsFavorites = showsFavoritesPage ?? tabManager.activeTab.showsFavoritesPage
         // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
         // Otherwise follow the system appearance.
         // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
-        if bottomBarEnabled && !showTabSwitcher && tabManager.activeTab.showsFavoritesPage {
+        if bottomBarEnabled && !showTabSwitcher && showsFavorites {
             // The Start Page follows the appearance (Private is always dark).
             StatusBarStyleStore.shared.style = tabManager.activeTab.isPrivate ? .lightContent : .default
         } else if bottomBarEnabled && !showTabSwitcher {
-            let isLight = tabManager.activeTab.isLightPageBackground
+            let isLight = isLightPage ?? tabManager.activeTab.isLightPageBackground
             StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
         } else {
             StatusBarStyleStore.shared.style = .default

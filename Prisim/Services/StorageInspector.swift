@@ -54,7 +54,10 @@ enum StorageInspector {
     }
 
     static func format(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false  // "0 KB", not "Zero KB"
+        return formatter.string(fromByteCount: bytes)
     }
 
     // MARK: Measuring
@@ -71,14 +74,25 @@ enum StorageInspector {
         let webKit = library.appendingPathComponent("WebKit", isDirectory: true)
         var rules: Int64 = 0
         var webKitData: Int64 = 0
-        if let children = try? fm.contentsOfDirectory(at: webKit, includingPropertiesForKeys: [.isDirectoryKey]) {
-            for child in children {
-                let size = directorySize(child)
-                if child.lastPathComponent.range(of: "ContentRuleList", options: .caseInsensitive) != nil {
-                    rules += size
-                } else {
-                    webKitData += size
+        // Newer iOS versions nest everything one level deeper, under `Library/WebKit/<bundle id>/`.
+        func isRuleStore(_ url: URL) -> Bool {
+            url.lastPathComponent.range(of: "ContentRuleList", options: .caseInsensitive) != nil
+        }
+        func isDirectory(_ url: URL) -> Bool {
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        }
+        func children(of url: URL) -> [URL] {
+            (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        }
+        for child in children(of: webKit) {
+            if isRuleStore(child) {
+                rules += directorySize(child)
+            } else if isDirectory(child), children(of: child).contains(where: isRuleStore) {
+                for grandchild in children(of: child) {
+                    if isRuleStore(grandchild) { rules += directorySize(grandchild) } else { webKitData += directorySize(grandchild) }
                 }
+            } else {
+                webKitData += directorySize(child)
             }
         }
         result.compiledBlockerRules = rules

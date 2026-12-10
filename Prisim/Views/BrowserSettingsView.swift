@@ -1570,6 +1570,8 @@ struct BrowserSettingsView: View {
                         .foregroundColor(.secondary)
                         .accessibilityHidden(true)
                 }
+                // A Menu label centers multi-line text; keep the subtitle leading like the other rows.
+                .multilineTextAlignment(.leading)
             }
         } header: {
             Text("System DNS Protection")
