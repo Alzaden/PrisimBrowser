@@ -98,6 +98,10 @@ final class DiagnosticsManager: @unchecked Sendable {
         UserDefaults.standard.string(forKey: Self.shareConsentKey).flatMap(ShareConsent.init(rawValue:))
     }
 
+    /// Share Anonymous Diagnostics is on: logging enabled and sharing accepted. Anything sent to the relay besides the
+    /// one-time consent answer (24-hour reports, update-prompt telemetry) requires it.
+    var isSharingAccepted: Bool { isEnabled && shareConsent == .accepted }
+
     var isEnabled: Bool {
         let defaults = UserDefaults.standard
         // `bool(forKey:)` also parses string values such as a `-ag_diagnosticsEnabled NO` launch argument.

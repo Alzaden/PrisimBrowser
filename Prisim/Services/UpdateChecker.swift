@@ -5,7 +5,8 @@ import UIKit
 /// relay's `GET /update` for the latest version, falling back to the AltStore `source.json` on GitHub. A newer
 /// version (and not snoozed / dismissed) is published in `pendingUpdate`, which `BrowserView` shows as an alert.
 ///
-/// The request carries no identifiers; telemetry for the user's choice is anonymous (versions + iOS version only).
+/// The request carries no identifiers; telemetry for the user's choice is anonymous (versions + iOS version only) and
+/// is sent only when Share Anonymous Diagnostics is on.
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
@@ -114,6 +115,8 @@ final class UpdateChecker: ObservableObject {
         }
         pendingUpdate = nil
         DiagnosticsManager.shared.noteUpdatePromptState("\(action.rawValue) \(info.latestVersion)")
+        // Only with Share Anonymous Diagnostics on: Settings promises that otherwise nothing leaves the device.
+        guard DiagnosticsManager.shared.isSharingAccepted else { return }
         DiagnosticsManager.postJSON([
             "type": "update_action",
             "action": action.rawValue,

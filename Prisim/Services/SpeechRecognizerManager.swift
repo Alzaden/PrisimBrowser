@@ -14,6 +14,11 @@ final class SpeechRecognizerManager: ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isStoppingIntentionally = false
+    /// The audio session's setup before voice input took it over (nil when voice input doesn't hold it), so stopping
+    /// puts it back: left in `.playAndRecord` / `.measurement`, page audio played through the voice-processing path
+    /// and Background Keep-Alive found a category it had to replace.
+    private var savedAudioSession: (category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                                    options: AVAudioSession.CategoryOptions)?
 
     func toggleRecording(onTranscriptUpdate: @escaping (String) -> Void) {
         if isRecording {
@@ -50,6 +55,9 @@ final class SpeechRecognizerManager: ObservableObject {
 
         do {
             let audioSession = AVAudioSession.sharedInstance()
+            if savedAudioSession == nil {
+                savedAudioSession = (audioSession.category, audioSession.mode, audioSession.categoryOptions)
+            }
             try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 
@@ -123,7 +131,13 @@ final class SpeechRecognizerManager: ObservableObject {
         if isRecording {
             isRecording = false
         }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // Only a session voice input set up is handed back. `stopRecording()` also runs before every start and on
+        // errors; deactivating unconditionally there interrupted media a page was playing.
+        guard let saved = savedAudioSession else { return }
+        savedAudioSession = nil
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(saved.category, mode: saved.mode, options: saved.options)
     }
 
     private func requestSpeechPermission() async -> Bool {

@@ -235,7 +235,8 @@ enum IDNDisplay {
         if scripts.intersection(confusable).count > 1 { return false }
         // Whole-script look-alikes: every letter imitates a Latin one, under a Latin-script TLD.
         if tldIsASCII, scripts.count == 1, let only = scripts.first, confusable.contains(only) {
-            let letters = label.filter { $0.isLetter }
+            // Lowercased first: the look-alike table is lowercase, so "АРРЕ" (capital Cyrillic) slipped through.
+            let letters = label.lowercased().filter { $0.isLetter }
             if !letters.isEmpty && letters.allSatisfy({ latinLookalikes.contains($0) }) { return false }
         }
         return true

@@ -844,8 +844,9 @@ final class ContentBlockerManager: ObservableObject {
     /// WebKit rules currently in force for a site with blocking on: the bundled lists the current mode needs
     /// (counts from `rules_manifest.json`), the compiled custom list, and one rule each for the fonts / ping switches.
     /// Pure arithmetic on cached values: nothing is read from disk or recompiled.
+    /// A list that failed to load or compile is attached nowhere, so it isn't counted.
     var activeRuleCount: Int {
-        let bundled = requiredLists.reduce(0) { $0 + $1.ruleCount }
+        let bundled = requiredLists.filter { !failedLists.contains($0) }.reduce(0) { $0 + $1.ruleCount }
         let custom = customBlocklists.ruleList == nil ? 0 : customBlocklists.status.ruleCount
         return bundled + custom + (blockThirdPartyFonts ? 1 : 0) + (blockPingBeacons ? 1 : 0)
     }
@@ -3775,14 +3776,16 @@ final class CustomBlocklistManager: ObservableObject {
         let customText = customRulesEnabled ? customRulesText : ""
         let started = Date()
         let encoded = await Task.detached(priority: .userInitiated) { () -> (full: CustomBlocklistConverter.Encoded?, networkOnly: CustomBlocklistConverter.Encoded?, customCount: Int, skipped: Int) in
-            var outputs: [CustomBlocklistConverter.Output] = []
+            // The user's own rules go first: `encode` keeps the first rules up to the 145,000 cap, so a huge
+            // subscription used to push every hand-written rule (and exception) out of the compiled list. Blocking
+            // rules don't depend on their order, and exceptions are emitted after all of them anyway.
+            let custom = CustomBlocklistConverter.convert(customText)
+            var outputs: [CustomBlocklistConverter.Output] = [custom]
             for url in sources {
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
                     outputs.append(CustomBlocklistConverter.convert(text))
                 }
             }
-            let custom = CustomBlocklistConverter.convert(customText)
-            outputs.append(custom)
             return (CustomBlocklistConverter.encode(outputs),
                     CustomBlocklistConverter.encode(outputs, includeCosmeticAndRaw: false),
                     custom.count, outputs.reduce(0) { $0 + $1.skipped })

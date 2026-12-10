@@ -112,6 +112,9 @@ struct BrowserView: View {
     @State private var agentPrompt: String = ""
     @State private var findTask: Task<Void, Never>?
     @State private var findGeneration: Int = 0
+    /// The tab Find in Page searched (and highlighted). Closing the bar clears that tab: it runs after the selection
+    /// moved (another tab, or the other Split View pane, where the old pane's highlights stayed on screen).
+    @State private var findTabID: UUID?
     /// HTTPS-Only Mode: plain-HTTP URL the user may choose to continue to after the upgrade failed.
     @State private var httpsFallbackURL: URL?
     /// Page `alert()` / `confirm()` / `prompt()` currently shown for the active tab.
@@ -1231,6 +1234,13 @@ struct BrowserView: View {
             }
         }
         .onChange(of: tabManager.tabs.map(\.id)) { _ in
+            // The tab a Spark run was working in closed (Close Tab, Close All, Auto-Close, a closed Split View pane):
+            // stop the run. The run holds the web view, so Browser Use kept reading, clicking and loading in a page no
+            // longer on screen (for a Private tab, after its browsing session had ended).
+            if agentController.isRunning, let driven = agentController.drivenWebView,
+               !tabManager.tabs.contains(where: { $0.liveWebView === driven }) {
+                agentController.stopTakeover()
+            }
             wireTabCallbacks()
             // A "Forget in History" site whose last tab just closed leaves the history.
             historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
@@ -1419,7 +1429,13 @@ struct BrowserView: View {
         findGeneration += 1
         let generation = findGeneration
         let query = findQuery
-        let webView = tabManager.activeTab.webView
+        let tab = tabManager.activeTab
+        if let previousID = findTabID, previousID != tab.id {
+            tabManager.tabs.first { $0.id == previousID }?.liveWebView?
+                .evaluateJavaScript(WebViewScripts.clearFindHighlightsScript, completionHandler: nil)
+        }
+        findTabID = tab.id
+        let webView = tab.webView
         findTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 180_000_000)
             guard !Task.isCancelled, generation == findGeneration else { return }
@@ -1444,7 +1460,10 @@ struct BrowserView: View {
     private func closeFindInPage() {
         findTask?.cancel()
         findGeneration += 1
-        tabManager.activeTab.webView.evaluateJavaScript(WebViewScripts.clearFindHighlightsScript, completionHandler: nil)
+        let searched = findTabID.flatMap { id in tabManager.tabs.first { $0.id == id } } ?? tabManager.activeTab
+        findTabID = nil
+        // `liveWebView`: a tab that went to sleep has no highlights left, and clearing must not wake it.
+        searched.liveWebView?.evaluateJavaScript(WebViewScripts.clearFindHighlightsScript, completionHandler: nil)
         findQuery = ""
         findMatchCount = 0
         findActiveIndex = 0
