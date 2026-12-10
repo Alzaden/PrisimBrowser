@@ -2194,11 +2194,24 @@ final class BrowserTabManager: ObservableObject {
             return true
         }
         let keepRatio = isSplitViewActive
+        // Re-pairing from an open Split View: the pane that isn't kept leaves the screen like any tab that's left
+        // (preview, media suspended unless Background Playback keeps it); it used to skip both.
+        let leaving = [splitPrimaryTab, splitSecondaryTab].compactMap { $0 }
+            .filter { $0.id != current.id && $0.id != other.id }
+        leaving.forEach(prepareToLeaveScreen)
         splitPrimaryTabID = current.id
         splitSecondaryTabID = other.id
         if !keepRatio { splitRatio = 0.5 }
         activateSplitPane(.secondary)
+        leaving.forEach { $0.suspendMediaInBackground() }
         return true
+    }
+
+    /// Preview of a Split View pane that's about to leave the screen, taken while its page is still in the window.
+    private func prepareToLeaveScreen(_ tab: BrowserTab) {
+        tab.lastActiveAt = Date()
+        tab.appLinkOffer = nil
+        tab.captureSnapshot()
     }
 
     /// Splits the visible tab with a new tab of the same kind, loading `url` (or the Favorites start page).
@@ -2326,8 +2339,14 @@ final class BrowserTabManager: ObservableObject {
             clearSplitState()
             return
         }
+        // `activeTabID.didSet` previews and pauses the tab it left (`oldID`). When the selection moved before the new
+        // tab joined `tabs` (`oldID` is then the new tab itself), the replaced pane's tab is a different one: handle it
+        // here, or it keeps playing off screen.
+        let replaced = tabs.first { $0.id == tabID(for: replacedPane) && $0.id != oldID && $0.id != new.id }
+        if let replaced { prepareToLeaveScreen(replaced) }
         if replacedPane == .primary { splitPrimaryTabID = new.id } else { splitSecondaryTabID = new.id }
         focusedSplitPane = replacedPane
+        replaced?.suspendMediaInBackground()
     }
 
     private func clearSplitState() {
