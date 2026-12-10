@@ -363,9 +363,10 @@ enum PageCapture {
 
     /// PNG height cap (points). A taller page is cut off here: at 3x scale this is already ~30,000 px.
     static let maxSnapshotHeight: CGFloat = 10_000
-    /// Upper bound on the decoded bitmap (pixels, 4 bytes each ≈ 100 MB), so a capture never risks a Jetsam kill on
-    /// 3 GB devices. The snapshot is rendered at a lower scale when the page would exceed it.
-    static let maxSnapshotPixels: CGFloat = 25_000_000
+    /// Upper bound on the decoded bitmap (4 bytes per pixel), so a capture never risks a Jetsam kill: ~16 M pixels
+    /// (≈ 64 MB, plus the PNG encoder's working copy) on ~3 GB devices, where only `liveTabLimit` = 2 web views stay
+    /// live; ~25 M pixels (≈ 100 MB) elsewhere. The snapshot is rendered at a lower scale when the page would exceed it.
+    static let maxSnapshotPixels: CGFloat = BrowserTabManager.isLowMemoryDevice ? 16_000_000 : 25_000_000
 
     static func canCapture(_ tab: BrowserTab) -> Bool {
         OfflinePageSaver.canSave(tab)
@@ -384,7 +385,8 @@ enum PageCapture {
                 case .png:
                     data = try await pngSnapshot(of: webView)
                 }
-                let file = try writeTemporary(data, named: base)
+                // Writing a multi-megabyte capture is file I/O: keep it off the main thread.
+                let file = try await Task.detached(priority: .userInitiated) { try writeTemporary(data, named: base) }.value
                 DiagnosticsManager.shared.record("Captured page (\(format == .pdf ? "pdf" : "png"), \(data.count / 1024) KB)", category: "Downloads")
                 OfflinePageSaver.presentShareSheet(for: file)
             } catch {
@@ -423,11 +425,14 @@ enum PageCapture {
                 }
             }
         }
-        guard let data = autoreleasepool(invoking: { image.pngData() }) else { throw CaptureError() }
+        // PNG-encoding tens of megapixels takes a while: off the main thread, and the bitmap is released as soon as
+        // the encoder is done with it.
+        let data = await Task.detached(priority: .userInitiated) { autoreleasepool { image.pngData() } }.value
+        guard let data else { throw CaptureError() }
         return data
     }
 
-    private static func writeTemporary(_ data: Data, named name: String) throws -> URL {
+    nonisolated private static func writeTemporary(_ data: Data, named name: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PageCaptures", isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

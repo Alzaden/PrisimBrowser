@@ -35,7 +35,6 @@ enum BrowsingPrefs {
     static var showFullURLs: Bool { bool(showFullURLsKey, default: false) }
     static var showUnicodeDomains: Bool { bool(showUnicodeDomainsKey, default: false) }
     static var openBookmarksInNewTab: Bool { bool(openBookmarksInNewTabKey, default: false) }
-    static var isFocusModeEnabled: Bool { bool(focusModeKey, default: false) }
     static var addressBarAutocorrect: Bool { bool(addressBarAutocorrectKey, default: false) }
     static var openLinksInBackground: Bool { bool(openLinksInBackgroundKey, default: false) }
     static var showKeyboardOnNewTab: Bool { bool(showKeyboardOnNewTabKey, default: false) }
@@ -43,7 +42,6 @@ enum BrowsingPrefs {
     static var shakeToUndoCloseTab: Bool { bool(shakeToUndoCloseTabKey, default: true) }
     static var toolbarSwipeEnabled: Bool { bool(toolbarSwipeKey, default: true) }
     static var edgeSwipeEnabled: Bool { bool(edgeSwipeKey, default: true) }
-    static var pinchForTabsEnabled: Bool { bool(pinchForTabsKey, default: false) }
 
     /// Low Power Mode: background tabs untouched for this long are put to sleep (with a preview).
     static let lowPowerIdleInterval: TimeInterval = 1_800

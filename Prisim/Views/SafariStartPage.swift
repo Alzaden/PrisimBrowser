@@ -359,27 +359,39 @@ final class StartPageBackgroundStore: ObservableObject {
                 guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
                 return image.preparingForDisplay() ?? image
             }.value
-            // A photo picked meanwhile wins.
-            guard let self, self.image == nil, let loaded else { return }
+            // A photo picked (or removed) meanwhile wins.
+            guard let self, self.setGeneration == 0, self.image == nil, let loaded else { return }
             self.image = loaded
         }
     }
 
+    /// Bumped on every `setImage`, so only the latest pick lands when two overlap.
+    private var setGeneration = 0
+
+    /// Downscales, JPEG-encodes and writes the photo off the main thread (a full-size camera photo used to be
+    /// encoded synchronously on the main actor).
     func setImage(_ newImage: UIImage?) {
         guard let url = Self.fileURL else { return }
-        if let newImage, let data = newImage.preparingThumbnail(of: Self.fittedSize(newImage.size))?
-            .jpegData(compressionQuality: 0.85) ?? newImage.jpegData(compressionQuality: 0.85) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-            image = UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
-        } else {
-            try? FileManager.default.removeItem(at: url)
-            image = nil
+        setGeneration += 1
+        let generation = setGeneration
+        Task { @MainActor [weak self] in
+            let saved = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let newImage, let data = newImage.preparingThumbnail(of: Self.fittedSize(newImage.size))?
+                    .jpegData(compressionQuality: 0.85) ?? newImage.jpegData(compressionQuality: 0.85) else {
+                    try? FileManager.default.removeItem(at: url)
+                    return nil
+                }
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: url, options: .atomic)
+                return UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
+            }.value
+            guard let self, generation == self.setGeneration else { return }
+            self.image = saved
         }
     }
 
     /// Long side capped at 2000px (plenty for a phone background, a fraction of a full-size photo's memory).
-    private static func fittedSize(_ size: CGSize) -> CGSize {
+    nonisolated private static func fittedSize(_ size: CGSize) -> CGSize {
         let scale = min(1, 2000 / max(size.width, size.height, 1))
         return CGSize(width: size.width * scale, height: size.height * scale)
     }

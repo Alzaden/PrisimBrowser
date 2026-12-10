@@ -10,7 +10,7 @@ import UIKit
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
 
-    struct UpdateInfo: Equatable, Identifiable {
+    struct UpdateInfo: Equatable, Identifiable, Sendable {
         let latestVersion: String
         let title: String
         let message: String
@@ -32,8 +32,8 @@ final class UpdateChecker: ObservableObject {
 
     static let checkInterval: TimeInterval = 6 * 3600
     static let snoozeInterval: TimeInterval = 86_400
-    static let updateEndpoint = DiagnosticsManager.relayURL.appendingPathComponent("update")
-    static let sourceJSONURL = URL(string: "https://raw.githubusercontent.com/Alzaden/Prisim/main/source.json")!
+    nonisolated static let updateEndpoint = DiagnosticsManager.relayURL.appendingPathComponent("update")
+    nonisolated static let sourceJSONURL = URL(string: "https://raw.githubusercontent.com/Alzaden/Prisim/main/source.json")!
     private static let releasesURL = URL(string: "https://github.com/Alzaden/PrisimBrowser/releases/latest")!
 
     @Published private(set) var pendingUpdate: UpdateInfo?
@@ -42,7 +42,7 @@ final class UpdateChecker: ObservableObject {
 
     private init() {}
 
-    static var currentVersion: String {
+    nonisolated static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
@@ -120,9 +120,9 @@ final class UpdateChecker: ObservableObject {
         ])
     }
 
-    // MARK: - Fetching
+    // MARK: - Fetching (nonisolated: the request, decoding and parsing never run on the main actor)
 
-    private static func fetchJSON(_ url: URL) async -> [String: Any]? {
+    nonisolated private static func fetchJSON(_ url: URL) async -> [String: Any]? {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         guard let (data, response) = try? await DiagnosticsManager.relaySession.data(for: request),
@@ -130,7 +130,7 @@ final class UpdateChecker: ObservableObject {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private static func nonEmpty(_ value: Any?) -> String? {
+    nonisolated private static func nonEmpty(_ value: Any?) -> String? {
         guard let string = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !string.isEmpty else {
             return nil
         }
@@ -138,7 +138,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// `{ latestVersion, title, message, downloadURL }`; `latestVersion: null` means "nothing announced".
-    private static func fetchFromRelay() async -> UpdateInfo? {
+    nonisolated private static func fetchFromRelay() async -> UpdateInfo? {
         guard let json = await fetchJSON(updateEndpoint), let version = nonEmpty(json["latestVersion"]) else { return nil }
         return UpdateInfo(
             latestVersion: version,
@@ -149,7 +149,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// AltStore source: `apps[0].versions[0]`.
-    private static func fetchFromSourceJSON() async -> UpdateInfo? {
+    nonisolated private static func fetchFromSourceJSON() async -> UpdateInfo? {
         guard let json = await fetchJSON(sourceJSONURL),
               let apps = json["apps"] as? [[String: Any]],
               let latest = (apps.first?["versions"] as? [[String: Any]])?.first,
@@ -166,7 +166,7 @@ final class UpdateChecker: ObservableObject {
 
     /// Numeric, component-wise comparison ("1.0.10" > "1.0.9", "1.1" == "1.1.0"); a leading "v" and any
     /// non-numeric suffix on a component ("5-beta") are ignored.
-    static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
+    nonisolated static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
         func components(_ version: String) -> [Int] {
             var trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("v") { trimmed.removeFirst() }

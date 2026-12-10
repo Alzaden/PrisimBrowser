@@ -70,10 +70,16 @@ final class DiagnosticsManager: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [Event] = []
     private var started = false
-    private(set) var previousExit: PreviousExit = .unknown
+    private var storedPreviousExit: PreviousExit = .unknown
+    /// Determined at launch on `fileQueue` (reading the session marker), so it's `.unknown` for a few milliseconds.
+    var previousExit: PreviousExit {
+        lock.lock(); defer { lock.unlock() }
+        return storedPreviousExit
+    }
     private let logger = Logger(subsystem: DiagnosticsManager.subsystem, category: "Diagnostics")
     private var observers: [NSObjectProtocol] = []
-    /// Serial queue for `events.log` appends / rotation (never blocks the caller).
+    /// Serial queue for every Diagnostics file: `events.log` appends / rotation, the session marker and the
+    /// launch-time marker / exception checks. Nothing here touches the disk on the main thread.
     private let fileQueue = DispatchQueue(label: "com.alzaden.prisim.diagnostics.file", qos: .utility)
     private var memorySampleTimer: Timer?
     private var isUploading = false
@@ -124,18 +130,35 @@ final class DiagnosticsManager: @unchecked Sendable {
         started = true
         lock.unlock()
 
-        if let marker = try? String(contentsOf: Self.sessionMarkerURL, encoding: .utf8) {
-            if marker.hasPrefix("active") {
-                let started = Double(marker.dropFirst("active".count).trimmingCharacters(in: .whitespaces))
-                previousExit = .unexpected(startedAt: started.map(Date.init(timeIntervalSince1970:)))
-            } else {
-                previousExit = .clean
-            }
-        } else {
-            previousExit = .unknown
-        }
-
         NSSetUncaughtExceptionHandler(prisimUncaughtExceptionHandler)
+
+        // Off the main thread: read the previous session's marker, then (same serial queue, so in order) re-arm it.
+        let launchLine = "App launched (\(Self.appVersionString), iOS \(UIDevice.current.systemVersion))"
+        fileQueue.async { [weak self] in
+            guard let self else { return }
+            let exit: PreviousExit
+            if let marker = try? String(contentsOf: Self.sessionMarkerURL, encoding: .utf8) {
+                if marker.hasPrefix("active") {
+                    let started = Double(marker.dropFirst("active".count).trimmingCharacters(in: .whitespaces))
+                    exit = .unexpected(startedAt: started.map(Date.init(timeIntervalSince1970:)))
+                } else {
+                    exit = .clean
+                }
+            } else {
+                exit = .unknown
+            }
+            self.lock.lock()
+            self.storedPreviousExit = exit
+            self.lock.unlock()
+            if case .unexpected = exit {
+                self.record("Previous session ended unexpectedly", level: .warning, category: "Lifecycle")
+            }
+            if FileManager.default.fileExists(atPath: Self.lastExceptionURL.path) {
+                self.record("An uncaught exception report from an earlier session is available", level: .warning, category: "Lifecycle")
+            }
+            self.record(launchLine, category: "Lifecycle")
+            self.writeSessionMarker(active: true)
+        }
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -151,21 +174,14 @@ final class DiagnosticsManager: @unchecked Sendable {
         })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.record("App will terminate", category: "Lifecycle")
-            self?.setSessionActive(false)
+            // The process exits right after this returns: write the marker before returning.
+            self?.setSessionActive(false, waitUntilWritten: true)
         })
         observers.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             self?.updateWindowStats { $0.memoryWarnings += 1 }
             self?.record("Memory warning (footprint \(Self.formatBytes(Self.memoryFootprint())))", level: .warning, category: "Lifecycle")
         })
 
-        if case .unexpected = previousExit {
-            record("Previous session ended unexpectedly", level: .warning, category: "Lifecycle")
-        }
-        if FileManager.default.fileExists(atPath: Self.lastExceptionURL.path) {
-            record("An uncaught exception report from an earlier session is available", level: .warning, category: "Lifecycle")
-        }
-        record("App launched (\(Self.appVersionString), iOS \(UIDevice.current.systemVersion))", category: "Lifecycle")
-        setSessionActive(true)
         startMemorySampling()
     }
 
@@ -250,8 +266,18 @@ final class DiagnosticsManager: @unchecked Sendable {
         record("Update prompt: \(state)", category: "Update")
     }
 
-    /// Writes the session marker file (only while diagnostics is on; turning it off removes the marker).
-    private func setSessionActive(_ active: Bool) {
+    /// Writes the session marker file on `fileQueue` (only while diagnostics is on; turning it off removes the
+    /// marker). `waitUntilWritten` blocks until it's on disk (app termination only).
+    private func setSessionActive(_ active: Bool, waitUntilWritten: Bool = false) {
+        if waitUntilWritten {
+            fileQueue.sync { writeSessionMarker(active: active) }
+        } else {
+            fileQueue.async { [weak self] in self?.writeSessionMarker(active: active) }
+        }
+    }
+
+    /// Call on `fileQueue` only.
+    private func writeSessionMarker(active: Bool) {
         let fm = FileManager.default
         guard isEnabled else {
             try? fm.removeItem(at: Self.sessionMarkerURL)
@@ -552,21 +578,26 @@ final class DiagnosticsManager: @unchecked Sendable {
         isUploading = true
         defer { isUploading = false }
 
-        guard let fileURL = await exportReportFile(health: healthProvider(), logExport: false),
-              let report = try? Data(contentsOf: fileURL) else { return }
-        defer { try? FileManager.default.removeItem(at: fileURL) }
-
+        guard let fileURL = await exportReportFile(health: healthProvider(), logExport: false) else { return }
         let boundary = "PrisimBoundary-\(UUID().uuidString)"
-        var body = Data()
-        func append(_ string: String) { body.append(Data(string.utf8)) }
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"note\"\r\n\r\n")
-        append("Auto 24h Report\r\n")
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n")
-        append("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-        body.append(report)
-        append("\r\n--\(boundary)--\r\n")
+        // Reading the report back, building the multipart body and deleting the temp file all run off the main thread.
+        let payload = await Task.detached(priority: .utility) { () -> (body: Data, reportBytes: Int)? in
+            defer { try? FileManager.default.removeItem(at: fileURL) }
+            guard let report = try? Data(contentsOf: fileURL) else { return nil }
+            var body = Data()
+            func append(_ string: String) { body.append(Data(string.utf8)) }
+            append("--\(boundary)\r\n")
+            append("Content-Disposition: form-data; name=\"note\"\r\n\r\n")
+            append("Auto 24h Report\r\n")
+            append("--\(boundary)\r\n")
+            append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n")
+            append("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+            body.append(report)
+            append("\r\n--\(boundary)--\r\n")
+            return (body, report.count)
+        }.value
+        guard let payload else { return }
+        let body = payload.body
 
         var request = URLRequest(url: Self.relayURL)
         request.httpMethod = "POST"
@@ -577,7 +608,7 @@ final class DiagnosticsManager: @unchecked Sendable {
             if (200..<300).contains(status) {
                 defaults.set(Date(), forKey: Self.lastUploadKey)
                 resetWindowStats()
-                record("Uploaded 24-hour diagnostics report (\(report.count / 1024) KB)", category: "Diagnostics")
+                record("Uploaded 24-hour diagnostics report (\(payload.reportBytes / 1024) KB)", category: "Diagnostics")
             } else {
                 record("24-hour diagnostics upload failed (HTTP \(status))", level: .warning, category: "Diagnostics")
             }
@@ -597,15 +628,20 @@ final class DiagnosticsManager: @unchecked Sendable {
         lock.unlock()
         resetWindowStats()
         UserDefaults.standard.removeObject(forKey: Self.updatePromptStateKey)
-        let fm = FileManager.default
-        fileQueue.sync { try? fm.removeItem(at: Self.diagnosticsDirectory) }
-        let tmp = fm.temporaryDirectory
-        if let files = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent.hasPrefix("prisim-diagnostics-") && file.pathExtension == "txt" {
-                try? fm.removeItem(at: file)
+        // Queued ahead of the marker re-arm below (same serial queue), so the order is preserved.
+        fileQueue.async {
+            let fm = FileManager.default
+            try? fm.removeItem(at: Self.diagnosticsDirectory)
+            let tmp = fm.temporaryDirectory
+            if let files = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix("prisim-diagnostics-") && file.pathExtension == "txt" {
+                    try? fm.removeItem(at: file)
+                }
             }
         }
-        previousExit = .unknown
+        lock.lock()
+        storedPreviousExit = .unknown
+        lock.unlock()
         // Re-arm the marker for the current (foreground) session so the next launch can still detect an
         // unexpected exit.
         let rearm = { [weak self] in
@@ -638,6 +674,9 @@ final class DiagnosticsManager: @unchecked Sendable {
         let osLog = await Task.detached(priority: .userInitiated) { Self.recentOSLogLines() }.value
         let storage = await StorageInspector.compute()
         let persisted = await Task.detached(priority: .userInitiated) { self.persistedEventLines() }.value
+        let exception = await Task.detached(priority: .userInitiated) {
+            try? String(contentsOf: Self.lastExceptionURL, encoding: .utf8)
+        }.value
         let eventLines = persisted.isEmpty ? inMemoryEvents.map(Self.line(for:)) : persisted
 
         var lines: [String] = []
@@ -650,7 +689,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         lines.append("")
         lines.append("== Previous Session ==")
         lines.append("Exit status: \(previous.description)")
-        if let exception = try? String(contentsOf: Self.lastExceptionURL, encoding: .utf8), !exception.isEmpty {
+        if let exception, !exception.isEmpty {
             lines.append("Last uncaught exception:")
             lines.append(Self.redact(exception))
         } else {
@@ -706,14 +745,21 @@ final class DiagnosticsManager: @unchecked Sendable {
 
         let stamp = Self.fileStampFormatter.string(from: Date())
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("prisim-diagnostics-\(stamp).txt")
-        do {
-            try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
-            if logExport { record("Exported diagnostics report", category: "Diagnostics") }
-            return url
-        } catch {
-            recordError("Failed to write diagnostics report: \(error.localizedDescription)", category: "Diagnostics")
+        let reportLines = lines
+        let writeError = await Task.detached(priority: .userInitiated) { () -> String? in
+            do {
+                try reportLines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
+        if let writeError {
+            recordError("Failed to write diagnostics report: \(writeError)", category: "Diagnostics")
             return nil
         }
+        if logExport { record("Exported diagnostics report", category: "Diagnostics") }
+        return url
     }
 
     // MARK: - Report sections

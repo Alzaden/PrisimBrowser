@@ -284,8 +284,14 @@ final class FaviconStore: ObservableObject {
     static let shared = FaviconStore()
 
     @Published private(set) var icons: [String: UIImage] = [:]
+    /// Insertion order of `icons`, oldest first (the memory cache is capped at `maxCachedIcons`).
+    private var iconOrder: [String] = []
     private var inFlight = Set<String>()
     private var failed = Set<String>()
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    /// ~130 KB per decoded 180px icon: 120 icons stay well under 16 MB. Evicted icons reload from the disk cache.
+    private static let maxCachedIcons = 120
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -299,7 +305,27 @@ final class FaviconStore: ObservableObject {
             .appendingPathComponent("Favicons", isDirectory: true)
     }
 
-    private init() {}
+    private init() {
+        // Memory warning: drop the decoded icons (they're on disk and reload as tiles reappear).
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.icons = [:]
+                self?.iconOrder = []
+            }
+        }
+    }
+
+    private func store(_ image: UIImage, for key: String) {
+        if icons[key] == nil { iconOrder.append(key) }
+        icons[key] = image
+        if iconOrder.count > Self.maxCachedIcons {
+            let evicted = iconOrder.prefix(iconOrder.count - Self.maxCachedIcons)
+            for old in evicted { icons.removeValue(forKey: old) }
+            iconOrder.removeFirst(evicted.count)
+        }
+    }
 
     static func key(for urlString: String) -> String? {
         guard let host = URL(string: urlString)?.host?.lowercased(), !host.isEmpty else { return nil }
@@ -325,7 +351,7 @@ final class FaviconStore: ObservableObject {
             // Disk read, decode, downscale and PNG encode all run off the main thread (a Start Page or tab overview
             // full of tiles used to read and decode every cached icon synchronously on the main actor).
             if let fileURL, let cached = await Self.offMain({ Self.readCached(fileURL) }) {
-                icons[key] = cached
+                store(cached, for: key)
                 return
             }
             let candidates = ["https://\(host)/apple-touch-icon.png", "https://\(host)/favicon.ico"]
@@ -334,7 +360,7 @@ final class FaviconStore: ObservableObject {
                       let (data, response) = try? await session.data(from: iconURL),
                       (response as? HTTPURLResponse)?.statusCode == 200,
                       let image = await Self.offMain({ Self.decoded(data) }) else { continue }
-                icons[key] = image
+                store(image, for: key)
                 if persist, let fileURL {
                     Task.detached(priority: .utility) {
                         guard let png = image.pngData() else { return }

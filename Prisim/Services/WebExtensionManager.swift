@@ -65,7 +65,7 @@ final class WebExtensionManager: ObservableObject {
     private var runtimeStorage: Any?
 
     /// Settings → Extensions → "Allow Extensions in Private Mode" (off by default).
-    static let allowPrivateKey = "ag_allowExtensionsInPrivate"
+    nonisolated static let allowPrivateKey = "ag_allowExtensionsInPrivate"
 
     /// Read by `BrowserTab` when it builds a Private tab's configuration.
     nonisolated static var allowsPrivateAccess: Bool {
@@ -78,7 +78,7 @@ final class WebExtensionManager: ObservableObject {
         didSet {
             guard allowInPrivate != oldValue else { return }
             UserDefaults.standard.set(allowInPrivate, forKey: Self.allowPrivateKey)
-            if #available(iOS 18.4, *) { runtime.setPrivateAccess(allowInPrivate) }
+            if #available(iOS 18.4, *) { existingRuntime?.setPrivateAccess(allowInPrivate) }
             notifyChange()
         }
     }
@@ -99,7 +99,9 @@ final class WebExtensionManager: ObservableObject {
 
     private init() {
         extensions = Self.loadIndex()
-        if #available(iOS 18.4, *) {
+        // The extension controller (and its web view configuration) is only built once an extension is switched on:
+        // with none enabled, launch and every tab skip it entirely.
+        if #available(iOS 18.4, *), hasEnabledExtensions {
             _ = runtime
             Task { await self.loadEnabledExtensions() }
         }
@@ -117,13 +119,22 @@ final class WebExtensionManager: ObservableObject {
 
     // MARK: Runtime access
 
+    /// The tab manager to announce once the runtime exists (it's created lazily, after the tab manager).
+    private weak var attachedTabManager: BrowserTabManager?
+
+    /// Created on first need (an enabled extension, an install, a Hub link): it owns a `WKWebExtensionController`.
     @available(iOS 18.4, *)
     private var runtime: WebExtensionRuntime {
-        if let existing = runtimeStorage as? WebExtensionRuntime { return existing }
+        if let existing = existingRuntime { return existing }
         let created = WebExtensionRuntime(manager: self)
         runtimeStorage = created
+        if let attachedTabManager { created.attach(attachedTabManager) }
         return created
     }
+
+    /// The runtime if it was already created (never creates one).
+    @available(iOS 18.4, *)
+    private var existingRuntime: WebExtensionRuntime? { runtimeStorage as? WebExtensionRuntime }
 
     /// The single controller shared by every (non-private) tab's web view configuration.
     @available(iOS 18.4, *)
@@ -133,17 +144,18 @@ final class WebExtensionManager: ObservableObject {
 
     /// Lets extensions see the browser's tabs (`tabs.query`, `tabs.create`, ...). Called by `BrowserTabManager`.
     func attach(tabManager: BrowserTabManager) {
-        if #available(iOS 18.4, *) { runtime.attach(tabManager) }
+        attachedTabManager = tabManager
+        if #available(iOS 18.4, *) { existingRuntime?.attach(tabManager) }
     }
 
     /// Announces opened / closed tabs to the controller. Called by `BrowserTabManager` when `tabs` changes.
     func tabsDidChange(from old: [BrowserTab], to new: [BrowserTab]) {
-        if #available(iOS 18.4, *) { runtime.tabsDidChange(from: old, to: new) }
+        if #available(iOS 18.4, *) { existingRuntime?.tabsDidChange(from: old, to: new) }
     }
 
     /// Announces the newly active tab. Called by `BrowserTabManager` when the selection changes.
     func activeTabDidChange(from oldID: UUID?, to newID: UUID) {
-        if #available(iOS 18.4, *) { runtime.activeTabDidChange(from: oldID, to: newID) }
+        if #available(iOS 18.4, *) { existingRuntime?.activeTabDidChange(from: oldID, to: newID) }
     }
 
     // MARK: Install / toggle / delete
@@ -249,7 +261,7 @@ final class WebExtensionManager: ObservableObject {
                 let item = extensions[index]
                 Task { await self.loadOne(item) }
             } else {
-                runtime.unload(id: id)
+                existingRuntime?.unload(id: id)
                 loadErrors[id] = nil
             }
         }
@@ -259,7 +271,7 @@ final class WebExtensionManager: ObservableObject {
     func delete(id: String) {
         guard let index = extensions.firstIndex(where: { $0.id == id }) else { return }
         let item = extensions.remove(at: index)
-        if #available(iOS 18.4, *) { runtime.unload(id: id) }
+        if #available(iOS 18.4, *) { existingRuntime?.unload(id: id) }
         try? FileManager.default.removeItem(at: folderURL(for: item))
         loadErrors[id] = nil
         saveIndex()
@@ -272,12 +284,12 @@ final class WebExtensionManager: ObservableObject {
 
     /// Performs the extension's toolbar action for the active tab (opens its popup if it has one).
     func performAction(for id: String) {
-        if #available(iOS 18.4, *) { runtime.performAction(id: id) }
+        if #available(iOS 18.4, *) { existingRuntime?.performAction(id: id) }
     }
 
     /// Whether the extension is currently loaded into the controller.
     func isLoaded(_ id: String) -> Bool {
-        if #available(iOS 18.4, *) { return runtime.isLoaded(id: id) }
+        if #available(iOS 18.4, *) { return existingRuntime?.isLoaded(id: id) ?? false }
         return false
     }
 

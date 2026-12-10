@@ -330,13 +330,13 @@ final class ContentBlockerManager: ObservableObject {
 
     static let blockThirdPartyFontsKey = "ag_blockThirdPartyFonts"
     static let blockPingBeaconsKey = "ag_blockPingBeacons"
-    static let backgroundPlaybackKey = "ag_backgroundPlayback"
+    nonisolated static let backgroundPlaybackKey = "ag_backgroundPlayback"
     /// Legacy on/off switch (DuckDuckGo autoconsent); only read to migrate "off" to `CookieBannerMode.off`.
     static let autoconsentEnabledKey = "ag_autoconsentEnabled"
     static let cookieBannerModeKey = "ag_cookieBannerMode"
-    static let blockPopupsKey = "ag_blockPopups"
-    static let blockWebRTCKey = "ag_blockWebRTC"
-    static let strictMediaPrivacyKey = "ag_strictMediaPrivacy"
+    nonisolated static let blockPopupsKey = "ag_blockPopups"
+    nonisolated static let blockWebRTCKey = "ag_blockWebRTC"
+    nonisolated static let strictMediaPrivacyKey = "ag_strictMediaPrivacy"
     static let blockAnnoyancesKey = "ag_blockAnnoyances"
     private static let ubolEnabledKey = "ag_ubolEnabled"
     private static let ubolModeKey = "ag_ubolMode"
@@ -628,7 +628,7 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Applies the current media-player policy to a configuration before its web view is created.
     /// WebKit copies these flags at creation, so open tabs additionally get `strictMediaPrivacyScript`.
-    nonisolated static func applyMediaPolicy(to config: WKWebViewConfiguration) {
+    static func applyMediaPolicy(to config: WKWebViewConfiguration) {
         let strict = isStrictMediaPrivacyEnabled
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = !strict
@@ -3688,7 +3688,7 @@ final class CustomBlocklistManager: ObservableObject {
     /// Launch: reuse the compiled list from the store (compiling only if it's missing).
     private func loadCachedList() async {
         guard hasEnabledSources else {
-            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier) { _ in }
+            try? await WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier)
             return
         }
         let cached: WKContentRuleList? = await withCheckedContinuation { continuation in
@@ -3739,7 +3739,7 @@ final class CustomBlocklistManager: ObservableObject {
 
         var newStatus = Status(customRuleCount: encoded.customCount, skippedLines: encoded.skipped, compiledAt: Date())
         guard let full = encoded.full else {
-            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier) { _ in }
+            try? await WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier)
             setRuleList(nil)
             status = newStatus
             saveStatus()
