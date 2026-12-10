@@ -60,6 +60,10 @@ struct TopBarView: View {
     /// Open tabs for the "Switch to Tab" autocomplete rows (id, title, address).
     var openTabsProvider: () -> [(id: UUID, title: String, url: String)] = { [] }
     var onSwitchToTab: (UUID) -> Void = { _ in }
+    /// Split View (Duo): whether it's open, whether its panes sit side by side (icon), and the open / exit action.
+    var isSplitViewActive: Bool = false
+    var splitSideBySide: Bool = false
+    var onToggleSplitView: (() -> Void)? = nil
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
     @AppStorage(BrowsingPrefs.showFullURLsKey) private var showFullURLs = false
@@ -240,7 +244,10 @@ struct TopBarView: View {
         TabsButtonMenuContent(
             tabManager: tabManager,
             onRequestCloseAll: { showCloseAllTabsConfirmation = true },
-            onRequestNewGroup: { _ in showNewTabGroupAlert = true }
+            onRequestNewGroup: { _ in showNewTabGroupAlert = true },
+            isSplitViewActive: isSplitViewActive,
+            splitSideBySide: splitSideBySide,
+            onToggleSplitView: onToggleSplitView
         )
     }
 
@@ -797,6 +804,17 @@ struct TopBarView: View {
         }
     }
 
+    /// Open Split View (Duo) / Exit Split View.
+    @ViewBuilder
+    private var splitViewButton: some View {
+        if let onToggleSplitView {
+            Button(action: onToggleSplitView) {
+                Label(isSplitViewActive ? "Exit Split View" : "Open Split View (Duo)",
+                      systemImage: splitSideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
+            }
+        }
+    }
+
     /// Translate sub-menu (on-device or AI, plus View Original after a translation).
     private var translateMenu: some View {
         Menu {
@@ -847,6 +865,7 @@ struct TopBarView: View {
                     Label("Show Reader", systemImage: "doc.plaintext")
                 }
                 translateMenu
+                splitViewButton
             }
             Section {
                 Menu {

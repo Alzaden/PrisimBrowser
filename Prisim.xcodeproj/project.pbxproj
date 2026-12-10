@@ -16,6 +16,7 @@
 		AA1000F22C00000100000001 /* PowerFeatures.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000F22C00000100000001 /* PowerFeatures.swift */; };
 		AA1000052C00000100000001 /* AgentTakeoverController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000052C00000100000001 /* AgentTakeoverController.swift */; };
 		AA1000062C00000100000001 /* WebViewContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000062C00000100000001 /* WebViewContainer.swift */; };
+		AA10000F2C00000100000099 /* SplitDuoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10000F2C00000100000099 /* SplitDuoView.swift */; };
 		AA1000072C00000100000001 /* TopBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000072C00000100000001 /* TopBarView.swift */; };
 		AA1000082C00000100000001 /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000082C00000100000001 /* AgentDrawerView.swift */; };
 		AA1000092C00000100000001 /* AgentStatusPillView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000092C00000100000001 /* AgentStatusPillView.swift */; };
@@ -85,6 +86,7 @@
 		BB1000F22C00000100000001 /* PowerFeatures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerFeatures.swift; sourceTree = "<group>"; };
 		BB1000052C00000100000001 /* AgentTakeoverController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTakeoverController.swift; sourceTree = "<group>"; };
 		BB1000062C00000100000001 /* WebViewContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewContainer.swift; sourceTree = "<group>"; };
+		BB10000F2C00000100000099 /* SplitDuoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitDuoView.swift; sourceTree = "<group>"; };
 		BB1000072C00000100000001 /* TopBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBarView.swift; sourceTree = "<group>"; };
 		BB1000082C00000100000001 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDrawerView.swift; sourceTree = "<group>"; };
 		BB1000092C00000100000001 /* AgentStatusPillView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatusPillView.swift; sourceTree = "<group>"; };
@@ -232,6 +234,7 @@
 			isa = PBXGroup;
 			children = (
 				BB1000062C00000100000001 /* WebViewContainer.swift */,
+				BB10000F2C00000100000099 /* SplitDuoView.swift */,
 				BB1000072C00000100000001 /* TopBarView.swift */,
 				BB1000082C00000100000001 /* AgentDrawerView.swift */,
 				BB1000092C00000100000001 /* AgentStatusPillView.swift */,
@@ -373,6 +376,7 @@
 				AA1000F22C00000100000001 /* PowerFeatures.swift in Sources */,
 				AA1000052C00000100000001 /* AgentTakeoverController.swift in Sources */,
 				AA1000062C00000100000001 /* WebViewContainer.swift in Sources */,
+				AA10000F2C00000100000099 /* SplitDuoView.swift in Sources */,
 				AA1000072C00000100000001 /* TopBarView.swift in Sources */,
 				AA1000082C00000100000001 /* AgentDrawerView.swift in Sources */,
 				AA1000092C00000100000001 /* AgentStatusPillView.swift in Sources */,

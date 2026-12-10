@@ -207,6 +207,16 @@ struct TabSwitcherView: View {
         }
     }
 
+    /// "Pair in Split View": the tab joins the visible tab (same browsing mode) in Duo, and the overview closes.
+    /// Nil for the visible tab itself and for tabs already on screen in Split View.
+    private func splitPairing(for tab: BrowserTab) -> (() -> Void)? {
+        guard tab.id != tabManager.activeTabID, !tabManager.isInSplitPair(tab.id),
+              tab.isPrivate == tabManager.activeTab.isPrivate else { return nil }
+        return {
+            if tabManager.openSplitView(with: tab.id) { dismiss() }
+        }
+    }
+
     // MARK: - Essentials Bar
 
     private var essentialsBar: some View {
@@ -491,6 +501,8 @@ struct TabSwitcherView: View {
                         }
                     },
                     onToggleEssential: essentialToggle(for: tab),
+                    isPairedInSplit: tabManager.isInSplitPair(tab.id),
+                    onPairInSplit: isSelecting ? nil : splitPairing(for: tab),
                     onDragStart: reorderable ? {
                         // A previous drag that ended outside the grid still has its preview: keep it.
                         commitPendingReorder()
@@ -1075,6 +1087,10 @@ private struct TabCardView: View {
     let onClose: () -> Void
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
+    /// Shown on screen in Split View right now (Duo badge).
+    var isPairedInSplit: Bool = false
+    /// Pair in Split View with the visible tab; nil when not offered.
+    var onPairInSplit: (() -> Void)? = nil
     /// Long-press drag-to-reorder. Attached to the card underneath the X, so it never competes for the X's touch.
     var onDragStart: (() -> NSItemProvider)? = nil
     /// Move to Tab Group items for the context menu (nil for Private tabs).
@@ -1134,6 +1150,11 @@ private struct TabCardView: View {
                     }
                 }
             }
+            if let onPairInSplit {
+                Button(action: onPairInSplit) {
+                    Label("Pair in Split View", systemImage: "rectangle.split.1x2")
+                }
+            }
             if let moveMenu {
                 Menu {
                     moveMenu
@@ -1185,6 +1206,9 @@ private struct TabCardView: View {
                     .strokeBorder(isActive ? Color.accentColor.opacity(0.9) : Color.white.opacity(0.08),
                                   lineWidth: isActive ? (layout == .grid4 ? 2 : 2.5) : 0.5)
             )
+            .overlay(alignment: .topLeading) {
+                if isPairedInSplit { duoBadge }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if let selected = selection {
                     ZStack {
@@ -1298,6 +1322,27 @@ private struct TabCardView: View {
                 }
             }
         }
+    }
+
+    /// Marks the tabs currently paired in Split View: a small accent capsule on the preview's top-left corner
+    /// (the X owns the top-right). Solid fill + hairline rim, not a per-card glass effect, so a long grid of cards
+    /// never adds offscreen passes while scrolling.
+    private var duoBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "rectangle.split.1x2.fill")
+                .font(.system(size: layout == .grid4 ? 7 : 9, weight: .bold))
+            Text("Duo")
+                .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, layout == .grid4 ? 5 : 8)
+        .padding(.vertical, layout == .grid4 ? 2 : 4)
+        .background(Capsule().fill(Color.accentColor))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
+        .fixedSize()
+        .padding(layout == .grid4 ? 5 : 9)
+        .accessibilityLabel("In Split View")
     }
 
     private var preview: some View {

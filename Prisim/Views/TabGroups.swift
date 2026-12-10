@@ -45,6 +45,10 @@ struct TabsButtonMenuContent: View {
     let onRequestCloseAll: () -> Void
     /// Asks for a name, then creates a Tab Group (moving the visible tab into it when `true`).
     let onRequestNewGroup: (_ moveActiveTab: Bool) -> Void
+    /// Split View (Duo): whether it's open, whether its panes sit side by side (icon), and the open / exit action.
+    var isSplitViewActive: Bool = false
+    var splitSideBySide: Bool = false
+    var onToggleSplitView: (() -> Void)? = nil
 
     private var active: BrowserTab { tabManager.activeTab }
     private var currentSpace: TabSpace { active.space }
@@ -66,6 +70,12 @@ struct TabsButtonMenuContent: View {
                 tabManager.closeTab(active)
             } label: {
                 Label("Close This Tab", systemImage: "xmark")
+            }
+            if let onToggleSplitView {
+                Button(action: onToggleSplitView) {
+                    Label(isSplitViewActive ? "Exit Split View" : "Open Split View (Duo)",
+                          systemImage: splitSideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                }
             }
             if !active.isPrivate {
                 Menu {

@@ -1354,6 +1354,7 @@ extension BrowserTab: WKNavigationDelegate {
             return
         }
         pendingExternalURL = url
+        tabManager?.focusSplitPane(containing: self)
     }
 
     /// Opens a confirmed external URL in the app that handles it.
@@ -1718,6 +1719,8 @@ extension BrowserTab: WKUIDelegate {
             if self?.pendingDialog?.id == id { self?.pendingDialog = nil }
             completion(confirmed, text)
         }
+        // The alert is shown for the focused tab: a dialog from the other Split View pane brings focus to it.
+        tabManager?.focusSplitPane(containing: self)
     }
 
     /// Cancels an open page dialog (used when the tab closes).
@@ -1753,6 +1756,11 @@ extension BrowserTab: WKUIDelegate {
             let openPrivate = UIAction(title: "Open in Private Tab", image: UIImage(systemName: "hand.raised")) { _ in
                 self?.tabManager?.openTab(url: url, isPrivate: true, openedBy: self)
             }
+            // Split View (Duo): the link opens in the other pane, next to this page (same browsing mode).
+            let openSplit = UIAction(title: "Open in Split View", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                guard let self else { return }
+                self.tabManager?.openSplitViewWithNewTab(url: url, openedBy: self)
+            }
             let copy = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in
                 SecurePasteboard.copyLink(url.absoluteString)
             }
@@ -1764,7 +1772,7 @@ extension BrowserTab: WKUIDelegate {
             // WebKit's own copy writes to the regular (synced, non-expiring) pasteboard; ours replaces it.
             // Filtered recursively, since WebKit may group its actions in inline sub-menus.
             let webKitActions = Self.removingWebKitCopy(from: suggested)
-            var children: [UIMenuElement] = [openTab, openPrivate, copy, openInApp]
+            var children: [UIMenuElement] = [openTab, openPrivate, openSplit, copy, openInApp]
             if !webKitActions.isEmpty {
                 children.append(UIMenu(title: "", options: .displayInline, children: webKitActions))
             }
@@ -1804,7 +1812,8 @@ extension BrowserTab {
     /// userscripts and website data store) and loads the saved address again. A tab under agent control
     /// (`BrowserTabManager.keepsTabAwake`) stays awake.
     func sleep(capturingSnapshot: Bool = true) {
-        guard !isSleeping, !isFrontmost, tabManager?.keepsTabAwake?(self) != true else { return }
+        guard !isSleeping, !isFrontmost, tabManager?.keepsTabAwake?(self) != true,
+              tabManager?.isInSplitPair(id) != true else { return }
         if loadedWebView?.url == nil {
             // Never loaded (e.g. a restored tab): nothing to release but a blank web view; keep its load deferred.
             if pendingInitialURL != nil && !(loadedWebView?.isLoading ?? false) {
@@ -1861,7 +1870,7 @@ extension BrowserTab {
 
     private func releaseWebView() {
         // The tab may have been selected (or slept) while the preview was being taken.
-        guard !isSleeping, !isFrontmost, let old = loadedWebView else { return }
+        guard !isSleeping, !isFrontmost, tabManager?.isInSplitPair(id) != true, let old = loadedWebView else { return }
         appLinkOffer = nil
         let savedURL = restorableURL
         // Back/forward history + scroll offset, so `wake()` restores the page without starting over.
@@ -1938,8 +1947,29 @@ final class BrowserTabManager: ObservableObject {
     /// Set when a tab the user opened (New Tab) should focus the address bar (Show Keyboard on New Tab).
     @Published var pendingAddressFocus = false
 
+    // MARK: Split View (Duo)
+
+    /// The two halves of Split View: top / left (`primary`) and bottom / right (`secondary`).
+    enum SplitPane: Equatable { case primary, secondary }
+
+    /// The paired tabs while Split View is open (both nil otherwise). Session-only, never saved.
+    @Published private(set) var splitPrimaryTabID: UUID?
+    @Published private(set) var splitSecondaryTabID: UUID?
+    /// The pane the address bar and toolbar control. Always the pane holding `activeTabID`.
+    @Published private(set) var focusedSplitPane: SplitPane = .primary
+    /// Share of the space given to the primary pane.
+    @Published var splitRatio: CGFloat = 0.5 {
+        didSet {
+            let clamped = Self.clampSplitRatio(splitRatio)
+            if clamped != splitRatio { splitRatio = clamped }
+        }
+    }
+    static let splitRatioRange: ClosedRange<CGFloat> = 0.25...0.75
+
     @Published private(set) var tabs: [BrowserTab] = [] {
         didSet {
+            // A paired tab that's gone (closed, auto-closed, Close All) ends Split View.
+            if isSplitViewActive, !(splitPrimaryTab != nil && splitSecondaryTab != nil) { clearSplitState() }
             refreshFrontmost()
             if oldValue.contains(where: \.isPrivate) && !tabs.contains(where: \.isPrivate) {
                 // The last Private tab closed: the shared non-persistent store (cookies, storage, cache) goes with it.
@@ -1947,6 +1977,7 @@ final class BrowserTabManager: ObservableObject {
                 onPrivateBrowsingEnded?()
             }
             activeTab.wake()
+            if isSplitViewActive { [splitPrimaryTab, splitSecondaryTab].forEach { $0?.wake() } }
             sessionStore.observe(tabs, manager: self)
             sessionStore.scheduleSave(for: self)
             WebExtensionManager.shared.tabsDidChange(from: oldValue, to: tabs)
@@ -1963,11 +1994,16 @@ final class BrowserTabManager: ObservableObject {
     var onPrivateBrowsingEnded: (() -> Void)?
     @Published var activeTabID: UUID {
         didSet {
+            guard activeTabID != oldValue else {
+                refreshFrontmost()
+                return
+            }
+            syncSplitPairWithActiveTab(leaving: oldValue)
             refreshFrontmost()
-            guard activeTabID != oldValue else { return }
             // Preview of the tab being left, taken while its page is still in the window (only the active tab's
-            // web view is mounted, so it's about to leave the view hierarchy).
-            if let left = tabs.first(where: { $0.id == oldValue }) {
+            // web view is mounted, so it's about to leave the view hierarchy). The other Split View pane stays
+            // on screen, so it keeps playing and needs no preview.
+            if let left = tabs.first(where: { $0.id == oldValue }), !isInSplitPair(left.id) {
                 left.lastActiveAt = Date()
                 left.appLinkOffer = nil
                 left.captureSnapshot()
@@ -1983,12 +2019,13 @@ final class BrowserTabManager: ObservableObject {
         }
     }
 
-    /// Keeps only the `liveTabLimit` most recently shown tabs awake.
+    /// Keeps only the `liveTabLimit` most recently shown tabs awake. Both Split View panes always count as shown,
+    /// so on ~3 GB devices (`liveTabLimit == 2`) every other tab sleeps while Split View is open.
     func sleepIdleTabs() {
         let awake = tabs
-            .filter { !$0.isSleeping && $0.id != activeTabID }
+            .filter { !$0.isSleeping && !isOnScreen($0.id) }
             .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
-        for tab in awake.dropFirst(max(0, Self.liveTabLimit - 1)) { tab.sleep() }
+        for tab in awake.dropFirst(max(0, Self.liveTabLimit - onScreenTabIDs.count)) { tab.sleep() }
     }
 
     /// Memory warning: only the visible tab and the most recently shown other one stay live (on ~3 GB devices, only
@@ -1996,9 +2033,9 @@ final class BrowserTabManager: ObservableObject {
     /// once they're safely on disk; they're read back lazily (`reloadMissingSnapshots()`) when the Tab Switcher opens.
     func handleMemoryWarning() {
         let others = tabs
-            .filter { !$0.isSleeping && $0.id != activeTabID }
+            .filter { !$0.isSleeping && !isOnScreen($0.id) }
             .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
-        let keep = Self.isLowMemoryDevice ? 0 : 1
+        let keep = Self.isLowMemoryDevice || isSplitViewActive ? 0 : 1
         let sleeping = others.dropFirst(keep)
         for tab in sleeping { tab.sleep(capturingSnapshot: false) }
         if !sleeping.isEmpty {
@@ -2006,7 +2043,7 @@ final class BrowserTabManager: ObservableObject {
                 "Memory warning: put \(sleeping.count) background tab(s) to sleep", level: .warning, category: "Tabs"
             )
         }
-        sessionStore.dropPersistedSnapshots(of: tabs.filter { $0.id != activeTabID }, manager: self)
+        sessionStore.dropPersistedSnapshots(of: tabs.filter { !isOnScreen($0.id) }, manager: self)
     }
 
     /// Reads previews dropped on a memory warning back from disk (off the main thread). Regular tabs only:
@@ -2040,8 +2077,9 @@ final class BrowserTabManager: ObservableObject {
         }
     }
 
+    /// Every tab on screen is frontmost: the visible tab, or both Split View panes (so neither is ever slept).
     private func refreshFrontmost() {
-        for tab in tabs { tab.isFrontmost = (tab.id == activeTabID) }
+        for tab in tabs { tab.isFrontmost = isOnScreen(tab.id) }
     }
 
     /// Called synchronously for every newly created tab before its first navigation starts
@@ -2101,6 +2139,198 @@ final class BrowserTabManager: ObservableObject {
         let tab = BrowserTab(initialURL: nil, isPrivate: false, deferInitialLoad: true)
         tab.showsFavoritesPage = true
         return tab
+    }
+
+    // MARK: Split View (Duo)
+
+    static func clampSplitRatio(_ ratio: CGFloat) -> CGFloat {
+        min(max(ratio, splitRatioRange.lowerBound), splitRatioRange.upperBound)
+    }
+
+    var isSplitViewActive: Bool { splitPrimaryTabID != nil && splitSecondaryTabID != nil }
+    var splitPrimaryTab: BrowserTab? { splitPrimaryTabID.flatMap { id in tabs.first { $0.id == id } } }
+    var splitSecondaryTab: BrowserTab? { splitSecondaryTabID.flatMap { id in tabs.first { $0.id == id } } }
+    /// The tab the chrome controls: the focused pane in Split View, else the visible tab. Same as `activeTab`
+    /// (`activeTabID` always follows the focused pane), so every existing action targets the focused pane.
+    var focusedTab: BrowserTab? { tabs.first { $0.id == activeTabID } }
+
+    /// Which pane shows `id`, if it's paired.
+    func splitPane(of id: UUID) -> SplitPane? {
+        guard isSplitViewActive else { return nil }
+        if id == splitPrimaryTabID { return .primary }
+        if id == splitSecondaryTabID { return .secondary }
+        return nil
+    }
+
+    func isInSplitPair(_ id: UUID) -> Bool { splitPane(of: id) != nil }
+
+    /// Tabs whose web views are on screen: both panes in Split View, else the visible tab.
+    private var onScreenTabIDs: [UUID] {
+        guard isSplitViewActive, let primary = splitPrimaryTabID, let secondary = splitSecondaryTabID else {
+            return [activeTabID]
+        }
+        return [primary, secondary]
+    }
+
+    private func isOnScreen(_ id: UUID) -> Bool { id == activeTabID || isInSplitPair(id) }
+
+    private func tabID(for pane: SplitPane) -> UUID? {
+        pane == .primary ? splitPrimaryTabID : splitSecondaryTabID
+    }
+
+    /// Pairs the visible tab (top / left) with another open tab of the same kind (bottom / right), which gets focus.
+    /// Regular and Private tabs never share the screen: a mismatched pair is refused.
+    @discardableResult
+    func openSplitView(with existingTabID: UUID) -> Bool {
+        let current = activeTab
+        guard existingTabID != current.id,
+              let other = tabs.first(where: { $0.id == existingTabID }),
+              other.isPrivate == current.isPrivate else { return false }
+        if isSplitViewActive, let pane = splitPane(of: existingTabID) {
+            focusSplitPane(pane)
+            return true
+        }
+        let keepRatio = isSplitViewActive
+        splitPrimaryTabID = current.id
+        splitSecondaryTabID = other.id
+        if !keepRatio { splitRatio = 0.5 }
+        activateSplitPane(.secondary)
+        return true
+    }
+
+    /// Splits the visible tab with a new tab of the same kind, loading `url` (or the Favorites start page).
+    /// With Split View already open, the new tab replaces the pane that isn't `source` / focused.
+    func openSplitViewWithNewTab(url: URL? = nil, openedBy source: BrowserTab? = nil) {
+        if let source, source.id != activeTabID, let pane = splitPane(of: source.id) {
+            focusSplitPane(pane)
+        } else if let source, source.id != activeTabID, tabs.contains(where: { $0.id == source.id }) {
+            activeTabID = source.id
+        }
+        let current = activeTab
+        let tab = makeTab(url: url, isPrivate: current.isPrivate)
+        if url == nil { tab.showsFavoritesPage = true }
+        // Same Tab Group as the tab it's paired with, so both stay together in the tab overview.
+        if !current.isPrivate, let group = current.groupID { tab.groupID = group }
+        var updated = tabs
+        if let idx = updated.firstIndex(where: { $0.id == current.id }) {
+            updated.insert(tab, at: idx + 1)
+        } else {
+            updated.append(tab)
+        }
+        tabs = updated
+        if isSplitViewActive, let pane = splitPane(of: current.id) {
+            // Replace the other pane; the tab that was there stays open in the background.
+            let otherPane: SplitPane = pane == .primary ? .secondary : .primary
+            let replaced = tabs.first { $0.id == tabID(for: otherPane) }
+            replaced?.lastActiveAt = Date()
+            replaced?.captureSnapshot()
+            if otherPane == .primary { splitPrimaryTabID = tab.id } else { splitSecondaryTabID = tab.id }
+            activateSplitPane(otherPane)
+            replaced?.suspendMediaInBackground()
+        } else {
+            splitPrimaryTabID = current.id
+            splitSecondaryTabID = tab.id
+            splitRatio = 0.5
+            activateSplitPane(.secondary)
+        }
+        if url == nil, BrowsingPrefs.showKeyboardOnNewTab { pendingAddressFocus = true }
+    }
+
+    /// Gives the chrome to `pane`. Both panes stay awake and on screen.
+    func focusSplitPane(_ pane: SplitPane) {
+        guard isSplitViewActive else { return }
+        activateSplitPane(pane)
+    }
+
+    /// Focuses the pane showing `tab` (no-op outside Split View or when it's already focused).
+    func focusSplitPane(containing tab: BrowserTab) {
+        guard tab.id != activeTabID, let pane = splitPane(of: tab.id) else { return }
+        focusSplitPane(pane)
+    }
+
+    /// Exchanges the panes (top ↔ bottom, left ↔ right); each page keeps its size.
+    func swapSplitPanes() {
+        guard isSplitViewActive else { return }
+        let primary = splitPrimaryTabID
+        splitPrimaryTabID = splitSecondaryTabID
+        splitSecondaryTabID = primary
+        splitRatio = 1.0 - splitRatio
+        focusedSplitPane = splitPane(of: activeTabID) ?? .primary
+    }
+
+    func resetSplitRatio() {
+        splitRatio = 0.5
+    }
+
+    /// Leaves Split View. Without `pane`, both tabs stay open and the focused one stays visible. With `pane`, that
+    /// pane stays visible and the other pane's tab is closed.
+    func closeSplitView(keep pane: SplitPane? = nil) {
+        guard isSplitViewActive else { return }
+        let keepPane = pane ?? focusedSplitPane
+        guard let keepID = tabID(for: keepPane),
+              let leaving = tabs.first(where: { $0.id == tabID(for: keepPane == .primary ? .secondary : .primary) })
+        else {
+            clearSplitState()
+            return
+        }
+        // Preview of the pane leaving the screen while it's still in the window.
+        leaving.lastActiveAt = Date()
+        leaving.appLinkOffer = nil
+        if pane == nil { leaving.captureSnapshot() }
+        clearSplitState()
+        if activeTabID != keepID { activeTabID = keepID }
+        refreshFrontmost()
+        if pane != nil {
+            closeTab(leaving)
+        } else {
+            leaving.suspendMediaInBackground()
+            sleepIdleTabs()
+        }
+        sessionStore.scheduleSave(for: self)
+    }
+
+    /// Points `activeTabID` (and so the whole chrome) at `pane`, then keeps both panes awake and, within
+    /// `liveTabLimit`, puts every other tab to sleep.
+    private func activateSplitPane(_ pane: SplitPane) {
+        guard let id = tabID(for: pane) else { return }
+        focusedSplitPane = pane
+        if activeTabID != id { activeTabID = id }
+        enforceSplitResidency()
+    }
+
+    /// Both panes frontmost and awake; other tabs trimmed to the live-tab budget (none on ~3 GB devices).
+    private func enforceSplitResidency() {
+        refreshFrontmost()
+        for tab in [splitPrimaryTab, splitSecondaryTab].compactMap({ $0 }) {
+            tab.resumeMediaIfSuspended()
+            if tab.isSleeping { tab.wake() }
+        }
+        sleepIdleTabs()
+    }
+
+    /// `activeTabID` moved: a paired tab only shifts focus; any other tab of the same kind takes the place of the
+    /// focused pane (a link opened in a new tab, a tab picked in the overview); a tab of the other kind ends Split View.
+    private func syncSplitPairWithActiveTab(leaving oldID: UUID) {
+        guard isSplitViewActive else { return }
+        if let pane = splitPane(of: activeTabID) {
+            if focusedSplitPane != pane { focusedSplitPane = pane }
+            return
+        }
+        guard let new = tabs.first(where: { $0.id == activeTabID }) else { return }
+        let replacedPane = splitPane(of: oldID) ?? focusedSplitPane
+        let stayingID = tabID(for: replacedPane == .primary ? .secondary : .primary)
+        guard let staying = tabs.first(where: { $0.id == stayingID }), staying.isPrivate == new.isPrivate else {
+            clearSplitState()
+            return
+        }
+        if replacedPane == .primary { splitPrimaryTabID = new.id } else { splitSecondaryTabID = new.id }
+        focusedSplitPane = replacedPane
+    }
+
+    private func clearSplitState() {
+        if splitPrimaryTabID != nil { splitPrimaryTabID = nil }
+        if splitSecondaryTabID != nil { splitSecondaryTabID = nil }
+        if focusedSplitPane != .primary { focusedSplitPane = .primary }
     }
 
     var activeTab: BrowserTab {
@@ -2255,6 +2485,11 @@ final class BrowserTabManager: ObservableObject {
 
     func closeTab(_ tab: BrowserTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        // Closing a Split View pane leaves Split View; the other pane becomes the visible tab.
+        if let pane = splitPane(of: tab.id) {
+            closeSplitView(keep: pane == .primary ? .secondary : .primary)
+            return
+        }
         rememberClosedTab(tab, at: idx)
         tab.dismissPendingDialog()
         tab.liveWebView?.stopLoading()
@@ -2471,7 +2706,7 @@ extension BrowserTabManager {
     func sleepLongIdleTabs(now: Date = Date()) {
         guard BrowsingPrefs.isLowPowerModeEnabled else { return }
         let idle = tabs.filter {
-            !$0.isSleeping && $0.id != activeTabID
+            !$0.isSleeping && !isOnScreen($0.id)
                 && now.timeIntervalSince($0.lastActiveAt) >= BrowsingPrefs.lowPowerIdleInterval
         }
         guard !idle.isEmpty else { return }
@@ -2484,7 +2719,7 @@ extension BrowserTabManager {
     func closeExpiredTabs(now: Date = Date()) {
         guard let maxAge = AutoCloseTabsInterval.current.seconds else { return }
         let expired = Set(tabs.filter {
-            !$0.isPrivate && !$0.isEssential && $0.id != activeTabID
+            !$0.isPrivate && !$0.isEssential && !isOnScreen($0.id)
                 && now.timeIntervalSince($0.lastActiveAt) >= maxAge
         }.map(\.id))
         guard !expired.isEmpty else { return }
