@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -293,12 +294,6 @@ final class FaviconStore: ObservableObject {
     /// ~130 KB per decoded 180px icon: 120 icons stay well under 16 MB. Evicted icons reload from the disk cache.
     private static let maxCachedIcons = 120
 
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.httpAdditionalHeaders = ["Accept": "image/*"]
-        return URLSession(configuration: config)
-    }()
 
     private nonisolated static var diskDirectory: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
@@ -345,7 +340,6 @@ final class FaviconStore: ObservableObject {
               icons[key] == nil, !inFlight.contains(key), !failed.contains(key) else { return }
         inFlight.insert(key)
         let fileURL = Self.diskDirectory?.appendingPathComponent(key.replacingOccurrences(of: "/", with: "_") + ".png")
-        let session = self.session
         Task { @MainActor in
             defer { inFlight.remove(key) }
             // Disk read, decode, downscale and PNG encode all run off the main thread (a Start Page or tab overview
@@ -356,8 +350,10 @@ final class FaviconStore: ObservableObject {
             }
             let candidates = ["https://\(host)/apple-touch-icon.png", "https://\(host)/favicon.ico"]
             for candidate in candidates {
-                guard let iconURL = URL(string: candidate),
-                      let (data, response) = try? await session.data(from: iconURL),
+                // The shared ephemeral session: no cookies at all (an ephemeral session of its own still kept an
+                // in-memory cookie jar) and no extra connection pool.
+                guard let request = Self.iconRequest(candidate),
+                      let (data, response) = try? await PrivacyNetwork.session.data(for: request),
                       (response as? HTTPURLResponse)?.statusCode == 200,
                       let image = await Self.offMain({ Self.decoded(data) }) else { continue }
                 store(image, for: key)
@@ -371,6 +367,7 @@ final class FaviconStore: ObservableObject {
                 }
                 return
             }
+            if failed.count >= 256 { failed.removeAll() }
             failed.insert(key)
         }
     }
@@ -378,6 +375,13 @@ final class FaviconStore: ObservableObject {
     /// Icons are drawn at most 62pt; anything bigger (512px touch icons are common) is redrawn at 180px so the
     /// in-memory cache holds small, already-decoded bitmaps.
     private nonisolated static let maxPixelSize: CGFloat = 180
+
+    private nonisolated static func iconRequest(_ string: String) -> URLRequest? {
+        guard let url = URL(string: string) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        return request
+    }
 
     private nonisolated static func readCached(_ fileURL: URL) -> UIImage? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
@@ -412,9 +416,29 @@ struct SiteIconView: View {
     var size: CGFloat = 16
     var cornerRadius: CGFloat? = nil
     var isPrivate: Bool = false
-    @ObservedObject private var store = FaviconStore.shared
+    /// This tile's own icon. The view subscribes to the store's `$icons` but only re-renders when *its* icon
+    /// changes: observing the whole store re-rendered every visible tile for every icon that finished loading
+    /// (O(tiles × loads) on a Start Page or tab overview full of sites).
+    @State private var icon: UIImage?
+    private var store: FaviconStore { FaviconStore.shared }
 
     private var key: String { FaviconStore.key(for: urlString) ?? title.lowercased() }
+
+    /// Read from the store for the *current* `urlString` (never a stale icon after the URL changes). `icon` is read
+    /// too, so the body depends on it: its change is what re-renders this tile.
+    private var displayedIcon: UIImage? {
+        _ = icon
+        return store.icon(for: urlString)
+    }
+
+    /// Emits only when this site's icon changes (loaded, evicted, or dropped on a memory warning).
+    private var iconPublisher: AnyPublisher<UIImage?, Never> {
+        let siteKey = FaviconStore.key(for: urlString)
+        return FaviconStore.shared.$icons
+            .map { icons in siteKey.flatMap { icons[$0] } }
+            .removeDuplicates { $0 === $1 }
+            .eraseToAnyPublisher()
+    }
 
     private var monogram: String {
         let source = FaviconStore.key(for: urlString) ?? title
@@ -431,7 +455,7 @@ struct SiteIconView: View {
     var body: some View {
         let radius = cornerRadius ?? size * 0.22
         ZStack {
-            if let image = store.icon(for: urlString) {
+            if let image = displayedIcon {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(Color.white)
                 Image(uiImage: image)
@@ -450,6 +474,9 @@ struct SiteIconView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .onReceive(iconPublisher) { newIcon in
+            if newIcon !== icon { icon = newIcon }
+        }
         .onAppear { store.load(for: urlString, persist: !isPrivate) }
         .onChange(of: urlString) { store.load(for: $0, persist: !isPrivate) }
         .accessibilityHidden(true)

@@ -105,7 +105,8 @@ struct FavoritesStartView: View {
                     .font(.system(size: 15, weight: .medium))
             }
         }
-        .shadow(color: background.hasImage ? .black.opacity(0.35) : .clear, radius: 3)
+        // Only over a photo: a `.clear` shadow still costs an offscreen blur pass on every frame of a scroll.
+        .modifier(OptionalTextShadow(enabled: background.hasImage, opacity: 0.35, radius: 3))
     }
 
     private func favoritesToggle(total: Int) -> (label: String, action: () -> Void)? {
@@ -246,13 +247,19 @@ private struct StartPageTile: View {
         Button(action: onOpen) {
             VStack(spacing: 7) {
                 SiteIconView(urlString: urlString, title: title, size: 62, cornerRadius: 15, isPrivate: isPrivate)
-                    .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
+                    // Shadow from the plain tile shape (the icon is an opaque rounded square), not from the rendered
+                    // icon image, which forced an offscreen pass per tile.
+                    .background(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
+                    )
                 Text(title)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundColor(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .shadow(color: labelShadow ? .black.opacity(0.5) : .clear, radius: 2)
+                    .modifier(OptionalTextShadow(enabled: labelShadow, opacity: 0.5, radius: 2))
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -516,5 +523,20 @@ struct StartPageCustomizeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A text shadow applied only when `enabled` (a `.clear` shadow is still rendered: an offscreen pass for nothing).
+private struct OptionalTextShadow: ViewModifier {
+    let enabled: Bool
+    let opacity: Double
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.shadow(color: .black.opacity(opacity), radius: radius)
+        } else {
+            content
+        }
     }
 }
