@@ -369,6 +369,9 @@ struct ToolbarCustomizationView: View {
             } footer: {
                 Text("Drag to reorder. Up to \(ToolbarConfiguration.maxCount) buttons fit; Tabs always stays. Spark AI is hidden while AI is off.")
             }
+            // With edit mode forced on, a row inserted while the list is on screen gets no delete button or reorder
+            // handle. A new identity when the count changes rebuilds the section's rows (a drag keeps the count).
+            .id(actions.count)
 
             if !available.isEmpty {
                 Section("More Buttons") {

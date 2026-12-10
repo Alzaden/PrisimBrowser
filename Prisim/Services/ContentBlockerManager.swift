@@ -3411,6 +3411,9 @@ final class CustomBlocklistManager: ObservableObject {
     }
     /// Recommended lists whose first download is in progress.
     @Published private(set) var subscribingURLs = Set<String>()
+    /// Last download error per Recommended list URL. Kept here (not in the settings view) so a failure that lands
+    /// after the user leaves Custom Blocklists is still shown when they come back.
+    @Published private(set) var recommendedErrors: [String: String] = [:]
     @Published private(set) var updatingIDs = Set<UUID>()
     @Published private(set) var isCompiling = false
     @Published private(set) var status: Status
@@ -3524,6 +3527,7 @@ final class CustomBlocklistManager: ObservableObject {
     /// 1-tap toggle: on subscribes (first download now, then the 48 h auto-update keeps it fresh); off unsubscribes
     /// and deletes the downloaded copy so it costs nothing.
     func setRecommendedList(_ list: RecommendedBlocklist, enabled: Bool) async throws {
+        recommendedErrors[list.url] = nil
         if enabled {
             if let existing = subscription(forURL: list.url) {
                 setEnabled(true, for: existing.id)
@@ -3532,7 +3536,12 @@ final class CustomBlocklistManager: ObservableObject {
             guard !subscribingURLs.contains(list.url) else { return }
             subscribingURLs.insert(list.url)
             defer { subscribingURLs.remove(list.url) }
-            try await subscribe(to: list.url, title: list.title)
+            do {
+                try await subscribe(to: list.url, title: list.title)
+            } catch {
+                recommendedErrors[list.url] = error.localizedDescription
+                throw error
+            }
         } else if let existing = subscription(forURL: list.url) {
             remove(existing.id)
         }
