@@ -2307,6 +2307,7 @@ extension BrowserTabManager {
         timer.tolerance = 60
         RunLoop.main.add(timer, forMode: .common)
         maintenanceTimer = timer
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -2406,6 +2407,7 @@ extension BrowserTabManager {
 enum WebViewPrewarmer {
     private static var warmView: WKWebView?
     private static var didPrewarm = false
+    private static var memoryWarningObserver: NSObjectProtocol?
 
     static func prewarm(releaseAfter seconds: Double = 10) {
         guard !didPrewarm else { return }
@@ -2417,8 +2419,9 @@ enum WebViewPrewarmer {
         warmView = view
         DiagnosticsManager.shared.record("Pre-warmed a blank web view", category: "Tabs")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { release() }
-        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
-                                               object: nil, queue: .main) { _ in
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
             MainActor.assumeIsolated { release() }
         }
     }
@@ -2426,5 +2429,10 @@ enum WebViewPrewarmer {
     static func release() {
         warmView?.stopLoading()
         warmView = nil
+        // One-shot: nothing left to release on later memory warnings.
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+            self.memoryWarningObserver = nil
+        }
     }
 }

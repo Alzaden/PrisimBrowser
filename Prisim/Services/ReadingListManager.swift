@@ -34,11 +34,33 @@ final class ReadingListManager: ObservableObject {
         directory?.appendingPathComponent("index.json", isDirectory: false)
     }
 
+    /// Index writes, in order (two quick changes can never land on disk out of order).
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.readinglist", qos: .utility)
+    private var isLoaded = false
+
+    /// The index is read and decoded off the main thread (`TopBarView` creates this at launch).
     private init() {
-        if let url = Self.indexURL, let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([ReadingListItem].self, from: data) {
-            items = decoded
+        Task { @MainActor [weak self] in
+            let loaded = await Task.detached(priority: .utility) { Self.loadIndex() }.value
+            guard let self, !self.isLoaded else { return }
+            self.isLoaded = true
+            self.items = loaded
         }
+    }
+
+    private nonisolated static func loadIndex() -> [ReadingListItem] {
+        ioQueue.sync {
+            guard let url = indexURL, let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([ReadingListItem].self, from: data) else { return [] }
+            return decoded
+        }
+    }
+
+    /// A change made before the background load finished: read the index now so nothing saved is lost.
+    private func ensureLoaded() {
+        guard !isLoaded else { return }
+        isLoaded = true
+        items = Self.loadIndex()
     }
 
     var unreadCount: Int { items.filter { !$0.isRead }.count }
@@ -63,6 +85,7 @@ final class ReadingListManager: ObservableObject {
         webView.createWebArchiveData { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
+                self.ensureLoaded()
                 self.savingURLs.remove(urlString)
                 var item = ReadingListItem(title: title, urlString: urlString)
                 if case .success(let data) = result {
@@ -86,26 +109,31 @@ final class ReadingListManager: ObservableObject {
     }
 
     func setRead(_ read: Bool, for item: ReadingListItem) {
+        ensureLoaded()
         guard let index = items.firstIndex(where: { $0.id == item.id }), items[index].isRead != read else { return }
         items[index].isRead = read
         save()
     }
 
     func remove(_ item: ReadingListItem) {
+        ensureLoaded()
         if let file = archiveURL(for: item) { try? FileManager.default.removeItem(at: file) }
         items.removeAll { $0.id == item.id }
         save()
     }
 
     func removeAll() {
-        if let dir = Self.directory { try? FileManager.default.removeItem(at: dir) }
+        isLoaded = true
         items = []
+        Self.ioQueue.async {
+            if let dir = Self.directory { try? FileManager.default.removeItem(at: dir) }
+        }
         save()
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(items) else { return }
-        Task.detached(priority: .utility) {
+        Self.ioQueue.async {
             guard let dir = Self.directory, let url = Self.indexURL else { return }
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
