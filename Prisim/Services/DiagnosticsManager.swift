@@ -336,9 +336,17 @@ final class DiagnosticsManager: @unchecked Sendable {
                 fm.createFile(atPath: url.path, contents: nil)
             }
             guard let handle = try? FileHandle(forWritingTo: url) else { return }
-            handle.seekToEndOfFile()
-            handle.write(data)
-            let size = handle.offsetInFile
+            // The throwing APIs: the legacy `seekToEndOfFile()` / `write(_:)` raise an Objective-C exception (a crash)
+            // on a full disk or an I/O error.
+            let size: UInt64
+            do {
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+                size = try handle.offset()
+            } catch {
+                try? handle.close()
+                return
+            }
             try? handle.close()
             guard size > UInt64(Self.maxEventLogBytes),
                   let existing = try? Data(contentsOf: url) else { return }
@@ -354,8 +362,9 @@ final class DiagnosticsManager: @unchecked Sendable {
     private func persistedEventLines() -> [String] {
         fileQueue.sync {
             guard let text = try? String(contentsOf: Self.eventLogURL, encoding: .utf8) else { return [] }
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-            return Array(lines.suffix(Self.maxReportLogLines))
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: true).suffix(Self.maxReportLogLines)
+            // Lines written by older builds went through a weaker `redact`: scrub them again before they're shared.
+            return lines.map { Self.redact(String($0)) }
         }
     }
 
@@ -884,15 +893,41 @@ final class DiagnosticsManager: @unchecked Sendable {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
     }
 
-    private static let urlPattern = try? NSRegularExpression(
-        pattern: #"(?i)\b(?:[a-z][a-z0-9+.\-]*://|www\.)[^\s"'<>]+"#
-    )
+    /// Patterns stripped by `redact(_:)`, in order (URLs first, so a URL's host isn't half-replaced).
+    private static let redactionPatterns: [(NSRegularExpression, String)] = [
+        // `scheme://…` and `www.…`
+        (#"(?i)\b(?:[a-z][a-z0-9+.\-]*://|www\.)[^\s"'<>]+"#, "<url redacted>"),
+        // API keys / tokens: OpenAI / Anthropic / DeepSeek / OpenRouter (`sk-…`), Google (`AIza…`), bearer tokens,
+        // GitHub-style prefixed tokens and any other long opaque token.
+        (#"(?i)\bbearer\s+[A-Za-z0-9._~+/\-]+=*"#, "<secret redacted>"),
+        (#"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{12,}"#, "<secret redacted>"),
+        (#"\bAIza[0-9A-Za-z_\-]{20,}"#, "<secret redacted>"),
+        (#"\bgh[pousr]_[A-Za-z0-9]{20,}"#, "<secret redacted>"),
+        (#"\b[A-Za-z0-9_\-]{40,}\b"#, "<secret redacted>"),
+        // E-mail addresses.
+        (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, "<email redacted>"),
+        // File-system paths (download / extension file names live in them).
+        (#"(?:file:)?(?:~|/(?:private|var|Users|Library|tmp|System|Applications|Developer|mobile))/[^\s"'<>]*"#,
+         "<path redacted>"),
+        // IPv4 addresses (LAN bridges, Ollama on the Mac).
+        (#"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"#, "<host redacted>"),
+        // Bare host names with a common TLD or a punycode label ("example.com", "api.example.co.uk:8443/path").
+        (#"(?i)\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9\-]+|com|net|org|edu|gov|mil|int|info|biz|io|dev|app|co|uk|us|ca|au|de|fr|es|it|nl|be|ch|at|se|no|dk|fi|pl|cz|ru|ua|jp|cn|kr|tw|hk|sg|in|br|mx|ar|eu|me|tv|ai|ly|gg|xyz|site|online|page|cloud|so|to|fm|news|blog|shop|store|tech|local|lan|home|internal)\b(?::\d+)?(?:/[^\s"'<>]*)?"#,
+         "<host redacted>"),
+        // “server.name” in Apple's localized errors (certificate / host-not-found messages quote it).
+        (#"[“‘][^“”‘’\s]*\.[^“”‘’\s]+[”’]"#, "<host redacted>"),
+    ].compactMap { pattern, template in
+        (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
+    }
 
-    /// Removes anything URL-shaped (`scheme://…`, `www.…`) from a message.
+    /// Removes anything URL-, host-, path-, e-mail- or key-shaped from a message.
     static func redact(_ text: String) -> String {
-        guard let urlPattern else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return urlPattern.stringByReplacingMatches(in: text, range: range, withTemplate: "<url redacted>")
+        var result = text
+        for (regex, template) in redactionPatterns {
+            let range = NSRange(result.startIndex..., in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
+        }
+        return result
     }
 
     static let timestampFormatter: DateFormatter = {

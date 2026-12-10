@@ -15,12 +15,12 @@ struct PageShieldMenuSection: View {
             Section {
                 if tab.contentBlocker?.ubolEnabled ?? true {
                     Toggle(isOn: Binding(
-                        get: { siteBlocking.isBlockingEnabled(forHost: host) },
+                        get: { siteBlocking.isBlockingEnabled(forHost: host, isPrivate: tab.isPrivate) },
                         set: { tab.setContentBlockingForCurrentSite($0) }
                     )) {
                         Label("Block Ads & Trackers on this site", systemImage: "shield.lefthalf.filled")
                     }
-                    if siteBlocking.isBlockingEnabled(forHost: host) {
+                    if siteBlocking.isBlockingEnabled(forHost: host, isPrivate: tab.isPrivate) {
                         if tab.blockedHosts.isEmpty {
                             Button {} label: {
                                 Label("No trackers blocked", systemImage: "checkmark.shield")

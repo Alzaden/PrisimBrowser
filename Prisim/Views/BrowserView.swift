@@ -1166,6 +1166,7 @@ struct BrowserView: View {
             tabManager.onPrivateBrowsingEnded = {
                 agentController.discardPrivateChat()
                 siteSettingsManager.clearPrivateConfigs()
+                SiteContentBlocking.shared.endPrivateSession()
                 downloadManager.purgePrivateDownloads()
                 biometricAuth.lock()
             }

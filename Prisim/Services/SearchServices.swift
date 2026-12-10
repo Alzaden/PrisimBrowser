@@ -200,6 +200,9 @@ enum SearchSuggestionService {
                 components = URLComponents(string: "https://kagi.com/api/autosuggest")
                 components?.queryItems = [URLQueryItem(name: "q", value: query)]
             }
+            // `queryItems` leaves "+" as is, which servers read as a space: suggestions for "c++" were for "c".
+            let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            components?.percentEncodedQuery = query
             return components?.url
         }
     }

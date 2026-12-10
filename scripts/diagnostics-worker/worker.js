@@ -60,12 +60,28 @@ function clean(value, maxLength = 40) {
     .slice(0, maxLength) || "?";
 }
 
+/// Forwards to the Discord webhook. Network failures (DNS, reset, timeout) resolve to `null` instead of throwing,
+/// so the caller still answers with a JSON 502 (an uncaught throw becomes a bare 500 without CORS headers).
+async function forwardToDiscord(env, init) {
+  try {
+    return await fetch(env.DISCORD_WEBHOOK_URL, init);
+  } catch {
+    return null;
+  }
+}
+
 async function postToDiscord(env, content) {
-  return fetch(env.DISCORD_WEBHOOK_URL, {
+  return forwardToDiscord(env, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
   });
+}
+
+/// Rejects a body whose declared size is already over the limit, before it is buffered.
+function declaredTooLarge(request, maxBytes) {
+  const length = Number(request.headers.get("Content-Length") || "0");
+  return Number.isFinite(length) && length > maxBytes;
 }
 
 function handleUpdate(env, origin) {
@@ -87,8 +103,16 @@ function handleUpdate(env, origin) {
 }
 
 async function handleJSON(request, env, origin) {
-  const raw = await request.text();
-  if (raw.length === 0 || raw.length > MAX_JSON_BYTES) {
+  if (declaredTooLarge(request, MAX_JSON_BYTES)) {
+    return jsonResponse({ error: "Invalid JSON body" }, 413, origin);
+  }
+  let raw;
+  try {
+    raw = await request.text();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON body" }, 400, origin);
+  }
+  if (raw.length === 0 || new TextEncoder().encode(raw).length > MAX_JSON_BYTES) {
     return jsonResponse({ error: "Invalid JSON body" }, 400, origin);
   }
   let body;
@@ -118,13 +142,17 @@ async function handleJSON(request, env, origin) {
   }
 
   const res = await postToDiscord(env, content);
-  if (!res.ok) {
+  if (!res || !res.ok) {
     return jsonResponse({ error: "Failed to forward status" }, 502, origin);
   }
   return jsonResponse({ ok: true }, 200, origin);
 }
 
 async function handleReport(request, env, origin) {
+  // The report plus a short note and the multipart framing.
+  if (declaredTooLarge(request, MAX_REPORT_BYTES + 16 * 1024)) {
+    return jsonResponse({ error: "File must be between 1 byte and 512 KB" }, 413, origin);
+  }
   let form;
   try {
     form = await request.formData();
@@ -146,7 +174,12 @@ async function handleReport(request, env, origin) {
     return jsonResponse({ error: "File must be between 1 byte and 512 KB" }, 400, origin);
   }
 
-  const text = await file.text();
+  let text;
+  try {
+    text = await file.text();
+  } catch {
+    return jsonResponse({ error: "Missing diagnostics .txt file" }, 400, origin);
+  }
   if (!text.includes("Prisim Diagnostics Report")) {
     return jsonResponse({ error: "File does not look like a Prisim Diagnostics Report" }, 400, origin);
   }
@@ -162,12 +195,12 @@ async function handleReport(request, env, origin) {
   discordForm.append("payload_json", JSON.stringify({ content, allowed_mentions: { parse: [] } }));
   discordForm.append("files[0]", new Blob([text], { type: "text/plain" }), filename);
 
-  const res = await fetch(env.DISCORD_WEBHOOK_URL, {
+  const res = await forwardToDiscord(env, {
     method: "POST",
     body: discordForm,
   });
 
-  if (!res.ok) {
+  if (!res || !res.ok) {
     return jsonResponse({ error: "Failed to forward diagnostics" }, 502, origin);
   }
 

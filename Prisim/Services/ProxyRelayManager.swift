@@ -115,8 +115,22 @@ final class ProxyRelayManager: ObservableObject {
 
     // MARK: Endpoint
 
+    /// The relay host as typed, minus surrounding whitespace and the brackets of an IPv6 literal (`[::1]`).
     var effectiveHost: String {
-        (preset.fixedEndpoint?.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        var value = (preset.fixedEndpoint?.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("["), value.hasSuffix("]"), value.count > 2 { value = String(value.dropFirst().dropLast()) }
+        return value
+    }
+
+    /// A bare host name or IP address: no scheme, path, port, user info or whitespace (`NWEndpoint.Host` would take
+    /// "socks5://1.2.3.4:9050" as a name and every page would then fail to load).
+    private var isHostValid: Bool {
+        let value = effectiveHost
+        guard !value.isEmpty, value.count <= 253 else { return false }
+        let forbidden = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/@?#\\"))
+        guard value.rangeOfCharacter(from: forbidden) == nil else { return false }
+        // A colon is only valid inside an IPv6 literal (two or more colons); "host:port" belongs in the Port field.
+        return value.filter { $0 == ":" }.count != 1
     }
 
     var effectivePort: Int? {
@@ -128,6 +142,7 @@ final class ProxyRelayManager: ObservableObject {
     /// Why the current settings can't be applied (nil when they can).
     var validationError: String? {
         if effectiveHost.isEmpty { return String(localized: "Enter the proxy host.") }
+        if !isHostValid { return String(localized: "Enter only the host name or IP address (no scheme, path or port).") }
         if effectivePort == nil { return String(localized: "Enter a port between 1 and 65535.") }
         return nil
     }

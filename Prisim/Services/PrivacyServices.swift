@@ -216,10 +216,14 @@ enum NavigationPrivacy {
     static func strippingTrackingParameters(from url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems, !items.isEmpty else { return nil }
-        let kept = items.filter { !trackingParameters.contains($0.name.lowercased()) }
+              let items = components.percentEncodedQueryItems, !items.isEmpty else { return nil }
+        // The percent-encoded items, so the kept ones go back byte for byte: re-encoding decoded `queryItems` turns
+        // `%2B` into `+` (a space to the server: a search for "C++" became "C  ") and can alter `%26` / `%3D` too.
+        let kept = items.filter { item in
+            !trackingParameters.contains((item.name.removingPercentEncoding ?? item.name).lowercased())
+        }
         guard kept.count != items.count else { return nil }
-        components.queryItems = kept.isEmpty ? nil : kept
+        components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
         return components.url
     }
 

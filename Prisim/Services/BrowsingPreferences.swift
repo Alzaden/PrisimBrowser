@@ -248,6 +248,8 @@ enum Punycode {
     private static let initialBias = 72, initialN = 128
 
     static func decode(_ input: String) -> String? {
+        // A DNS label is at most 63 octets ("xn--" + 59); longer input is malformed (and the decoder is quadratic).
+        guard !input.isEmpty, input.unicodeScalars.count <= 59 else { return nil }
         let scalars = Array(input.unicodeScalars)
         var output: [Unicode.Scalar] = []
         var start = 0
@@ -281,12 +283,18 @@ enum Punycode {
             }
             let count = output.count + 1
             bias = adapt(delta: i - oldI, numPoints: count, firstTime: oldI == 0)
-            n += i / count
+            // Checked: `i` can be close to `Int.max` here, and a plain `+=` would trap on a crafted label.
+            let (next, o4) = n.addingReportingOverflow(i / count)
+            guard !o4 else { return nil }
+            n = next
             i %= count
             guard n <= 0x10FFFF, let scalar = Unicode.Scalar(UInt32(n)) else { return nil }
             output.insert(scalar, at: i)
             i += 1
         }
+        // A valid A-label always encodes at least one non-ASCII character: "xn--paypal-" (→ "paypal") is not one,
+        // and showing it decoded would make it look like a plain ASCII label.
+        guard output.contains(where: { !$0.isASCII }) else { return nil }
         var view = String.UnicodeScalarView()
         view.append(contentsOf: output)
         return String(view)

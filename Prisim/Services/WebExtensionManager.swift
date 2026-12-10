@@ -823,6 +823,12 @@ enum ZipExtractor {
                 }
                 contents = Data(compressed)
             case 8:
+                // DEFLATE can't expand more than ~1032:1. A larger claimed size is a forged header (zip bomb): refuse it
+                // before allocating an output buffer of that size (up to 256 MB, enough to get the app killed on
+                // a 3 GB device).
+                guard uncompressedSize <= compressedSize * 1032 + 1024 else {
+                    throw WebExtensionInstallError.corruptArchive("size mismatch for \(name)")
+                }
                 contents = try inflate(compressed, expectedSize: uncompressedSize, name: name)
             default:
                 throw WebExtensionInstallError.unsupportedArchive("compression method \(method)")
