@@ -546,7 +546,13 @@ struct BrowserView: View {
     private func openTabSwitcher() {
         // Previews dropped on a memory warning come back from disk for the overview.
         tabManager.reloadMissingSnapshots()
-        // Grab a fresh preview of the current page before the overview covers it.
+        // Grab a fresh preview of the current page before the overview covers it. In Split View the other pane
+        // never leaves the screen (which is when a tab normally gets its preview), so it's captured here too.
+        if tabManager.isSplitViewActive,
+           let other = [tabManager.splitPrimaryTab, tabManager.splitSecondaryTab]
+               .compactMap({ $0 }).first(where: { $0.id != tabManager.activeTabID }) {
+            other.captureSnapshot()
+        }
         tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
     }
 
