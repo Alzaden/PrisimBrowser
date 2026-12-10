@@ -108,6 +108,8 @@ struct BrowserSettingsView: View {
     /// Navigation path of the settings stack (root list -> section detail).
     @State private var path: [SettingsTab] = []
     @State private var didApplyInitialTab = false
+    /// `settingsRoot`'s `.task` runs once: `.task` restarts every time the root list reappears (each "< Settings").
+    @State private var didRunInitialTask = false
     @State private var showCustomBlocklists = false
     @State private var didOpenCustomBlocklistsFromLaunch = false
     @State private var showClearConfirmation = false
@@ -230,7 +232,10 @@ struct BrowserSettingsView: View {
             .toolbar { doneToolbarItem }
             .onAppear(perform: applyInitialTabOnce)
             .task(id: initialTab) {
-                if initialTab != .customization && path.isEmpty {
+                guard !didRunInitialTask else { return }
+                didRunInitialTask = true
+                // iOS 15 only (see `applyInitialTabOnce`).
+                if #available(iOS 16.0, *) {} else if initialTab != .customization && path.isEmpty {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     path = [initialTab]
                 }
@@ -560,6 +565,9 @@ struct BrowserSettingsView: View {
                 }
         case .extensions:
             ExtensionsSettingsView()
+                // Like the other sections. `.automatic` went large when Settings opened straight on Extensions, and
+                // that large title was drawn over the first row.
+                .navigationBarTitleDisplayMode(.inline)
         case .taskManager:
             // Pushed onto this stack; Done / switching tabs closes the whole Settings sheet.
             TaskManagerView(
@@ -579,6 +587,9 @@ struct BrowserSettingsView: View {
         guard !didApplyInitialTab else { return }
         didApplyInitialTab = true
         guard initialTab != .customization else { return }
+        // iOS 16+: `NavigationStack` already starts on `initialTab` (the path set in `init`). Pushing it again here
+        // while the sheet was presenting stacked the section twice, so the first "< Settings" seemed to do nothing.
+        if #available(iOS 16.0, *) { return }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -1721,7 +1732,6 @@ struct CustomBlocklistsView: View {
     @State private var subscribeError: String?
     @State private var showImporter = false
     @State private var importError: String?
-    @State private var recommendedErrors: [String: String] = [:]
 
     /// URL subscriptions the user added themselves (the recommended ones have their own section).
     private var userSubscriptions: [CustomBlocklistSubscription] {
@@ -1938,14 +1948,8 @@ struct CustomBlocklistsView: View {
         return Toggle(isOn: Binding(
             get: { manager.isRecommendedListOn(list) },
             set: { enabled in
-                recommendedErrors[list.url] = nil
-                Task {
-                    do {
-                        try await manager.setRecommendedList(list, enabled: enabled)
-                    } catch {
-                        recommendedErrors[list.url] = error.localizedDescription
-                    }
-                }
+                // Errors are kept in `manager.recommendedErrors` (they outlive this screen).
+                Task { try? await manager.setRecommendedList(list, enabled: enabled) }
             }
         )) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1958,7 +1962,7 @@ struct CustomBlocklistsView: View {
                     Text("Downloading…")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                } else if let error = recommendedErrors[list.url] ?? subscription?.lastError {
+                } else if let error = manager.recommendedErrors[list.url] ?? subscription?.lastError {
                     Text(error)
                         .font(.caption)
                         .foregroundColor(.red)
