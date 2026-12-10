@@ -208,23 +208,18 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
 
     private static let maxBytes = 3_000_000
     /// Rewritten text (nil: nothing to rewrite) per stylesheet URL, regular tabs only.
-    private let cache = NSCache<NSString, CacheEntry>()
+    /// Bounded: rewritten sheets can be up to `maxBytes` each, so at most 48 entries / ~8 MB of CSS stay cached
+    /// (NSCache also empties itself under memory pressure).
+    private let cache: NSCache<NSString, CacheEntry> = {
+        let cache = NSCache<NSString, CacheEntry>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
     private final class CacheEntry {
         let css: String?
         init(_ css: String?) { self.css = css }
     }
-
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        config.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: config)
-    }()
 
     /// Only the rewrites this system needs, at Safari's real support boundaries. Empty from iOS 17.5 on.
     nonisolated static var rewriteOptions: CSSCompatRewriter.Options {
@@ -349,13 +344,14 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
         let key = url.absoluteString as NSString
         if !isPrivate, let cached = cache.object(forKey: key) { return cached.css }
 
-        var request = URLRequest(url: url)
+        // The shared ephemeral, cookie-less session (no separate connection pool for stylesheets).
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("text/css,*/*;q=0.1", forHTTPHeaderField: "Accept")
         if let userAgent, !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
         let diagnostics = DiagnosticsManager.shared
         let data: Data
         do {
-            let (body, response) = try await session.data(for: request)
+            let (body, response) = try await PrivacyNetwork.session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "text/css").lowercased()
                 guard (200..<300).contains(http.statusCode), type.contains("css") || type.contains("text/plain") else {

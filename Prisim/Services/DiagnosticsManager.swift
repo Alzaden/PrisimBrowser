@@ -37,13 +37,13 @@ final class DiagnosticsManager: @unchecked Sendable {
     private static let maxOSLogEntries = 250
     private static let subsystem = "com.alzaden.prisim"
 
-    enum Level: String {
+    enum Level: String, Sendable {
         case info = "INFO"
         case warning = "WARN"
         case error = "ERROR"
     }
 
-    struct Event {
+    struct Event: Sendable {
         let date: Date
         let level: Level
         let category: String
@@ -315,7 +315,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         events.append(event)
         if events.count > Self.maxEvents { events.removeFirst(events.count - Self.maxEvents) }
         lock.unlock()
-        appendToEventLog(Self.line(for: event))
+        appendToEventLog(event)
     }
 
     private static func line(for event: Event) -> String {
@@ -323,10 +323,13 @@ final class DiagnosticsManager: @unchecked Sendable {
     }
 
     /// Appends one line to `events.log`; past ~250 KB the oldest half is dropped (cut at a line boundary).
-    private func appendToEventLog(_ line: String) {
+    /// The line (timestamp formatting included) is built on `fileQueue`, so recording costs the caller (usually the
+    /// main thread) only the redaction and the ring-buffer append.
+    private func appendToEventLog(_ event: Event) {
         fileQueue.async {
             let fm = FileManager.default
             let url = Self.eventLogURL
+            let line = Self.line(for: event)
             guard let data = (line.replacingOccurrences(of: "\n", with: " ") + "\n").data(using: .utf8) else { return }
             if !fm.fileExists(atPath: url.path) {
                 try? fm.createDirectory(at: Self.diagnosticsDirectory, withIntermediateDirectories: true)
@@ -530,21 +533,15 @@ final class DiagnosticsManager: @unchecked Sendable {
         Self.postJSON(payload)
     }
 
-    /// Ephemeral session: no cookies, cache or credentials are stored or sent.
-    static let relaySession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieAcceptPolicy = .never
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 60
-        return URLSession(configuration: config)
-    }()
+    /// The app's shared ephemeral session (`PrivacyNetwork.session`: no cookies, cache or credentials stored or sent),
+    /// so relay pings, uploads and update checks don't keep a connection pool of their own. Timeouts are per request.
+    static var relaySession: URLSession { PrivacyNetwork.session }
+    static let relayTimeout: TimeInterval = 30
 
     /// Fire-and-forget JSON POST to the relay (status pings, update telemetry).
     static func postJSON(_ payload: [String: String]) {
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        var request = URLRequest(url: relayURL)
+        var request = URLRequest(url: relayURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: relayTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
@@ -599,7 +596,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         guard let payload else { return }
         let body = payload.body
 
-        var request = URLRequest(url: Self.relayURL)
+        var request = URLRequest(url: Self.relayURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         do {

@@ -247,6 +247,8 @@ final class ContentBlockerManager: ObservableObject {
         didSet {
             guard cookieBannerMode != oldValue else { return }
             UserDefaults.standard.set(cookieBannerMode.rawValue, forKey: Self.cookieBannerModeKey)
+            // The other engine's wrapped ~500 KB source is dead weight now.
+            dropConsentCaches()
             configuredControllers.removeAll()
             onSettingsChanged?()
         }
@@ -380,6 +382,7 @@ final class ContentBlockerManager: ObservableObject {
     /// Set when a toggle changes that only takes effect at document start; open pages are reloaded once
     /// the new scripts have been attached.
     private var reloadAfterNextApply = false
+    private var memoryWarningObserver: NSObjectProtocol?
 
     private lazy var webRTCUserScript: WKUserScript = {
         WKUserScript(source: Self.blockWebRTCScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -404,17 +407,18 @@ final class ContentBlockerManager: ObservableObject {
     /// consent-manager host, and `AutoconsentFrames.Handler` then evaluates it in that frame's `.page` world.
     /// The bundle is wrapped with the sites whose Ad & Tracker Blocker is off (`SiteContentBlocking`), so it does
     /// nothing there; the cached script is rebuilt whenever that list changes.
-    private var autoconsentCache: (skip: Set<String>, source: String, script: WKUserScript)?
+    /// Only the wrapped source is kept (it is evaluated on demand by the lazy loader; no main-frame `WKUserScript` is
+    /// ever attached, so none is built). Built on first use, i.e. when a page actually shows a consent banner.
+    private var autoconsentCache: (skip: Set<String>, source: String)?
 
-    /// The wrapped autoconsent source and its main-frame user script for the current per-site exceptions.
-    private func autoconsentMainFrame() -> (source: String, script: WKUserScript)? {
+    /// The wrapped autoconsent source for the current per-site exceptions.
+    private func autoconsentSource() -> String? {
         guard let bundle = Self.autoconsentBundle else { return nil }
         let skip = SiteContentBlocking.shared.disabledSites
-        if let cache = autoconsentCache, cache.skip == skip { return (cache.source, cache.script) }
+        if let cache = autoconsentCache, cache.skip == skip { return cache.source }
         let source = Self.consentScriptSource(bundle: bundle, skip: skip)
-        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
-        autoconsentCache = (skip, source, script)
-        return (source, script)
+        autoconsentCache = (skip, source)
+        return source
     }
 
     private lazy var autoconsentFrameStubScript: WKUserScript = {
@@ -433,28 +437,49 @@ final class ContentBlockerManager: ObservableObject {
     /// Consent-O-Matic, like autoconsent above: the ~520 KB bundle runs at document start in the main frame, frames
     /// get it on request from the consent-host stub. It runs in its own isolated world (`ConsentOMatic.world`),
     /// as the extension's content script does: its rules only click, toggle and hide DOM elements.
-    private var consentOMaticCache: (skip: Set<String>, source: String, script: WKUserScript)?
+    private var consentOMaticCache: (skip: Set<String>, source: String)?
 
-    private func consentOMaticMainFrame() -> (source: String, script: WKUserScript)? {
+    private func consentOMaticSource() -> String? {
         guard let bundle = Self.consentOMaticBundle else { return nil }
         let skip = SiteContentBlocking.shared.disabledSites
-        if let cache = consentOMaticCache, cache.skip == skip { return (cache.source, cache.script) }
+        if let cache = consentOMaticCache, cache.skip == skip { return cache.source }
         let source = Self.consentScriptSource(bundle: bundle, skip: skip)
-        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: ConsentOMatic.world)
-        consentOMaticCache = (skip, source, script)
-        return (source, script)
+        consentOMaticCache = (skip, source)
+        return source
     }
 
-    /// The consent bundle (and its content world) for the selected cookie-banner mode, if any.
-    private func activeConsentMainFrame() -> (source: String, script: WKUserScript, world: WKContentWorld)? {
+    /// The wrapped consent engine (and its content world) for the selected cookie-banner mode, if any. Builds the
+    /// ~500 KB wrapped copy on first use: call only when the engine is about to be evaluated.
+    private func activeConsentEngine() -> (source: String, world: WKContentWorld)? {
         switch cookieBannerMode {
         case .autoconsent:
-            return autoconsentMainFrame().map { ($0.source, $0.script, WKContentWorld.page) }
+            return autoconsentSource().map { ($0, WKContentWorld.page) }
         case .consentOMatic:
-            return consentOMaticMainFrame().map { ($0.source, $0.script, ConsentOMatic.world) }
+            return consentOMaticSource().map { ($0, ConsentOMatic.world) }
         case .off:
             return nil
         }
+    }
+
+    /// True when a cookie-banner engine is selected and bundled. Cheap (no bundle read, no wrapping): used on every
+    /// apply pass and probe message, where the old check built the wrapped ~500 KB source just to test it for nil.
+    private var hasConsentEngine: Bool {
+        switch cookieBannerMode {
+        case .autoconsent: return Self.hasAutoconsentResource
+        case .consentOMatic: return Self.hasConsentOMaticResource
+        case .off: return false
+        }
+    }
+
+    nonisolated private static let hasAutoconsentResource =
+        Bundle.main.url(forResource: "autoconsent", withExtension: "js") != nil
+    nonisolated private static let hasConsentOMaticResource =
+        Bundle.main.url(forResource: "consent-o-matic", withExtension: "js") != nil
+
+    /// Wrapped consent sources are rebuilt on demand; dropped on a memory warning and when the mode changes.
+    private func dropConsentCaches() {
+        autoconsentCache = nil
+        consentOMaticCache = nil
     }
 
     /// Anti-Anti-Adblock (per site, Page Tools): content controllers whose current site has it switched on.
@@ -566,6 +591,15 @@ final class ContentBlockerManager: ObservableObject {
         // as the manifest hashes change: free that space right away rather than waiting for every list to load.
         removeStaleRuleListsIfNeeded()
         flushDiskCacheIfFiltersChanged()
+        // Memory warning: drop what's rebuilt on demand (wrapped consent sources, built scriptlet sources).
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.dropConsentCaches()
+                self?.scriptletEngine.clearCache()
+            }
+        }
     }
 
     private static let filterFingerprintKey = "ag_rulesManifestFingerprint"
@@ -1018,7 +1052,7 @@ final class ContentBlockerManager: ObservableObject {
 
         controller.removeScriptMessageHandler(forName: AutoconsentFrames.handlerName, contentWorld: AutoconsentFrames.world)
         controller.removeScriptMessageHandler(forName: ConsentProbe.handlerName, contentWorld: .defaultClient)
-        if activeConsentMainFrame() != nil {
+        if hasConsentEngine {
             // 2-stage lazy loader: only the ~1.5 KB probe runs on every page; the 480-520 KB consent engine is
             // evaluated (`consentProbeDidFire`) only once the probe actually sees a consent banner / CMP.
             controller.addUserScript(ConsentProbe.userScript)
@@ -1083,7 +1117,7 @@ final class ContentBlockerManager: ObservableObject {
     /// main-frame script, so every content controller needs its scripts re-attached: `reloading` tabs (about to
     /// reload) right away, the rest on the next apply pass.
     func siteExceptionsDidChange(reloading tabs: [BrowserTab]) {
-        guard activeConsentMainFrame() != nil else { return }
+        guard hasConsentEngine else { return }
         configuredControllers.removeAll()
         let userscripts = lastUserscripts
         for tab in tabs { configure(tab, userscripts: userscripts) }
@@ -1095,7 +1129,7 @@ final class ContentBlockerManager: ObservableObject {
     func injectAutoconsent(into frame: WKFrameInfo, of webView: WKWebView) {
         guard !frame.isMainFrame,
               SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
-              let consent = activeConsentMainFrame() else { return }
+              let consent = activeConsentEngine() else { return }
         webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
     }
 
@@ -1105,7 +1139,7 @@ final class ContentBlockerManager: ObservableObject {
     func consentProbeDidFire(reason: String, frame: WKFrameInfo, webView: WKWebView) {
         guard frame.isMainFrame,
               SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
-              activeConsentMainFrame() != nil else { return }
+              hasConsentEngine else { return }
         if reason == "globals?" {
             webView.evaluateJavaScript(ConsentProbe.globalsCheck, in: nil, in: .page) { [weak self, weak webView] result in
                 guard case .success(let value) = result, let found = value as? String, !found.isEmpty,
@@ -1118,7 +1152,7 @@ final class ContentBlockerManager: ObservableObject {
     }
 
     private func injectConsentEngine(reason: String, into webView: WKWebView) {
-        guard let consent = activeConsentMainFrame() else { return }
+        guard let consent = activeConsentEngine() else { return }
         // Marks the document in the probe's world first, so the probe stops and nothing is evaluated twice.
         webView.evaluateJavaScript(ConsentProbe.markDone, in: nil, in: .defaultClient) { [weak webView] result in
             guard let webView, case .success(let value) = result, value as? Bool == true else { return }
@@ -1402,7 +1436,7 @@ final class ContentBlockerManager: ObservableObject {
     /// The bundled DuckDuckGo autoconsent build (Z-Browser's `autoconsent-entry.js`). It constructs and
     /// initialises AutoConsent itself (`autoAction: 'optOut'`, `isMainWorld: true`, heuristic detection on) and
     /// sends no messages anywhere, so nothing leaves the device.
-    /// The raw bundle; `autoconsentMainFrame()` wraps it with the current per-site exceptions.
+    /// The raw bundle; `autoconsentSource()` wraps it with the current per-site exceptions.
     nonisolated private static let autoconsentBundle: String? = {
         guard let url = Bundle.main.url(forResource: "autoconsent", withExtension: "js"),
               let bundle = try? String(contentsOf: url, encoding: .utf8) else {
@@ -1814,7 +1848,8 @@ final class ScriptletEngine {
         if YouTubeAdInterceptor.applies(toHost: host) {
             result += (result.isEmpty ? "" : "\n") + YouTubeAdInterceptor.script
         }
-        if cache.count > 512 { cache.removeAll() }
+        // Bounded: a site with rules carries the ~10 KB runtime, so at most ~1.3 MB of built sources stay cached.
+        if cache.count >= 128 { cache.removeAll() }
         cache[cacheKey] = result
         return result.isEmpty ? nil : result
     }
@@ -2409,11 +2444,15 @@ final class BackgroundKeepAlive {
     /// The app went to the background: keeps it alive only while one of `webViews` is actually playing media,
     /// and lets iOS suspend it once that media pauses or ends. Skipped entirely in Low Power Mode.
     func startIfMediaPlaying(in webViews: [WKWebView]) {
+        // Both `scenePhase == .background` and `didEnterBackgroundNotification` call this for the same transition:
+        // the second call must not tear down (and rebuild) a monitor or player that is already running.
+        guard monitorTask == nil, player == nil else { return }
         stop()
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !webViews.isEmpty else { return }
         webViews.forEach { mediaWebViews.add($0) }
         monitorTask = Task { [weak self] in
             var quietChecks = 0
+            var failedStarts = 0
             var waited: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { return }
@@ -2422,6 +2461,15 @@ final class BackgroundKeepAlive {
                 if playing {
                     quietChecks = 0
                     self.start()
+                    if !self.isRunning {
+                        // The silent player couldn't start (audio session refused): give up rather than polling
+                        // every 2 s for as long as the page plays.
+                        failedStarts += 1
+                        if failedStarts >= 3 {
+                            self.stop()
+                            return
+                        }
+                    }
                 } else if self.isRunning {
                     // Two quiet checks in a row (paused, ended): stop and let iOS suspend the app.
                     quietChecks += 1
