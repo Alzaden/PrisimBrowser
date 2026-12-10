@@ -40,8 +40,24 @@ struct TopBarView: View {
     var onOpenTaskManager: () -> Void = {}
     /// Page Tools → Hide Distracting Items.
     var onHideDistractingItems: () -> Void = {}
+    /// Toolbar / Bookmarks menu → Reading List.
+    var onOpenReadingList: () -> Void = {}
+    /// Tabs menu → Reopen Closed Tab (nil when nothing can be reopened).
+    var onReopenClosedTab: (() -> Void)? = nil
+    /// Open tabs for the "Switch to Tab" autocomplete rows (id, title, address).
+    var openTabsProvider: () -> [(id: UUID, title: String, url: String)] = { [] }
+    var onSwitchToTab: (UUID) -> Void = { _ in }
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
+    @AppStorage(BrowsingPrefs.showFullURLsKey) private var showFullURLs = false
+    @AppStorage(BrowsingPrefs.showUnicodeDomainsKey) private var showUnicodeDomains = false
+    @AppStorage(BrowsingPrefs.addressBarAutocorrectKey) private var addressBarAutocorrect = false
+    @AppStorage(ToolbarConfiguration.storageKey) private var toolbarActionsRaw = ToolbarConfiguration.defaultRawValue
+    @AppStorage(AutocompletePrefs.topHitsKey) private var autocompleteTopHits = AutocompletePrefs.topHitsDefault
+    @AppStorage(AutocompletePrefs.searchSuggestionsKey) private var autocompleteSearchSuggestions = AutocompletePrefs.searchSuggestionsDefault
+    @AppStorage(AutocompletePrefs.bookmarksHistoryKey) private var autocompleteBookmarksHistory = AutocompletePrefs.bookmarksHistoryDefault
+    @AppStorage(AutocompletePrefs.openTabsKey) private var autocompleteOpenTabs = AutocompletePrefs.openTabsDefault
+    @ObservedObject private var readingList = ReadingListManager.shared
     /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
     @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
 
@@ -54,11 +70,9 @@ struct TopBarView: View {
     @Binding var isURLFocused: Bool
     @Environment(\.colorScheme) private var systemColorScheme
 
+    /// The host (or, with Show Full URLs, the whole address), with safe Unicode domains decoded when enabled.
     private var displayHost: String {
-        guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else {
-            return tab.urlString.isEmpty ? "Search or enter website name" : tab.urlString
-        }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        AddressDisplay.text(for: tab.urlString, fullURL: showFullURLs, unicode: showUnicodeDomains)
     }
 
     private var isSecure: Bool {
@@ -69,10 +83,20 @@ struct TopBarView: View {
     /// focus changes (`refreshSuggestions`): the body used to rescan every bookmark and history entry several times
     /// per render (layout checks and the list itself), on every keystroke. One pass, capped at 5 results.
     @State private var autocompleteSuggestions: [AddressSuggestion] = []
+    /// Live search suggestions for the current input (Search Suggestions switch); fetched debounced in `suggestionTask`.
+    @State private var remoteSuggestions: [AddressSuggestion] = []
+    @State private var suggestionTask: Task<Void, Never>?
+
+    /// Local rows, then search suggestions (capped so the list never covers the whole page).
+    private var displayedSuggestions: [AddressSuggestion] {
+        guard !remoteSuggestions.isEmpty else { return autocompleteSuggestions }
+        return autocompleteSuggestions + remoteSuggestions.prefix(max(3, 8 - autocompleteSuggestions.count))
+    }
 
     private func refreshSuggestions() {
         let q = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isURLFocused, !q.isEmpty else {
+        scheduleRemoteSuggestions(for: q)
+        guard isURLFocused, !q.isEmpty, q != tab.urlString else {
             if !autocompleteSuggestions.isEmpty { autocompleteSuggestions = [] }
             return
         }
@@ -81,32 +105,85 @@ struct TopBarView: View {
         }
         var results: [AddressSuggestion] = []
         var seen = Set<String>()
-        for bm in bookmarksManager.bookmarks where matches(bm.title) || matches(bm.urlString) {
-            if seen.insert(bm.urlString).inserted { results.append(AddressSuggestion(title: bm.title, url: bm.urlString)) }
-            if results.count >= 5 { break }
-        }
-        if results.count < 5 {
-            for entry in historyManager.entries where matches(entry.title) || matches(entry.urlString) {
-                if seen.insert(entry.urlString).inserted {
-                    results.append(AddressSuggestion(title: entry.title, url: entry.urlString))
+        if autocompleteBookmarksHistory {
+            for bm in bookmarksManager.bookmarks where matches(bm.title) || matches(bm.urlString) {
+                if seen.insert(bm.urlString).inserted {
+                    results.append(AddressSuggestion(title: bm.title, url: bm.urlString, kind: .bookmark))
                 }
                 if results.count >= 5 { break }
             }
+            if results.count < 5 {
+                for entry in historyManager.entries where matches(entry.title) || matches(entry.urlString) {
+                    if seen.insert(entry.urlString).inserted {
+                        results.append(AddressSuggestion(title: entry.title, url: entry.urlString, kind: .history))
+                    }
+                    if results.count >= 5 { break }
+                }
+            }
+            // Top Hit: the first match whose site name starts with what's typed (`git` → github.com) goes first.
+            if autocompleteTopHits, let index = results.firstIndex(where: { Self.isTopHit($0.url, query: q) }) {
+                var hit = results.remove(at: index)
+                hit.kind = .topHit
+                results.insert(hit, at: 0)
+            }
+        }
+        if autocompleteOpenTabs {
+            var tabRows: [AddressSuggestion] = []
+            for open in openTabsProvider() where open.id != tab.id && !open.url.isEmpty
+                && (matches(open.title) || matches(open.url)) {
+                tabRows.append(AddressSuggestion(title: open.title, url: open.url, kind: .openTab(open.id)))
+                if tabRows.count >= 2 { break }
+            }
+            results.insert(contentsOf: tabRows, at: results.first?.kind == .topHit ? 1 : 0)
         }
         if results != autocompleteSuggestions { autocompleteSuggestions = results }
+    }
+
+    private static func isTopHit(_ urlString: String, query: String) -> Bool {
+        guard query.count >= 2, !query.contains(" "), var host = URL(string: urlString)?.host?.lowercased() else { return false }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return host.hasPrefix(query.lowercased())
+    }
+
+    /// Search Suggestions: fetched 180 ms after typing stops; every keystroke cancels the request in flight.
+    private func scheduleRemoteSuggestions(for query: String) {
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        guard autocompleteSearchSuggestions, isURLFocused, !query.isEmpty, query != tab.urlString,
+              !query.hasPrefix("!"), !Self.looksLikeAddress(query) else {
+            if !remoteSuggestions.isEmpty { remoteSuggestions = [] }
+            return
+        }
+        let engine = SearchEngine.current(isPrivate: tab.isPrivate)
+        suggestionTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: SearchSuggestionService.debounceNanoseconds)
+                let phrases = try await SearchSuggestionService.fetch(query, engine: engine)
+                guard !Task.isCancelled, isURLFocused else { return }
+                let rows = phrases.map { AddressSuggestion(title: $0, url: $0, kind: .searchSuggestion) }
+                if rows != remoteSuggestions { remoteSuggestions = rows }
+            } catch {
+                // Cancelled by a newer keystroke, or offline: keep whatever is showing.
+            }
+        }
+    }
+
+    private static func looksLikeAddress(_ text: String) -> Bool {
+        if text.contains("://") { return true }
+        return text.contains(".") && !text.contains(" ")
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if part != .toolbarOnly {
-                if isBottomBar && !autocompleteSuggestions.isEmpty {
+                if isBottomBar && !displayedSuggestions.isEmpty {
                     suggestionsList
                 }
                 addressRow
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .padding(.bottom, part == .full ? 0 : 8)
-                if !isBottomBar && !autocompleteSuggestions.isEmpty {
+                if !isBottomBar && !displayedSuggestions.isEmpty {
                     suggestionsList
                 }
             }
@@ -133,6 +210,7 @@ struct TopBarView: View {
             refreshSuggestions()
         }
         .onChange(of: urlInput) { _ in refreshSuggestions() }
+        .onDisappear { suggestionTask?.cancel() }
         .animation(.easeInOut(duration: 0.2), value: isURLFocused)
         // Like Safari, Private Browsing tints the chrome dark regardless of the system appearance.
         .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
@@ -152,6 +230,7 @@ struct TopBarView: View {
                             text: $urlInput,
                             isEditing: $isURLFocused,
                             placeholder: "Search or enter website name",
+                            autocorrect: addressBarAutocorrect,
                             onSubmit: { go(to: $0) }
                         )
                     } else {
@@ -171,9 +250,10 @@ struct TopBarView: View {
                                         .foregroundColor(.secondary)
                                 }
                                 Text(displayHost)
-                                    .font(.system(size: 17))
+                                    .font(.system(size: showFullURLs ? 15 : 17))
                                     .foregroundColor(tab.urlString.isEmpty ? .secondary : .primary)
                                     .lineLimit(1)
+                                    .truncationMode(showFullURLs ? .middle : .tail)
                             }
                             .frame(maxWidth: .infinity)
                             .contentShape(Rectangle())
@@ -398,6 +478,34 @@ struct TopBarView: View {
                 Label("Save as PDF", systemImage: "doc.richtext")
             }
             .disabled(!OfflinePageSaver.canSave(tab))
+            Button {
+                readingList.add(from: tab)
+            } label: {
+                Label(readingList.contains(tab.urlString) ? "Update in Reading List" : "Add to Reading List",
+                      systemImage: "eyeglasses")
+            }
+            .disabled(!ReadingListManager.canAdd(tab))
+            Menu {
+                Button {
+                    PageCapture.capture(.pdf, from: tab)
+                } label: {
+                    Label("Full Page as PDF", systemImage: "doc.richtext")
+                }
+                Button {
+                    PageCapture.capture(.png, from: tab)
+                } label: {
+                    Label("Full Page as Image (PNG)", systemImage: "photo")
+                }
+            } label: {
+                Label("Capture Page", systemImage: "camera.viewfinder")
+            }
+            .disabled(!PageCapture.canCapture(tab))
+            Button {
+                TimeMachine.open(for: tab)
+            } label: {
+                Label("Time Machine", systemImage: "clock.arrow.circlepath")
+            }
+            .disabled(TimeMachine.archiveURL(for: URL(string: tab.urlString)) == nil || tab.showsFavoritesPage)
             // Per site (this host only); reloads the tab so the script runs before the site's own code.
             if tab.currentPageHost != nil, tab.siteSettingsManager != nil {
                 Toggle(isOn: Binding(
@@ -457,29 +565,47 @@ struct TopBarView: View {
 
     // MARK: - Toolbar
 
+    /// The toolbar's buttons in the order chosen in Settings → Customize Toolbar (Spark is skipped while AI is off).
+    private var toolbarActions: [ToolbarAction] {
+        ToolbarConfiguration.decode(toolbarActionsRaw).filter { $0 != .spark || aiEnabled }
+    }
+
     private var toolbarRow: some View {
         HStack(spacing: 0) {
-            toolbarButton("chevron.left", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
-            toolbarButton("chevron.right", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
-
-            if aiEnabled {
-                Button(action: onToggleAgentDrawer) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(
-                            isAgentActive
-                                ? AnyShapeStyle(Color.accentColor)
-                                : AnyShapeStyle(LinearGradient(colors: [.cyan, .blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        )
-                        .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
-                }
-                .accessibilityLabel("Spark AI")
+            ForEach(toolbarActions) { action in
+                toolbarItem(action)
             }
+        }
+        .foregroundColor(.accentColor)
+        .padding(.horizontal, 8)
+    }
 
+    private var toolbarMinHeight: CGFloat { part == .full ? 38 : 44 }
+
+    @ViewBuilder
+    private func toolbarItem(_ action: ToolbarAction) -> some View {
+        switch action {
+        case .back:
+            toolbarButton("chevron.left", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
+        case .forward:
+            toolbarButton("chevron.right", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
+        case .spark:
+            Button(action: onToggleAgentDrawer) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(
+                        isAgentActive
+                            ? AnyShapeStyle(Color.accentColor)
+                            : AnyShapeStyle(LinearGradient(colors: [.cyan, .blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                    .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
+            }
+            .accessibilityLabel("Spark AI")
+        case .bookmarks:
             Button(action: onOpenBookmarks) {
                 Image(systemName: "book")
                     .font(.system(size: 21, weight: .regular))
-                    .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+                    .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
             }
             .contextMenu {
                 Button {
@@ -488,34 +614,59 @@ struct TopBarView: View {
                     let saved = bookmarksManager.isBookmarked(tab.urlString)
                     Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
                 }
+                if ReadingListManager.canAdd(tab) {
+                    Button {
+                        readingList.add(from: tab)
+                    } label: {
+                        Label("Add to Reading List", systemImage: "eyeglasses")
+                    }
+                }
                 Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
+                Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
                 Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
                 Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
             }
             .accessibilityLabel("Bookmarks")
-
+        case .tabs:
             Button(action: onOpenTabSwitcher) {
                 Image(systemName: "square.on.square")
                     .font(.system(size: 21, weight: .regular))
-                    .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+                    .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
             }
             .contextMenu {
                 Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square.on.square") }
                 Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
+                if let onReopenClosedTab {
+                    Button(action: onReopenClosedTab) { Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward") }
+                }
                 Divider()
                 Button(role: .destructive, action: onCloseTab) { Label("Close This Tab", systemImage: "xmark") }
             }
             .accessibilityLabel("Tabs (\(tabCount))")
+        case .share:
+            toolbarButton("square.and.arrow.up", enabled: !tab.urlString.isEmpty, label: "Share", action: onSharePage)
+        case .newTab:
+            toolbarButton("plus.square", enabled: true, label: "New Tab", action: onNewTab)
+        case .reload:
+            toolbarButton(tab.isLoading ? "xmark" : "arrow.clockwise", enabled: !tab.urlString.isEmpty,
+                          label: tab.isLoading ? "Stop" : "Reload") { tab.reloadOrStop() }
+        case .downloads:
+            toolbarButton("arrow.down.circle", enabled: true, label: "Downloads", action: onOpenDownloads)
+        case .history:
+            toolbarButton("clock", enabled: true, label: "History", action: onOpenHistory)
+        case .readingList:
+            toolbarButton("eyeglasses", enabled: true, label: "Reading List", action: onOpenReadingList)
+        case .findInPage:
+            toolbarButton("doc.text.magnifyingglass", enabled: !tab.urlString.isEmpty, label: "Find on Page",
+                          action: onOpenFindInPage)
         }
-        .foregroundColor(.accentColor)
-        .padding(.horizontal, 8)
     }
 
     private func toolbarButton(_ icon: String, enabled: Bool, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 21, weight: .regular))
-                .frame(maxWidth: .infinity, minHeight: part == .full ? 38 : 44)
+                .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
         }
         .disabled(!enabled)
         .accessibilityLabel(label)
@@ -525,28 +676,41 @@ struct TopBarView: View {
 
     private var suggestionsList: some View {
         VStack(spacing: 0) {
-            ForEach(autocompleteSuggestions, id: \.url) { item in
+            ForEach(displayedSuggestions) { item in
                 Button {
-                    urlInput = item.url
-                    tab.navigate(to: item.url)
-                    isURLFocused = false
+                    selectSuggestion(item)
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: bookmarksManager.isBookmarked(item.url) ? "book.fill" : "clock")
+                        Image(systemName: icon(for: item))
                             .font(.system(size: 15))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(item.kind == .topHit ? .accentColor : .secondary)
                             .frame(width: 22)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.title)
-                                .font(.system(size: 16))
+                                .font(.system(size: 16, weight: item.kind == .topHit ? .semibold : .regular))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
-                            Text(item.url)
-                                .font(.system(size: 13))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
+                            if let subtitle = subtitle(for: item) {
+                                Text(subtitle)
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                         Spacer()
+                        if item.kind == .searchSuggestion {
+                            // Puts the suggestion into the field to keep typing, like the system keyboard's arrow.
+                            Button {
+                                urlInput = item.title + " "
+                            } label: {
+                                Image(systemName: "arrow.up.left")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Edit \(item.title)")
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
@@ -555,6 +719,40 @@ struct TopBarView: View {
                 .buttonStyle(.plain)
                 Divider().padding(.leading, 50)
             }
+        }
+    }
+
+    private func selectSuggestion(_ item: AddressSuggestion) {
+        switch item.kind {
+        case .openTab(let id):
+            isURLFocused = false
+            urlInput = tab.urlString
+            onSwitchToTab(id)
+        case .searchSuggestion:
+            go(to: item.title)
+        default:
+            urlInput = item.url
+            tab.navigate(to: item.url)
+            isURLFocused = false
+        }
+    }
+
+    private func icon(for item: AddressSuggestion) -> String {
+        switch item.kind {
+        case .topHit: return "arrow.up.right.circle.fill"
+        case .bookmark: return "book.fill"
+        case .history: return "clock"
+        case .openTab: return "square.on.square"
+        case .searchSuggestion: return "magnifyingglass"
+        }
+    }
+
+    private func subtitle(for item: AddressSuggestion) -> String? {
+        switch item.kind {
+        case .topHit: return "Top Hit — \(item.url)"
+        case .openTab: return "Switch to Tab — \(AddressDisplay.text(for: item.url))"
+        case .searchSuggestion: return nil
+        default: return item.url
         }
     }
 
@@ -567,10 +765,23 @@ struct TopBarView: View {
     ]
 }
 
-/// One address-bar autocomplete row (a bookmark or history match).
-struct AddressSuggestion: Equatable {
+/// One address-bar autocomplete row.
+struct AddressSuggestion: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case topHit, bookmark, history, openTab(UUID), searchSuggestion
+    }
+
     let title: String
     let url: String
+    var kind: Kind = .history
+
+    var id: String {
+        switch kind {
+        case .openTab(let tabID): return "tab:" + tabID.uuidString
+        case .searchSuggestion: return "search:" + title
+        default: return "url:" + url
+        }
+    }
 }
 
 // MARK: - Loading progress bar
@@ -660,6 +871,8 @@ struct AddressTextField: UIViewRepresentable {
     @Binding var text: String
     @Binding var isEditing: Bool
     var placeholder: String
+    /// Settings → Browsing & Performance → Address Bar Autocorrect (off by default: addresses aren't words).
+    var autocorrect: Bool = false
     var onSubmit: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -673,8 +886,8 @@ struct AddressTextField: UIViewRepresentable {
         tf.keyboardType = .webSearch
         tf.returnKeyType = .go
         tf.autocapitalizationType = .none
-        tf.autocorrectionType = .no
-        tf.spellCheckingType = .no
+        tf.autocorrectionType = autocorrect ? .yes : .no
+        tf.spellCheckingType = autocorrect ? .yes : .no
         tf.smartQuotesType = .no
         tf.smartDashesType = .no
         tf.clearButtonMode = .whileEditing
@@ -689,6 +902,11 @@ struct AddressTextField: UIViewRepresentable {
     func updateUIView(_ tf: UITextField, context: Context) {
         context.coordinator.parent = self
         if tf.text != text { tf.text = text }
+        let correction: UITextAutocorrectionType = autocorrect ? .yes : .no
+        if tf.autocorrectionType != correction {
+            tf.autocorrectionType = correction
+            tf.spellCheckingType = autocorrect ? .yes : .no
+        }
         if isEditing, !tf.isFirstResponder {
             // The field may not be in a window yet on the first pass; try again on the next run loop.
             DispatchQueue.main.async {

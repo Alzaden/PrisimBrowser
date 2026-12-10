@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 // MARK: - Bookmarks & Favorites Grid
@@ -7,13 +8,39 @@ import WebKit
 struct BookmarksView: View {
     @ObservedObject var bookmarksManager: BookmarksManager
     let onSelectURL: (String) -> Void
+    /// Reading List row (Library): opens an item (offline copy when `offline` is true). Hidden when nil.
+    var onOpenReadingItem: ((ReadingListItem, _ offline: Bool) -> Void)? = nil
+    @ObservedObject private var readingList = ReadingListManager.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var showImporter = false
+    @State private var exportDocument: BookmarksHTMLDocument?
+    @State private var importMessage: String?
 
     private let columns = [GridItem(.adaptive(minimum: 84), spacing: 14)]
 
     var body: some View {
         CompatNavigationStack {
             List {
+                if let onOpenReadingItem {
+                    Section {
+                        NavigationLink {
+                            ReadingListView(embedded: true) { item, offline in
+                                onOpenReadingItem(item, offline)
+                                dismiss()
+                            }
+                        } label: {
+                            HStack {
+                                Label("Reading List", systemImage: "eyeglasses")
+                                Spacer()
+                                if readingList.unreadCount > 0 {
+                                    Text("\(readingList.unreadCount)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
                 if !bookmarksManager.bookmarks.isEmpty {
                     Section("Favorites") {
                         LazyVGrid(columns: columns, spacing: 14) {
@@ -73,10 +100,75 @@ struct BookmarksView: View {
             .navigationTitle("Bookmarks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("Import Bookmarks (HTML)…", systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            exportDocument = BookmarksHTMLDocument(html: NetscapeBookmarks.export(bookmarksManager.bookmarks))
+                        } label: {
+                            Label("Export Bookmarks (HTML)…", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(bookmarksManager.bookmarks.isEmpty)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Import or Export Bookmarks")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
             }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.html, .plainText]) { result in
+                importBookmarks(result)
+            }
+            .fileExporter(
+                isPresented: Binding(get: { exportDocument != nil }, set: { if !$0 { exportDocument = nil } }),
+                document: exportDocument,
+                contentType: .html,
+                defaultFilename: "Prisim Bookmarks"
+            ) { result in
+                if case .failure(let error) = result {
+                    importMessage = "Couldn't export bookmarks: \(error.localizedDescription)"
+                }
+                exportDocument = nil
+            }
+            .alert(
+                "Bookmarks",
+                isPresented: Binding(get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })
+            ) {
+                Button("OK", role: .cancel) { importMessage = nil }
+            } message: {
+                Text(importMessage ?? "")
+            }
+        }
+    }
+
+    /// Reads a Netscape bookmark file (exported by any browser) and adds the bookmarks that aren't saved yet.
+    private func importBookmarks(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            importMessage = "Couldn't open the file: \(error.localizedDescription)"
+        case .success(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                importMessage = "Couldn't read the file."
+                return
+            }
+            let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            let entries = NetscapeBookmarks.parse(html)
+            guard !entries.isEmpty else {
+                importMessage = "No bookmarks found. Choose an HTML bookmarks file exported from a browser."
+                return
+            }
+            let added = bookmarksManager.importBookmarks(entries)
+            importMessage = added == 0
+                ? "All \(entries.count) bookmarks are already saved."
+                : "Imported \(added) bookmark\(added == 1 ? "" : "s")."
         }
     }
 }

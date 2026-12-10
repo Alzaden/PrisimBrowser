@@ -139,3 +139,21 @@ enum SiteDataForgetter {
         }
     }
 }
+
+// MARK: - Close All Tabs & Clear Data
+
+/// 1-tap "Close All Tabs & Clear Data" (Tab overview and Settings > Privacy): closes every regular and Private tab,
+/// leaving one fresh start-page tab, then clears all website data, cookies, caches and history.
+@MainActor
+enum CloseAllTabsAndClearData {
+    static let title = String(localized: "Close All Tabs & Clear Data?")
+    static let confirmTitle = String(localized: "Close All & Clear")
+    static let message = String(localized: "Closes every tab, including Private tabs, and removes all cookies, website data, caches and browsing history. Bookmarks, downloads and site settings are kept.")
+
+    static func run(tabManager: BrowserTabManager, historyManager: HistoryManager) async {
+        // Close first, so no page can write anything back while its data is removed.
+        tabManager.closeAllTabs()
+        await BrowsingDataCleaner.clear(since: .distantPast, historyManager: historyManager)
+        DiagnosticsManager.shared.record("Closed all tabs and cleared browsing data", category: "Tabs")
+    }
+}

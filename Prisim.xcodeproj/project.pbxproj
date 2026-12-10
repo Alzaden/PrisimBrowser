@@ -57,9 +57,18 @@
 		AA1000282C00000100000001 /* BrowserFeatureHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000282C00000100000001 /* BrowserFeatureHost.swift */; };
 		AA1000292C00000100000001 /* SparkleAIGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000292C00000100000001 /* SparkleAIGuideView.swift */; };
 		AA10002A2C00000100000001 /* WebExtensionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002A2C00000100000001 /* WebExtensionManager.swift */; };
+		AA1000362C00000100000001 /* ProxyRelayManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000362C00000100000001 /* ProxyRelayManager.swift */; };
+		AA1002062C00000100000001 /* extension_hub.json in Resources */ = {isa = PBXBuildFile; fileRef = BB1002062C00000100000001 /* extension_hub.json */; };
 		AA10002B2C00000100000001 /* ExtensionsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */; };
 		AA10002C2C00000100000001 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BB10002C2C00000100000001 /* Localizable.xcstrings */; };
 		AA10002D2C00000100000001 /* TaskManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10002D2C00000100000001 /* TaskManagerView.swift */; };
+		AA1000302C00000100000001 /* BrowsingPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000302C00000100000001 /* BrowsingPreferences.swift */; };
+		AA1000312C00000100000001 /* StorageInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000312C00000100000001 /* StorageInspector.swift */; };
+		AA1000A02C00000100000001 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000A02C00000100000001 /* UpdateChecker.swift */; };
+		AA1000322C00000100000001 /* AppOpenerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000322C00000100000001 /* AppOpenerManager.swift */; };
+		AA1000332C00000100000001 /* SearchServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000332C00000100000001 /* SearchServices.swift */; };
+		AA1000342C00000100000001 /* ReadingListManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000342C00000100000001 /* ReadingListManager.swift */; };
+		AA1000352C00000100000001 /* BrowsingPreferencesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000352C00000100000001 /* BrowsingPreferencesViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -115,9 +124,18 @@
 		BB1000282C00000100000001 /* BrowserFeatureHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserFeatureHost.swift; sourceTree = "<group>"; };
 		BB1000292C00000100000001 /* SparkleAIGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparkleAIGuideView.swift; sourceTree = "<group>"; };
 		BB10002A2C00000100000001 /* WebExtensionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebExtensionManager.swift; sourceTree = "<group>"; };
+		BB1000362C00000100000001 /* ProxyRelayManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyRelayManager.swift; sourceTree = "<group>"; };
+		BB1002062C00000100000001 /* extension_hub.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = extension_hub.json; sourceTree = "<group>"; };
 		BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionsSettingsView.swift; sourceTree = "<group>"; };
 		BB10002C2C00000100000001 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		BB10002D2C00000100000001 /* TaskManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskManagerView.swift; sourceTree = "<group>"; };
+		BB1000302C00000100000001 /* BrowsingPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingPreferences.swift; sourceTree = "<group>"; };
+		BB1000312C00000100000001 /* StorageInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageInspector.swift; sourceTree = "<group>"; };
+		BB1000A02C00000100000001 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
+		BB1000322C00000100000001 /* AppOpenerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppOpenerManager.swift; sourceTree = "<group>"; };
+		BB1000332C00000100000001 /* SearchServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchServices.swift; sourceTree = "<group>"; };
+		BB1000342C00000100000001 /* ReadingListManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingListManager.swift; sourceTree = "<group>"; };
+		BB1000352C00000100000001 /* BrowsingPreferencesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingPreferencesViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -193,6 +211,13 @@
 				BB1000242C00000100000001 /* GeolocationPrePrompt.swift */,
 				BB1000252C00000100000001 /* BrowserConnectivity.swift */,
 				BB10002A2C00000100000001 /* WebExtensionManager.swift */,
+				BB1000302C00000100000001 /* BrowsingPreferences.swift */,
+				BB1000312C00000100000001 /* StorageInspector.swift */,
+				BB1000A02C00000100000001 /* UpdateChecker.swift */,
+				BB1000322C00000100000001 /* AppOpenerManager.swift */,
+				BB1000332C00000100000001 /* SearchServices.swift */,
+				BB1000342C00000100000001 /* ReadingListManager.swift */,
+				BB1000362C00000100000001 /* ProxyRelayManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -219,6 +244,7 @@
 				BB1000292C00000100000001 /* SparkleAIGuideView.swift */,
 				BB10002B2C00000100000001 /* ExtensionsSettingsView.swift */,
 				BB10002D2C00000100000001 /* TaskManagerView.swift */,
+				BB1000352C00000100000001 /* BrowsingPreferencesViews.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -236,6 +262,7 @@
 				BB10001D2C00000100000001 /* autoconsent.js */,
 				BB10001E2C00000100000001 /* darkreader.js */,
 				BB1000992C00000100000001 /* consent-o-matic.js */,
+				BB1002062C00000100000001 /* extension_hub.json */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -317,6 +344,7 @@
 				AA1000F12C00000100000001 /* tracker_hosts.bin in Resources */,
 				AA10001D2C00000100000001 /* autoconsent.js in Resources */,
 				AA10001E2C00000100000001 /* darkreader.js in Resources */,
+				AA1002062C00000100000001 /* extension_hub.json in Resources */,
 				AA1000992C00000100000001 /* consent-o-matic.js in Resources */,
 				AA10002C2C00000100000001 /* Localizable.xcstrings in Resources */,
 			);
@@ -368,8 +396,16 @@
 				AA1000282C00000100000001 /* BrowserFeatureHost.swift in Sources */,
 				AA1000292C00000100000001 /* SparkleAIGuideView.swift in Sources */,
 				AA10002A2C00000100000001 /* WebExtensionManager.swift in Sources */,
+				AA1000362C00000100000001 /* ProxyRelayManager.swift in Sources */,
 				AA10002B2C00000100000001 /* ExtensionsSettingsView.swift in Sources */,
 				AA10002D2C00000100000001 /* TaskManagerView.swift in Sources */,
+				AA1000302C00000100000001 /* BrowsingPreferences.swift in Sources */,
+				AA1000312C00000100000001 /* StorageInspector.swift in Sources */,
+				AA1000A02C00000100000001 /* UpdateChecker.swift in Sources */,
+				AA1000322C00000100000001 /* AppOpenerManager.swift in Sources */,
+				AA1000332C00000100000001 /* SearchServices.swift in Sources */,
+				AA1000342C00000100000001 /* ReadingListManager.swift in Sources */,
+				AA1000352C00000100000001 /* BrowsingPreferencesViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -423,14 +459,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",
@@ -453,14 +489,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",

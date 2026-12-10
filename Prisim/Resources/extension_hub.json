@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "essentials",
+      "title": "Essentials",
+      "icon": "star.fill",
+      "extensions": [
+        {
+          "id": "1password",
+          "name": "1Password",
+          "summary": "Password manager: fill logins, passkeys and cards.",
+          "source": { "store": "firefox", "slug": "1password-password-manager" }
+        },
+        {
+          "id": "bitwarden",
+          "name": "Bitwarden",
+          "summary": "Open-source password manager with end-to-end encryption.",
+          "source": { "store": "chrome", "id": "nngceckbapebfimnlniiiahkandclblb" }
+        },
+        {
+          "id": "zoho-vault",
+          "name": "Zoho Vault",
+          "summary": "Password manager for individuals and teams.",
+          "source": { "store": "firefox", "slug": "zoho-vault" }
+        },
+        {
+          "id": "consent-o-matic",
+          "name": "Consent-O-Matic",
+          "summary": "Answers cookie consent pop-ups with your preferences.",
+          "note": "Prisim already includes Consent-O-Matic built in (Settings → Privacy → Cookie Banner Handling).",
+          "source": { "store": "chrome", "id": "mdjildafknihdffpkfmmpnpoiajfjnjd" }
+        }
+      ]
+    },
+    {
+      "id": "privacy",
+      "title": "Privacy",
+      "icon": "hand.raised.fill",
+      "extensions": [
+        {
+          "id": "cookie-editor",
+          "name": "Cookie-Editor",
+          "summary": "View, edit, add, delete and export cookies for the current site.",
+          "source": { "store": "chrome", "id": "adjiljladcdibhelpafhcemcliflplha" }
+        },
+        {
+          "id": "location-guard",
+          "name": "Location Guard",
+          "summary": "Adds noise to the location websites see, or sets a fixed location.",
+          "source": { "store": "chrome", "id": "cfohepagpmnodfdmjliccbbigdkfcgia" }
+        },
+        {
+          "id": "i-dont-care-about-cookies",
+          "name": "I don't care about cookies",
+          "summary": "Removes cookie warnings from almost all websites.",
+          "note": "Prisim's built-in Autoconsent handles cookie banners with less memory.",
+          "source": { "store": "firefox", "slug": "i-dont-care-about-cookies" }
+        },
+        {
+          "id": "unhook",
+          "name": "Unhook - Remove YouTube Recommended & Shorts",
+          "summary": "Hides YouTube recommendations, Shorts, comments and more.",
+          "source": { "store": "chrome", "id": "khncfooichmfjbepaaaebmommgaepoid" }
+        }
+      ]
+    },
+    {
+      "id": "browse-better",
+      "title": "Browse Better",
+      "icon": "sparkles",
+      "extensions": [
+        {
+          "id": "violentmonkey",
+          "name": "Violentmonkey",
+          "summary": "Userscript manager compatible with Greasemonkey and Tampermonkey scripts.",
+          "note": "Prisim also includes native Userscripts (Mods) with no extension needed.",
+          "source": { "store": "firefox", "slug": "violentmonkey" }
+        },
+        {
+          "id": "google-translate",
+          "name": "Google Translate",
+          "summary": "Translate selected text or whole pages.",
+          "source": { "store": "chrome", "id": "aapbdbdomjkkjkaonfhkkikfgjllcleb" }
+        },
+        {
+          "id": "languagetool",
+          "name": "LanguageTool",
+          "summary": "Grammar, spelling and style checker for 30+ languages.",
+          "source": { "store": "chrome", "id": "oldceeleldhonbafppcapldpdifcinji" }
+        },
+        {
+          "id": "immersive-translate",
+          "name": "Immersive Translate",
+          "summary": "Bilingual side-by-side translation of web pages.",
+          "source": { "store": "chrome", "id": "bpoadfkcbjbfhfodiogcnhhhpibjhbnh" }
+        },
+        {
+          "id": "better-twitter",
+          "name": "Better Twitter",
+          "summary": "Hides clutter like trends and suggestions on Twitter / X.",
+          "source": { "store": "firefox", "slug": "better-twitter" }
+        },
+        {
+          "id": "kagi-translate",
+          "name": "Kagi Translate",
+          "summary": "Translate pages and selections with Kagi Translate.",
+          "note": "Opens the download page if no installable package is offered.",
+          "source": { "store": "direct", "url": "https://translate.kagi.com/extension" }
+        },
+        {
+          "id": "momentum",
+          "name": "Momentum",
+          "summary": "Personal dashboard with focus, to-dos and inspiration.",
+          "note": "Replaces the new tab page.",
+          "source": { "store": "firefox", "slug": "momentumdash" }
+        },
+        {
+          "id": "bonjourr",
+          "name": "Bonjourr",
+          "summary": "Minimalist, customizable start page.",
+          "note": "Replaces the new tab page.",
+          "source": { "store": "firefox", "slug": "bonjourr-decent-new-tab" }
+        }
+      ]
+    },
+    {
+      "id": "shopping-finance",
+      "title": "Shopping & Finance",
+      "icon": "cart.fill",
+      "extensions": [
+        {
+          "id": "keepa",
+          "name": "Keepa",
+          "summary": "Amazon price history charts and price-drop alerts.",
+          "source": { "store": "chrome", "id": "neebplgakaahbhdphmkckjjcegoiijjo" }
+        },
+        {
+          "id": "coupert",
+          "name": "Coupert for Mobile",
+          "summary": "Finds and applies coupon codes at checkout.",
+          "source": { "store": "chrome", "id": "mfidniedemcgceagapgdekdbmanojomk" }
+        },
+        {
+          "id": "rabby",
+          "name": "Rabby Wallet",
+          "summary": "Multi-chain crypto wallet.",
+          "note": "Partial support: some Manifest V3 features this wallet uses aren't available on iOS.",
+          "source": { "store": "chrome", "id": "acmacodkjbdgmoleebolmdjonilkdbch" }
+        }
+      ]
+    }
+  ],
+  "discouraged": [
+    {
+      "id": "darkreader",
+      "name": "Dark Reader",
+      "match": ["darkreader", "dark reader", "eimadpbcbfnmbkopoojfekhnkhdbieeh", "addon@darkreader.org"],
+      "warning": "Dark Reader has a known runaway WebContent memory leak on iOS WebKit that crashes tabs on devices with 3 GB of RAM. Use Prisim's built-in Website Dark Mode instead (Settings → Customization)."
+    }
+  ]
+}

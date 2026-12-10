@@ -8,15 +8,55 @@ struct WebsiteDataGroup: Identifiable {
     let records: [WKWebsiteDataRecord]
     var id: String { domain }
 
+    /// Storage-heavy WebKit data kinds, heaviest first: databases, offline service workers and cached responses.
+    static let heavyDataTypes: [(type: String, label: String)] = [
+        (WKWebsiteDataTypeIndexedDBDatabases, "IndexedDB"),
+        (WKWebsiteDataTypeServiceWorkerRegistrations, "Service Workers"),
+        (WKWebsiteDataTypeDiskCache, "Disk Cache"),
+    ]
+
+    /// Which heavy data kinds this site stores.
+    var heavyLabels: [String] {
+        let types = records.reduce(into: Set<String>()) { $0.formUnion($1.dataTypes) }
+        return Self.heavyDataTypes.filter { types.contains($0.type) }.map(\.label)
+    }
+
+    /// Sort weight for Heavy Storage: IndexedDB > Service Workers > Disk Cache, then other site data, then cookies.
+    var storageWeight: Int {
+        let types = records.reduce(into: Set<String>()) { $0.formUnion($1.dataTypes) }
+        var weight = 0
+        for (index, heavy) in Self.heavyDataTypes.enumerated() where types.contains(heavy.type) {
+            weight += 1_000 >> index
+        }
+        return weight + types.count * 10 + min(cookies.count, 9)
+    }
+
     var summaryText: String {
         var parts: [String] = []
         if !cookies.isEmpty {
             parts.append("\(cookies.count) cookie\(cookies.count == 1 ? "" : "s")")
         }
-        if !records.isEmpty {
+        let heavy = heavyLabels
+        if !heavy.isEmpty {
+            parts.append(heavy.joined(separator: ", "))
+        } else if !records.isEmpty {
             parts.append("site data")
         }
         return parts.isEmpty ? "stored data" : parts.joined(separator: " • ")
+    }
+}
+
+/// Cookies & Site Data order.
+enum CookieSortOrder: String, CaseIterable, Identifiable {
+    case heavyStorage, alphabetical
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .heavyStorage: return "Heavy Storage"
+        case .alphabetical: return "A–Z"
+        }
     }
 }
 
@@ -27,12 +67,18 @@ struct CookieManagerView: View {
     @State private var groups: [WebsiteDataGroup] = []
     @State private var searchText: String = ""
     @State private var isLoading: Bool = true
+    @AppStorage("ag_cookieSortOrder") private var sortOrder = CookieSortOrder.alphabetical.rawValue
     @Environment(\.dismiss) private var dismiss
 
     var filteredGroups: [WebsiteDataGroup] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return groups }
-        return groups.filter { $0.domain.lowercased().contains(q) }
+        let matching = q.isEmpty ? groups : groups.filter { $0.domain.lowercased().contains(q) }
+        guard sortOrder == CookieSortOrder.heavyStorage.rawValue else { return matching }
+        // `groups` is already A–Z, and the sort is stable, so equal weights stay alphabetical.
+        return matching.enumerated().sorted { a, b in
+            let wa = a.element.storageWeight, wb = b.element.storageWeight
+            return wa != wb ? wa > wb : a.offset < b.offset
+        }.map(\.element)
     }
 
     var body: some View {
@@ -69,8 +115,8 @@ struct CookieManagerView: View {
                                 )
                             } label: {
                                 HStack {
-                                    Image(systemName: "globe")
-                                        .foregroundColor(.blue)
+                                    Image(systemName: group.heavyLabels.isEmpty ? "globe" : "externaldrive.fill")
+                                        .foregroundColor(group.heavyLabels.isEmpty ? .blue : .orange)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(group.domain)
                                             .font(.body.weight(.medium))
@@ -105,8 +151,20 @@ struct CookieManagerView: View {
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !embedded {
-                        Button("Done") { dismiss() }
+                    HStack(spacing: 14) {
+                        Menu {
+                            Picker("Sort By", selection: $sortOrder) {
+                                ForEach(CookieSortOrder.allCases) { order in
+                                    Text(order.title).tag(order.rawValue)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down.circle")
+                        }
+                        .accessibilityLabel("Sort Websites")
+                        if !embedded {
+                            Button("Done") { dismiss() }
+                        }
                     }
                 }
             }

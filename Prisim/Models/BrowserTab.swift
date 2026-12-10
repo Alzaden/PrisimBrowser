@@ -102,7 +102,7 @@ struct JSDialogRequest: Identifiable {
 
 /// Search engine used for address-bar queries, persisted as `ag_searchEngine`.
 enum SearchEngine: String, CaseIterable, Identifiable {
-    case google, duckDuckGo, bing, yahoo, ecosia, startpage
+    case google, duckDuckGo, bing, yahoo, ecosia, startpage, kagi
 
     static let storageKey = "ag_searchEngine"
     static let defaultEngine: SearchEngine = .google
@@ -122,6 +122,7 @@ enum SearchEngine: String, CaseIterable, Identifiable {
         case .yahoo: return "Yahoo"
         case .ecosia: return "Ecosia"
         case .startpage: return "Startpage"
+        case .kagi: return "Kagi"
         }
     }
 
@@ -133,6 +134,7 @@ enum SearchEngine: String, CaseIterable, Identifiable {
         case .yahoo: return "https://search.yahoo.com/search?p="
         case .ecosia: return "https://www.ecosia.org/search?q="
         case .startpage: return "https://www.startpage.com/sp/search?query="
+        case .kagi: return "https://kagi.com/search?q="
         }
     }
 
@@ -178,7 +180,7 @@ enum SearchPrewarmer {
     }()
 
     static func warm(for tab: BrowserTab) {
-        guard let origin = SearchEngine.current.origin else { return }
+        guard let origin = SearchEngine.current(isPrivate: tab.isPrivate).origin else { return }
         let key = origin.absoluteString
         let now = CACurrentMediaTime()
         if let last = lastWarm[key], now - last < 45 { return }
@@ -264,6 +266,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isSleeping: Bool = false
     /// When the tab was last shown (used to decide which tabs go to sleep).
     var lastSelectedAt: Date = Date()
+    /// When the user last had this tab on screen: set when it's shown and again when it's left. Low Power Mode sleeps
+    /// background tabs idle for 30 minutes; Auto-Close Tabs closes ones not visited for a day / week / month
+    /// (persisted as `lastVisitedAt` by `TabSessionStore`).
+    var lastActiveAt: Date = Date()
+    /// App Links set to Ask: a tapped link to another site loaded in this tab, and the user may open it in its app
+    /// instead (`BrowserView` shows a short-lived "Open in App" bar).
+    @Published var appLinkOffer: URL?
 
     @Published var title: String = "New Tab"
     @Published var urlString: String = ""
@@ -367,6 +376,12 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Owning manager, used to open links / pop-ups in new tabs and to close the tab on `window.close()`.
     weak var tabManager: BrowserTabManager?
+
+    /// Settings > Customization > Link Previews (touch-and-hold link previews). On by default.
+    static let allowsLinkPreviewKey = "ag_allowsLinkPreview"
+    static var allowsLinkPreview: Bool {
+        UserDefaults.standard.object(forKey: allowsLinkPreviewKey) as? Bool ?? true
+    }
     var onPageVisited: ((String, String, Bool) -> Void)?
     weak var downloadManager: DownloadManager?
     weak var siteSettingsManager: SiteSettingsManager?
@@ -405,9 +420,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         } else {
             config = WKWebViewConfiguration()
             config.applicationNameForUserAgent = Self.safariApplicationName
+            // Loads known HSTS-preload hosts over HTTPS even when a link says http:// (iOS 14.5+).
+            config.upgradeKnownHostsToHTTPS = true
             // Private tabs share one non-persistent store (dropped when the last Private tab closes), so WebKit
             // keeps one network-process session and one memory cache for Private Browsing instead of one per tab.
             config.websiteDataStore = isPrivate ? Self.sharedPrivateDataStore() : .default()
+            // Proxy / Tor Relay (iOS 17+): set on the stores before the first request goes out.
+            ProxyRelayManager.shared.ensureApplied()
             // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
             ContentBlockerManager.applyMediaPolicy(to: config)
             // Like Safari: pinch-to-zoom works even where a page caps or disables scaling. This is also what lets
@@ -416,9 +435,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             // With pop-up blocking on, WebKit itself refuses `window.open()` calls made without a user gesture.
             config.preferences.javaScriptCanOpenWindowsAutomatically = !ContentBlockerManager.isBlockPopupsEnabled
             // WebExtensions (iOS 18.4+): one shared controller, so enabling/disabling applies to every open tab.
-            // Private tabs are kept out of extensions' reach. With no extension switched on, the controller is
-            // left off entirely (it adds per-page work); tabs opened after one is enabled get it.
-            if #available(iOS 18.4, *), !isPrivate, WebExtensionManager.shared.hasEnabledExtensions {
+            // Private tabs are kept out of extensions' reach unless "Allow Extensions in Private Mode" is on. With
+            // no extension switched on, the controller is left off entirely (it adds per-page work); tabs opened
+            // after one is enabled get it.
+            if #available(iOS 18.4, *), !isPrivate || WebExtensionManager.allowsPrivateAccess,
+               WebExtensionManager.shared.hasEnabledExtensions {
                 config.webExtensionController = WebExtensionManager.shared.controller
             }
         }
@@ -453,8 +474,12 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if let store = privateDataStore { return store }
         let store = WKWebsiteDataStore.nonPersistent()
         privateDataStore = store
+        ProxyRelayManager.shared.configure(store, isPrivate: true)
         return store
     }
+
+    /// The shared Private store if Private Browsing is in progress (never creates one).
+    static var existingSharedPrivateDataStore: WKWebsiteDataStore? { privateDataStore }
 
     /// Called when Private Browsing ends (no Private tab left).
     static func dropSharedPrivateDataStore() {
@@ -586,12 +611,16 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         guard !trimmed.isEmpty else { return }
 
         let targetURL: URL?
-        if let direct = URL(string: trimmed), let scheme = direct.scheme, !scheme.isEmpty {
+        if let shortcut = SearchShortcuts.shared.resolve(trimmed) {
+            // `!bang` / custom search engine (`!w swift`, `yt cats`).
+            targetURL = shortcut
+        } else if let direct = URL(string: trimmed), let scheme = direct.scheme, !scheme.isEmpty {
             targetURL = direct
         } else if trimmed.contains("."), !trimmed.contains(" ") {
             targetURL = URL(string: "https://\(trimmed)")
         } else {
-            targetURL = SearchEngine.current.searchURL(for: trimmed)
+            // Private tabs use their own engine (Settings → Search & Autocomplete → Private Search Engine).
+            targetURL = SearchEngine.current(isPrivate: isPrivate).searchURL(for: trimmed)
         }
 
         if let targetURL {
@@ -1187,6 +1216,16 @@ extension BrowserTab: WKNavigationDelegate {
             requestExternalOpen(url, isMainFrame: isMainFrame)
             return
         }
+        // App Links → Universal Links (Allow, or a site the user always allows): a tapped link to another site tries
+        // its app first and loads here only when no installed app claims it.
+        if isMainFrame, let url = request.url, shouldTryUniversalLink(url, action: navigationAction, from: webView.url) {
+            decisionHandler(.cancel, preferences)
+            AppOpenerManager.openUniversalLink(url) { [weak self] opened in
+                guard let self, !opened else { return }
+                self.appLoad(url)
+            }
+            return
+        }
         // A page that, once loaded and with no touch, sends the tab to another site (Z-Browser's redirect blocking).
         if ContentBlockerManager.isBlockPopupsEnabled,
            isMainFrame,
@@ -1231,22 +1270,57 @@ extension BrowserTab: WKNavigationDelegate {
             applySiteAntiAdblock(for: request.url)
             applySiteContentBlocking(for: request.url)
         }
-        if let host = request.url?.host,
-           let jsEnabled = siteSettingsManager?.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate) {
-            preferences.allowsContentJavaScript = jsEnabled
+        if let host = request.url?.host {
+            if let siteSettingsManager, siteSettingsManager.hasExplicitConfig(forHost: host, isPrivate: isPrivate) {
+                // A site's own JavaScript setting (Website Settings) always wins.
+                preferences.allowsContentJavaScript = siteSettingsManager.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate)
+            } else if ContentBlockerManager.isDataSaverEnabled && ContentBlockerManager.isDataSaverJSDisabled {
+                // Data Saver → Disable JavaScript (no per-site override).
+                preferences.allowsContentJavaScript = false
+            } else if let jsEnabled = siteSettingsManager?.isJavaScriptEnabled(forHost: host, isPrivate: isPrivate) {
+                preferences.allowsContentJavaScript = jsEnabled
+            }
         }
         // Saved offline pages (.webarchive) are shown without running their scripts.
         if isMainFrame, let url = request.url, url.isFileURL, OfflinePageSaver.isWebArchive(url) {
             preferences.allowsContentJavaScript = false
         }
         // Plain `.allow` lets iOS hand a matching http(s) link to an installed app (Universal Links), which
-        // pages abuse to bounce users out of the browser. Keep web links in the tab when pop-up blocking is on.
-        if ContentBlockerManager.isBlockPopupsEnabled,
-           let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+        // pages abuse to bounce users out of the browser. Web links stay in the tab unless App Links allows it
+        // (Allow was handled above); with Ask, the tab offers "Open in App" for a tapped link to another site.
+        if let url = request.url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            if isMainFrame, isUserTappedCrossSiteLink(url, action: navigationAction, from: webView.url),
+               AppOpenerManager.shared.universalLinkPolicy(for: url) == .ask, isFrontmost {
+                appLinkOffer = url
+            }
             decisionHandler(Self.allowWithoutTryingAppLink, preferences)
         } else {
             decisionHandler(.allow, preferences)
         }
+    }
+
+    /// A main-frame GET link the user just tapped, to another site than the page showing.
+    private func isUserTappedCrossSiteLink(_ url: URL, action: WKNavigationAction, from page: URL?) -> Bool {
+        guard action.navigationType == .linkActivated,
+              (action.prisimRequest?.httpMethod ?? "GET").uppercased() == "GET",
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return false }
+        guard let pageHost = page?.host, !pageHost.isEmpty else { return true }
+        return !PopupBlocking.isSameSite(pageHost, host)
+    }
+
+    /// App Links allows opening this tapped link in its app (globally, or for this site).
+    private func shouldTryUniversalLink(_ url: URL, action: WKNavigationAction, from page: URL?) -> Bool {
+        guard !isPrivate, isUserTappedCrossSiteLink(url, action: action, from: page) else { return false }
+        return AppOpenerManager.shared.universalLinkPolicy(for: url) == .allow
+    }
+
+    /// "Open in App" from the App Links bar.
+    func openAppLinkOffer(always: Bool) {
+        guard let url = appLinkOffer else { return }
+        appLinkOffer = nil
+        if always { AppOpenerManager.shared.alwaysAllow(url) }
+        AppOpenerManager.openUniversalLink(url) { _ in }
     }
 
     /// Schemes WebKit renders itself; anything else is handed to another app.
@@ -1260,12 +1334,23 @@ extension BrowserTab: WKNavigationDelegate {
     /// Queues the "Open in another app?" confirmation for the visible tab. Without a recent tap and with
     /// pop-up blocking on, the request is treated as a hijack attempt and dropped.
     private func requestExternalOpen(_ url: URL, isMainFrame: Bool = true) {
+        // App Links → Deeplinks (Settings → Privacy → App Links): Don't Allow drops every app link.
+        let policy = AppOpenerManager.shared.deeplinkPolicy(for: url)
+        if policy == .deny {
+            print("[BrowserTab] App link blocked by App Links setting: \(url.scheme ?? "")")
+            return
+        }
         // Like Z-Browser: a link to another app only counts from a tap, and only in the main frame.
         if ContentBlockerManager.isBlockPopupsEnabled && (!isMainFrame || !webView.hasRecentUserGesture) {
             print("[BrowserTab] Blocked external app redirect without user gesture: \(url.scheme ?? "")")
             return
         }
         guard isFrontmost, pendingExternalURL == nil, pendingDialog == nil else { return }
+        // Allow (or a scheme the user always allows) opens right away; Ask confirms first.
+        if policy == .allow {
+            openExternalURL(url)
+            return
+        }
         pendingExternalURL = url
     }
 
@@ -1313,12 +1398,16 @@ extension BrowserTab: WKNavigationDelegate {
         if !isSleeping { needsReloadAfterCrash = true }
     }
 
-    /// Cleaned/upgraded URL for a main-frame GET navigation, or nil to let it through unchanged.
+    /// De-AMPed / cleaned / upgraded URL for a main-frame GET navigation, or nil to let it through unchanged.
     private func privacyRewrite(for request: URLRequest, isMainFrame: Bool) -> URL? {
         guard let original = request.url,
               isMainFrame,
               (request.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
         var url = original
+        // De-AMP first, so the publisher URL it uncovers gets its tracking parameters stripped too.
+        if let canonical = NavigationPrivacy.deAMPed(url) {
+            url = canonical
+        }
         if let stripped = NavigationPrivacy.strippingTrackingParameters(from: url) {
             url = stripped
         }
@@ -1649,8 +1738,13 @@ extension BrowserTab: WKUIDelegate {
         }
         let isPrivate = self.isPrivate
         completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
-            let openTab = UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
-                self?.tabManager?.openTab(url: url, isPrivate: isPrivate, openedBy: self)
+            // Settings → Tabs & Gestures → Open Links: switch to the new tab, or leave it in the background.
+            let background = BrowsingPrefs.openLinksInBackground
+            let openTab = UIAction(
+                title: background ? "Open in Background" : "Open in New Tab",
+                image: UIImage(systemName: "plus.square.on.square")
+            ) { _ in
+                self?.tabManager?.openTab(url: url, isPrivate: isPrivate, openedBy: self, inBackground: background)
             }
             let openPrivate = UIAction(title: "Open in Private Tab", image: UIImage(systemName: "hand.raised")) { _ in
                 self?.tabManager?.openTab(url: url, isPrivate: true, openedBy: self)
@@ -1726,6 +1820,7 @@ extension BrowserTab {
     /// Wakes a sleeping tab (called when it's selected): starts loading its saved address.
     func wake() {
         lastSelectedAt = Date()
+        lastActiveAt = Date()
         guard isSleeping else { return }
         isSleeping = false
         startInitialLoadIfNeeded()
@@ -1745,7 +1840,9 @@ extension BrowserTab {
     @discardableResult
     private func makeWebView() -> TouchTrackingWebView {
         let wv = TouchTrackingWebView(frame: .zero, configuration: webViewConfiguration)
-        wv.allowsBackForwardNavigationGestures = true
+        // Settings → Tabs & Gestures → Edge Swipe (back / forward).
+        wv.allowsBackForwardNavigationGestures = BrowsingPrefs.edgeSwipeEnabled
+        wv.allowsLinkPreview = Self.allowsLinkPreview
         wv.isOpaque = true
         // Follow the system light/dark appearance until the page reports its own background colour.
         wv.backgroundColor = .systemBackground
@@ -1761,6 +1858,7 @@ extension BrowserTab {
     private func releaseWebView() {
         // The tab may have been selected (or slept) while the preview was being taken.
         guard !isSleeping, !isFrontmost, let old = loadedWebView else { return }
+        appLinkOffer = nil
         let savedURL = restorableURL
         // Back/forward history + scroll offset, so `wake()` restores the page without starting over.
         if old.url != nil { savedInteractionState = old.interactionState }
@@ -1816,6 +1914,25 @@ final class BrowserTabManager: ObservableObject {
     var keepsTabAwake: ((BrowserTab) -> Bool)?
     private var memoryWarningObserver: NSObjectProtocol?
     private var offlineArchiveObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
+    /// Low Power Mode / Auto-Close Tabs check every 5 minutes while the app is in use (a timer that does nothing
+    /// when both are off; iOS suspends it with the app).
+    private var maintenanceTimer: Timer?
+
+    /// A closed regular tab that can be reopened (Shake to Undo, "Reopen Closed Tab"). Private tabs are never kept.
+    struct ClosedTab {
+        let url: URL
+        let title: String
+        let index: Int
+        let interactionState: Any?
+    }
+
+    /// Most recently closed last; capped at `closedTabLimit`.
+    @Published private(set) var recentlyClosedTabs: [ClosedTab] = []
+    static let closedTabLimit = 10
+
+    /// Set when a tab the user opened (New Tab) should focus the address bar (Show Keyboard on New Tab).
+    @Published var pendingAddressFocus = false
 
     @Published private(set) var tabs: [BrowserTab] = [] {
         didSet {
@@ -1842,6 +1959,8 @@ final class BrowserTabManager: ObservableObject {
             // Preview of the tab being left, taken while its page is still in the window (only the active tab's
             // web view is mounted, so it's about to leave the view hierarchy).
             if let left = tabs.first(where: { $0.id == oldValue }) {
+                left.lastActiveAt = Date()
+                left.appLinkOffer = nil
                 left.captureSnapshot()
                 left.suspendMediaInBackground()
             }
@@ -1950,6 +2069,7 @@ final class BrowserTabManager: ObservableObject {
             WebExtensionManager.shared.attach(tabManager: self)
             observeMemoryWarnings()
             observeOfflineArchiveRequests()
+            startMaintenance()
             return
         }
         let firstTab = behavior == .favorites
@@ -1962,6 +2082,7 @@ final class BrowserTabManager: ObservableObject {
         WebExtensionManager.shared.attach(tabManager: self)
         observeMemoryWarnings()
         observeOfflineArchiveRequests()
+        startMaintenance()
     }
 
     /// A blank regular tab that shows the Favorites start page (`ClassicFavoritesStartView`) instead of loading a website.
@@ -1982,6 +2103,8 @@ final class BrowserTabManager: ObservableObject {
 
     /// Starts any deferred initial loads (used once at launch after configuration).
     func startPendingLoads() {
+        // Auto-Close Tabs: saved tabs not visited for the chosen period close before anything loads.
+        closeExpiredTabs()
         // Sleeping (restored) tabs load when they're selected.
         tabs.filter { !$0.isSleeping }.forEach { $0.startInitialLoadIfNeeded() }
         sessionStore.observe(tabs, manager: self)
@@ -2050,6 +2173,12 @@ final class BrowserTabManager: ObservableObject {
         activeTabID = tab.id
     }
 
+    /// A New Tab the user asked for (toolbar, tab overview): with Show Keyboard on New Tab, the address bar focuses.
+    func addTabFromUser(isPrivate: Bool) {
+        addTab(isPrivate: isPrivate)
+        if BrowsingPrefs.showKeyboardOnNewTab { pendingAddressFocus = true }
+    }
+
     /// Inserts a new tab right after `parent` (or at the end) and makes it active.
     private func insertAndActivate(_ tab: BrowserTab, after parent: BrowserTab?) {
         if let parent, let idx = tabs.firstIndex(where: { $0.id == parent.id }) {
@@ -2060,9 +2189,22 @@ final class BrowserTabManager: ObservableObject {
         activeTabID = tab.id
     }
 
-    /// Opens `url` in a new tab next to the tab it came from (link context menu).
-    func openTab(url: URL, isPrivate: Bool, openedBy parent: BrowserTab?) {
-        insertAndActivate(makeTab(url: url, isPrivate: isPrivate), after: parent)
+    /// Opens `url` in a new tab next to the tab it came from (link context menu). With `inBackground` the new tab
+    /// loads without being shown (Open Links → In Background).
+    func openTab(url: URL, isPrivate: Bool, openedBy parent: BrowserTab?, inBackground: Bool = false) {
+        let tab = makeTab(url: url, isPrivate: isPrivate)
+        guard inBackground else {
+            insertAndActivate(tab, after: parent)
+            return
+        }
+        tab.lastActiveAt = Date()
+        if let parent, let idx = tabs.firstIndex(where: { $0.id == parent.id }) {
+            tabs.insert(tab, at: idx + 1)
+        } else {
+            tabs.append(tab)
+        }
+        // Not shown: WebKit throttles it like any background tab, and the live-tab limit still applies.
+        sleepIdleTabs()
     }
 
     /// Adopts a pop-up / `target=_blank` window as a real tab of the same kind as its opener and returns
@@ -2085,6 +2227,7 @@ final class BrowserTabManager: ObservableObject {
 
     func closeTab(_ tab: BrowserTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        rememberClosedTab(tab, at: idx)
         tab.dismissPendingDialog()
         tab.liveWebView?.stopLoading()
         guard tabs.count > 1 else {
@@ -2109,6 +2252,28 @@ final class BrowserTabManager: ObservableObject {
         tabs = remaining
     }
 
+    /// Closes every tab (regular and Private) and opens one fresh start-page tab in their place. Saved back/forward
+    /// states go too, so nothing of the closed tabs is restored.
+    func closeAllTabs() {
+        for tab in tabs {
+            tab.dismissPendingDialog()
+            tab.liveWebView?.stopLoading()
+        }
+        let fresh = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+        activeTabID = fresh.id
+        tabs = [fresh]
+        TabSessionStore.removeAllInteractionStates()
+    }
+
+    /// Settings > Customization > Link Previews changed: applies it to every tab that has a web view (sleeping tabs
+    /// pick it up when their web view is recreated, see `BrowserTab.makeWebView`).
+    func applyLinkPreviewSetting() {
+        let allows = BrowserTab.allowsLinkPreview
+        for tab in tabs {
+            tab.liveWebView?.allowsLinkPreview = allows
+        }
+    }
+
     func closeAllPrivateTabs() {
         let privateTabs = tabs.filter(\.isPrivate)
         privateTabs.forEach {
@@ -2129,6 +2294,108 @@ final class BrowserTabManager: ObservableObject {
     }
 }
 
+// MARK: - Low Power Mode, Auto-Close Tabs, recently closed tabs, gestures
+
+extension BrowserTabManager {
+    /// Starts the 5-minute maintenance timer and the return-to-foreground check (both cheap no-ops while Low Power
+    /// Mode and Auto-Close Tabs are off).
+    fileprivate func startMaintenance() {
+        maintenanceTimer?.invalidate()
+        let timer = Timer(timeInterval: BrowsingPrefs.maintenanceInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runMaintenance() }
+        }
+        timer.tolerance = 60
+        RunLoop.main.add(timer, forMode: .common)
+        maintenanceTimer = timer
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runMaintenance() }
+        }
+    }
+
+    func runMaintenance() {
+        closeExpiredTabs()
+        sleepLongIdleTabs()
+    }
+
+    /// Low Power Mode: background tabs nobody has looked at for 30 minutes go to sleep (preview kept), so their web
+    /// content processes stop using CPU, network and memory.
+    func sleepLongIdleTabs(now: Date = Date()) {
+        guard BrowsingPrefs.isLowPowerModeEnabled else { return }
+        let idle = tabs.filter {
+            !$0.isSleeping && $0.id != activeTabID
+                && now.timeIntervalSince($0.lastActiveAt) >= BrowsingPrefs.lowPowerIdleInterval
+        }
+        guard !idle.isEmpty else { return }
+        idle.forEach { $0.sleep(capturingSnapshot: true) }
+        DiagnosticsManager.shared.record("Low Power Mode: put \(idle.count) idle tab(s) to sleep", category: "Tabs")
+    }
+
+    /// Auto-Close Tabs: closes regular tabs not visited within the chosen period. Never the visible tab, a pinned
+    /// (Essentials) tab, or a Private tab.
+    func closeExpiredTabs(now: Date = Date()) {
+        guard let maxAge = AutoCloseTabsInterval.current.seconds else { return }
+        let expired = Set(tabs.filter {
+            !$0.isPrivate && !$0.isEssential && $0.id != activeTabID
+                && now.timeIntervalSince($0.lastActiveAt) >= maxAge
+        }.map(\.id))
+        guard !expired.isEmpty else { return }
+        for tab in tabs where expired.contains(tab.id) {
+            tab.dismissPendingDialog()
+            tab.liveWebView?.stopLoading()
+        }
+        tabs = tabs.filter { !expired.contains($0.id) }
+        DiagnosticsManager.shared.record("Auto-closed \(expired.count) tab(s) not visited recently", category: "Tabs")
+    }
+
+    // MARK: Recently closed
+
+    fileprivate func rememberClosedTab(_ tab: BrowserTab, at index: Int) {
+        guard !tab.isPrivate, let url = tab.restorableURL,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" || url.isFileURL else { return }
+        var stack = recentlyClosedTabs
+        stack.append(ClosedTab(url: url, title: tab.title, index: index, interactionState: tab.currentInteractionState))
+        if stack.count > Self.closedTabLimit { stack.removeFirst(stack.count - Self.closedTabLimit) }
+        recentlyClosedTabs = stack
+    }
+
+    var lastClosedTab: ClosedTab? { recentlyClosedTabs.last }
+
+    /// Reopens the most recently closed tab where it was, with its back/forward history, and shows it.
+    func reopenLastClosedTab() {
+        guard let closed = recentlyClosedTabs.popLast() else { return }
+        let tab = BrowserTab(initialURL: closed.url, isPrivate: false, deferInitialLoad: true)
+        tab.title = closed.title
+        tab.savedInteractionState = closed.interactionState
+        tab.tabManager = self
+        tabConfigurator?(tab)
+        tab.startInitialLoadIfNeeded()
+        var updated = tabs
+        updated.insert(tab, at: min(max(0, closed.index), updated.count))
+        activeTabID = tab.id
+        tabs = updated
+    }
+
+    // MARK: Gestures
+
+    /// Settings → Tabs & Gestures → Edge Swipe changed: applies it to every tab with a web view (sleeping tabs pick
+    /// it up when their web view is recreated).
+    func applyGestureSettings() {
+        let edgeSwipe = BrowsingPrefs.edgeSwipeEnabled
+        for tab in tabs { tab.liveWebView?.allowsBackForwardNavigationGestures = edgeSwipe }
+    }
+
+    /// Toolbar Swipe: the next / previous tab of the same kind (regular or Private) as the visible one.
+    func selectAdjacentTab(offset: Int) {
+        let current = activeTab
+        let sameKind = tabs.filter { $0.isPrivate == current.isPrivate }
+        guard sameKind.count > 1, let index = sameKind.firstIndex(where: { $0.id == current.id }) else { return }
+        let next = index + offset
+        guard sameKind.indices.contains(next) else { return }
+        activeTabID = sameKind[next].id
+    }
+}
 
 // MARK: - Launch pre-warm
 

@@ -18,16 +18,26 @@ final class BrowserChromeState: ObservableObject {
 
     /// Mirrors the `ag_hideBarOnScroll` setting (kept current by `BrowserFeatureHost`).
     var hideOnScrollEnabled = true {
-        didSet { if !hideOnScrollEnabled { expandBars() } }
+        didSet { if !collapsesOnScroll { expandBars() } }
     }
+
+    /// Focus Mode (`ag_focusModeEnabled`, kept current by `BrowserFeatureHost`): the bars hide after a short scroll
+    /// down (even with Hide Toolbar on Scroll off), the compact address strip goes too, and only a deliberate scroll
+    /// up, the top of the page or a new tab brings them back.
+    var focusModeEnabled = false {
+        didSet { if !collapsesOnScroll { expandBars() } }
+    }
+
+    private var collapsesOnScroll: Bool { hideOnScrollEnabled || focusModeEnabled }
 
     private weak var observedScrollView: UIScrollView?
     private var observation: NSKeyValueObservation?
     private var lastOffsetY: CGFloat = 0
     /// Distance scrolled in the current direction since the last change of direction.
     private var travel: CGFloat = 0
-    /// Scrolling this far in one direction hides / shows the bars.
-    private let threshold: CGFloat = 36
+    /// Scrolling this far in one direction hides / shows the bars (Focus Mode: hides sooner, shows later).
+    private var hideThreshold: CGFloat { focusModeEnabled ? 12 : 36 }
+    private var showThreshold: CGFloat { focusModeEnabled ? 80 : 36 }
 
     private init() {}
 
@@ -77,7 +87,7 @@ final class BrowserChromeState: ObservableObject {
         let y = scrollView.contentOffset.y
         let delta = y - lastOffsetY
         lastOffsetY = y
-        guard hideOnScrollEnabled, !isFullscreen else { return }
+        guard collapsesOnScroll, !isFullscreen else { return }
 
         // At (or above) the top of the page the bars are always shown.
         let top = -scrollView.adjustedContentInset.top
@@ -96,9 +106,9 @@ final class BrowserChromeState: ObservableObject {
         if delta == 0 { return }
         if (delta > 0) != (travel > 0) { travel = 0 }
         travel += delta
-        if travel > threshold {
+        if travel > hideThreshold {
             collapseBars()
-        } else if travel < -threshold {
+        } else if travel < -showThreshold {
             expandBars()
         }
     }
@@ -109,11 +119,11 @@ struct CompactAddressBar: View {
     @ObservedObject var tab: BrowserTab
     let onExpand: () -> Void
 
+    @AppStorage(BrowsingPrefs.showUnicodeDomainsKey) private var showUnicodeDomains = false
+
+    /// Always the site name here (the strip is too small for a full address); Unicode domains follow the setting.
     private var displayHost: String {
-        guard let host = URL(string: tab.urlString)?.host, !host.isEmpty else {
-            return tab.urlString.isEmpty ? "Search or enter website name" : tab.urlString
-        }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        AddressDisplay.text(for: tab.urlString, fullURL: false, unicode: showUnicodeDomains)
     }
 
     var body: some View {

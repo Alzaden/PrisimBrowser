@@ -27,6 +27,8 @@ struct WebViewContainer: UIViewRepresentable {
     var bottomInset: CGFloat = 0
     /// Runs when the user pulls to refresh; defaults to reloading the hosted web view.
     var onPullToRefresh: (() -> Void)? = nil
+    /// Two-finger pinch in on a fully zoomed-out page (Settings → Tabs & Gestures); nil turns the gesture off.
+    var onPinchToTabs: (() -> Void)? = nil
 
     @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
 
@@ -44,6 +46,7 @@ struct WebViewContainer: UIViewRepresentable {
         }
         container.onPullToRefresh = onPullToRefresh
         container.setPullToRefreshEnabled(pullToRefresh)
+        container.setPinchHandler(onPinchToTabs)
         container.apply(top: topInset, bottom: bottomInset)
     }
 
@@ -53,7 +56,7 @@ struct WebViewContainer: UIViewRepresentable {
     }
 }
 
-final class WebViewHostView: UIView {
+final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     /// UserDefaults key for the Pull to Refresh setting (default on).
     static let pullToRefreshKey = "ag_pullToRefresh"
     static let pullToRefreshDefault = true
@@ -106,6 +109,52 @@ final class WebViewHostView: UIView {
         addSubview(webView)
         syncRefreshControl()
         setNeedsLayout()
+    }
+
+    // MARK: - Pinch for Tab Overview
+
+    private var pinchHandler: (() -> Void)?
+    private var pinchRecognizer: UIPinchGestureRecognizer?
+    /// True when the pinch began with the page at its smallest zoom (so it can't be a page zoom-out).
+    private var pinchStartedZoomedOut = false
+
+    func setPinchHandler(_ handler: (() -> Void)?) {
+        pinchHandler = handler
+        if handler != nil, pinchRecognizer == nil {
+            let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            recognizer.delegate = self
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesEnded = false
+            addGestureRecognizer(recognizer)
+            pinchRecognizer = recognizer
+        } else if handler == nil, let recognizer = pinchRecognizer {
+            removeGestureRecognizer(recognizer)
+            pinchRecognizer = nil
+        }
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            if let scrollView = webView?.scrollView {
+                pinchStartedZoomedOut = scrollView.zoomScale <= scrollView.minimumZoomScale * 1.02
+            } else {
+                pinchStartedZoomedOut = false
+            }
+        case .ended:
+            if pinchStartedZoomedOut, recognizer.scale < 0.6 { pinchHandler?() }
+            pinchStartedZoomedOut = false
+        case .cancelled, .failed:
+            pinchStartedZoomedOut = false
+        default:
+            break
+        }
+    }
+
+    /// The page keeps its own pinch-to-zoom; this one only watches.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     // MARK: - Pull to Refresh

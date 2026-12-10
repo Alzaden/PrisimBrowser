@@ -9,6 +9,8 @@ struct TabSwitcherView: View {
     var hidePrivateContent: Bool = false
     /// Triggers Face ID / passcode authentication for Private Browsing.
     var onUnlockPrivate: (() -> Void)? = nil
+    /// "Close All Tabs & Clear Data" (confirmed first); hidden when nil.
+    var onCloseAllAndClearData: (() async -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -19,6 +21,7 @@ struct TabSwitcherView: View {
 
     @State private var mode: Mode
     @State private var showCloseAllConfirmation = false
+    @State private var showCloseAllAndClearConfirmation = false
     /// The tab card being dragged to a new position.
     @State private var draggingTabID: UUID?
     /// Where the dragged card currently sits while hovering other cards. Shown immediately but only committed to
@@ -26,6 +29,9 @@ struct TabSwitcherView: View {
     @State private var pendingReorder: PendingTabReorder?
     /// Stacked (full-width list), 2 Columns (default) or 4 Columns; shared with Settings → Customization.
     @AppStorage(TabLayout.storageKey) private var tabLayoutRaw = TabLayout.defaultLayout.rawValue
+    /// Settings → Tabs & Gestures → Tabs Start from Bottom: the grid sits against the toolbar (newest tabs within
+    /// thumb reach) and opens scrolled to the bottom.
+    @AppStorage(BrowsingPrefs.tabsStartFromBottomKey) private var tabsStartFromBottom = false
 
     private var tabLayout: TabLayout { TabLayout(rawValue: tabLayoutRaw) ?? .defaultLayout }
 
@@ -33,10 +39,16 @@ struct TabSwitcherView: View {
         Array(repeating: GridItem(.flexible(), spacing: tabLayout.spacing), count: tabLayout.columnCount)
     }
 
-    init(tabManager: BrowserTabManager, hidePrivateContent: Bool = false, onUnlockPrivate: (() -> Void)? = nil) {
+    init(
+        tabManager: BrowserTabManager,
+        hidePrivateContent: Bool = false,
+        onUnlockPrivate: (() -> Void)? = nil,
+        onCloseAllAndClearData: (() async -> Void)? = nil
+    ) {
         self.tabManager = tabManager
         self.hidePrivateContent = hidePrivateContent
         self.onUnlockPrivate = onUnlockPrivate
+        self.onCloseAllAndClearData = onCloseAllAndClearData
         _mode = State(initialValue: tabManager.activeTab.isPrivate ? .privateTabs : .regular)
     }
 
@@ -158,8 +170,11 @@ struct TabSwitcherView: View {
             if visibleTabs.isEmpty {
                 emptyState
             } else {
+                GeometryReader { viewport in
                 ScrollViewReader { scroller in
                     ScrollView {
+                        VStack(spacing: 0) {
+                        if tabsStartFromBottom { Spacer(minLength: 0) }
                         if !essentialTabs.isEmpty {
                             essentialsBar
                                 .padding(.top, 12)
@@ -210,6 +225,8 @@ struct TabSwitcherView: View {
                         .padding(.horizontal, tabLayout == .grid4 ? 10 : 16)
                         .padding(.top, essentialTabs.isEmpty ? 16 : 8)
                         .padding(.bottom, 24)
+                        }
+                        .frame(minHeight: tabsStartFromBottom ? viewport.size.height : 0, alignment: .bottom)
                     }
                     // Dropping between cards still ends the drag.
                     .onDrop(of: [UTType.text], isTargeted: nil) { _ in
@@ -217,9 +234,10 @@ struct TabSwitcherView: View {
                         return false
                     }
                     .onAppear {
-                        scroller.scrollTo(tabManager.activeTabID, anchor: .center)
+                        scroller.scrollTo(tabManager.activeTabID, anchor: tabsStartFromBottom ? .bottom : .center)
                     }
                     .onDisappear { finishDrag() }
+                }
                 }
             }
 
@@ -267,6 +285,17 @@ struct TabSwitcherView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+        .alert(CloseAllTabsAndClearData.title, isPresented: $showCloseAllAndClearConfirmation) {
+            Button(CloseAllTabsAndClearData.confirmTitle, role: .destructive) {
+                Task {
+                    await onCloseAllAndClearData?()
+                    dismiss()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(CloseAllTabsAndClearData.message)
+        }
         .environment(\.colorScheme, mode == .privateTabs ? .dark : systemColorScheme)
     }
 
@@ -304,7 +333,7 @@ struct TabSwitcherView: View {
     private var bottomToolbar: some View {
         HStack(spacing: 12) {
             Button {
-                tabManager.addTab(isPrivate: mode == .privateTabs)
+                tabManager.addTabFromUser(isPrivate: mode == .privateTabs)
                 dismiss()
             } label: {
                 Image(systemName: "plus")
@@ -319,12 +348,21 @@ struct TabSwitcherView: View {
                         Label(layout.title, systemImage: layout.systemImage).tag(layout.rawValue)
                     }
                 }
+                if onCloseAllAndClearData != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            showCloseAllAndClearConfirmation = true
+                        } label: {
+                            Label("Close All Tabs & Clear Data", systemImage: "xmark.bin")
+                        }
+                    }
+                }
             } label: {
                 Image(systemName: tabLayout.systemImage)
                     .font(.system(size: 18, weight: .regular))
                     .frame(width: 36, height: 44)
             }
-            .accessibilityLabel("Tab Layout")
+            .accessibilityLabel("Tab Options")
 
             Spacer(minLength: 0)
 

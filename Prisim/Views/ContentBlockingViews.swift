@@ -122,3 +122,79 @@ struct ContentBlockingExceptionsSection: View {
         }
     }
 }
+
+// MARK: - Settings > Privacy: live rule count & extra network rules
+
+/// "52,947 rules active · Filters updated Dec 8, 2026". Recomputed from cached counts on every change of the
+/// blocker's switches or the custom list (no disk reads, no compiles).
+struct ActiveRulesSummaryRow: View {
+    @ObservedObject var contentBlocker: ContentBlockerManager
+    @ObservedObject private var customBlocklists: CustomBlocklistManager
+
+    init(contentBlocker: ContentBlockerManager) {
+        self.contentBlocker = contentBlocker
+        _customBlocklists = ObservedObject(wrappedValue: contentBlocker.customBlocklists)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.title2)
+                .foregroundColor(contentBlocker.activeRuleCount > 0 ? .green : .secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(contentBlocker.activeRuleCountSummary)
+                    .font(.headline.monospacedDigit())
+                Text(contentBlocker.lastUpdatedSummary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer(minLength: 0)
+            if customBlocklists.isCompiling {
+                ProgressView()
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Block Third-Party Fonts / Block Pings & Beacons switches. Both follow the per-site Ad & Tracker Blocker switch.
+struct NetworkPrivacyRuleToggles: View {
+    @ObservedObject var contentBlocker: ContentBlockerManager
+
+    var body: some View {
+        Toggle(isOn: $contentBlocker.blockPingBeacons) {
+            row(
+                "Block Pings & Beacons",
+                subtitle: "Stops link-click auditing (<a ping>) and sendBeacon analytics requests.",
+                icon: "dot.radiowaves.right",
+                tint: .purple
+            )
+        }
+        Toggle(isOn: $contentBlocker.blockThirdPartyFonts) {
+            row(
+                "Block Third-Party Fonts",
+                subtitle: "Font CDNs can't see the pages you visit. Some sites fall back to system fonts and icons may show as boxes.",
+                icon: "textformat",
+                tint: .brown
+            )
+        }
+    }
+
+    private func row(_ title: LocalizedStringKey, subtitle: LocalizedStringKey, icon: String, tint: Color) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body)
+                    .foregroundColor(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        } icon: {
+            Image(systemName: icon)
+                .foregroundColor(tint)
+        }
+    }
+}

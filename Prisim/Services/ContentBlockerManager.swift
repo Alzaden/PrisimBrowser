@@ -86,13 +86,39 @@ enum FilterRuleList: String, CaseIterable, Sendable {
         Self.identifierPrefix + rawValue + "." + (Self.manifestHashes[rawValue] ?? Self.bundleVersion)
     }
 
-    private static let manifestHashes: [String: String] = {
+    /// `rules_manifest.json`, parsed once (lazily, thread-safe): per-list hash and rule count, plus the build date.
+    private struct Manifest {
+        var hashes: [String: String] = [:]
+        var ruleCounts: [String: Int] = [:]
+        var generated: Date?
+    }
+
+    private static let manifest: Manifest = {
         guard let url = Bundle.main.url(forResource: "rules_manifest", withExtension: "json"),
               let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let lists = json["lists"] as? [String: [String: Any]] else { return [:] }
-        return lists.compactMapValues { $0["sha"] as? String }
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return Manifest() }
+        var result = Manifest()
+        if let lists = json["lists"] as? [String: [String: Any]] {
+            result.hashes = lists.compactMapValues { $0["sha"] as? String }
+            result.ruleCounts = lists.compactMapValues { ($0["rules"] as? NSNumber)?.intValue }
+        }
+        if let generated = json["generated"] as? String {
+            let formatter = DateFormatter()
+            // Local midnight of the build day, so it displays as that same calendar day in every time zone.
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            result.generated = formatter.date(from: generated)
+        }
+        return result
     }()
+
+    private static var manifestHashes: [String: String] { manifest.hashes }
+
+    /// WebKit rules this list compiles to (from `rules_manifest.json`; 0 when unknown).
+    var ruleCount: Int { Self.manifest.ruleCounts[rawValue] ?? 0 }
+
+    /// When `scripts/build_filter_lists.py` built the bundled lists (`generated` in `rules_manifest.json`).
+    static var bundledListsDate: Date? { manifest.generated }
 
     /// Every content hash in `rules_manifest.json` (all lists + the scriptlet table), in a stable order. Changes
     /// exactly when an app update ships different filters.
@@ -110,6 +136,31 @@ enum FilterRuleList: String, CaseIterable, Sendable {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "0")-\(info?["CFBundleVersion"] as? String ?? "0")"
     }()
+}
+
+/// Tiny single-rule lists with their own switches (Settings > Privacy), attached next to the bundled filter lists and
+/// detached with them by the per-site Ad & Tracker Blocker switch. Compiled once, then a store lookup on every launch.
+enum SupplementalRuleList: String, CaseIterable, Sendable {
+    /// Web fonts served from another site (font CDNs see every page that uses them).
+    case thirdPartyFonts
+    /// `<a ping>` hyperlink auditing and `navigator.sendBeacon` requests.
+    case pingBeacons
+
+    var identifier: String {
+        switch self {
+        case .thirdPartyFonts: return "com.alzaden.prisim.fonts"
+        case .pingBeacons: return "com.alzaden.prisim.ping"
+        }
+    }
+
+    var json: String {
+        switch self {
+        case .thirdPartyFonts:
+            return #"[{"trigger":{"url-filter":".*","resource-type":["font"],"load-type":["third-party"]},"action":{"type":"block"}}]"#
+        case .pingBeacons:
+            return #"[{"trigger":{"url-filter":".*","resource-type":["ping"]},"action":{"type":"block"}}]"#
+        }
+    }
 }
 
 /// Compiles and applies the Ad & Tracker Blocker filter lists and filtering modes.
@@ -227,8 +278,58 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
+    /// Blocks web fonts loaded from other sites (pages fall back to system fonts; icon fonts may show as boxes).
+    /// Off by default. Rule list: `com.alzaden.prisim.fonts`.
+    @Published var blockThirdPartyFonts: Bool {
+        didSet {
+            guard blockThirdPartyFonts != oldValue else { return }
+            UserDefaults.standard.set(blockThirdPartyFonts, forKey: Self.blockThirdPartyFontsKey)
+            supplementalSettingDidChange()
+        }
+    }
+
+    /// Blocks `<a ping>` hyperlink-auditing requests and `navigator.sendBeacon` calls. On by default.
+    /// Rule list: `com.alzaden.prisim.ping`.
+    @Published var blockPingBeacons: Bool {
+        didSet {
+            guard blockPingBeacons != oldValue else { return }
+            UserDefaults.standard.set(blockPingBeacons, forKey: Self.blockPingBeaconsKey)
+            supplementalSettingDidChange()
+        }
+    }
+
+    /// Data Saver (Settings → Customization → Browsing & Performance): blocks images, web fonts and media with one
+    /// rule list (`com.alzaden.prisim.datasaver`). Independent of the Ad & Tracker Blocker and its per-site switch.
+    /// Off by default.
+    @Published var dataSaverEnabled: Bool {
+        didSet {
+            guard dataSaverEnabled != oldValue else { return }
+            UserDefaults.standard.set(dataSaverEnabled, forKey: Self.dataSaverEnabledKey)
+            if dataSaverEnabled { startLoadingDataSaverList() }
+            configuredControllers.removeAll()
+            onSettingsChanged?()
+        }
+    }
+
     var onSettingsChanged: (() -> Void)?
 
+    nonisolated static let dataSaverEnabledKey = "ag_dataSaverEnabled"
+    /// Data Saver → Disable JavaScript (read by `BrowserTab.decidePolicyFor`; per-site settings override it).
+    nonisolated static let dataSaverDisableJSKey = "ag_dataSaverDisableJS"
+    static let dataSaverIdentifier = "com.alzaden.prisim.datasaver"
+    /// Images, fonts and media; documents, scripts and stylesheets still load.
+    static let dataSaverRuleJSON = #"[{"trigger":{"url-filter":".*","resource-type":["image","font","media"]},"action":{"type":"block"}}]"#
+
+    nonisolated static var isDataSaverEnabled: Bool {
+        UserDefaults.standard.bool(forKey: dataSaverEnabledKey)
+    }
+
+    nonisolated static var isDataSaverJSDisabled: Bool {
+        UserDefaults.standard.bool(forKey: dataSaverDisableJSKey)
+    }
+
+    static let blockThirdPartyFontsKey = "ag_blockThirdPartyFonts"
+    static let blockPingBeaconsKey = "ag_blockPingBeacons"
     static let backgroundPlaybackKey = "ag_backgroundPlayback"
     /// Legacy on/off switch (DuckDuckGo autoconsent); only read to migrate "off" to `CookieBannerMode.off`.
     static let autoconsentEnabledKey = "ag_autoconsentEnabled"
@@ -253,6 +354,12 @@ final class ContentBlockerManager: ObservableObject {
     private var listTasks: [FilterRuleList: Task<WKContentRuleList?, Never>] = [:]
     /// Lists that failed to load or compile (logged); never retried in this session.
     private var failedLists = Set<FilterRuleList>()
+    /// Compiled (or cache-loaded) single-rule lists (fonts / ping), and their in-flight loads.
+    private var supplementalLists: [SupplementalRuleList: WKContentRuleList] = [:]
+    private var supplementalTasks: [SupplementalRuleList: Task<Void, Never>] = [:]
+    /// The compiled (or cache-loaded) Data Saver list, and its in-flight load.
+    private var dataSaverList: WKContentRuleList?
+    private var dataSaverTask: Task<Void, Never>?
     /// The last load task created, so compiles queue up in `FilterRuleList` order.
     private var lastListTask: Task<WKContentRuleList?, Never>?
     private var didRemoveStaleLists = false
@@ -423,6 +530,9 @@ final class ContentBlockerManager: ObservableObject {
         }
         self.blockPopups = Self.isBlockPopupsEnabled
         self.backgroundPlayback = Self.isBackgroundPlaybackEnabled
+        self.blockThirdPartyFonts = defaults.object(forKey: Self.blockThirdPartyFontsKey) as? Bool ?? false
+        self.blockPingBeacons = defaults.object(forKey: Self.blockPingBeaconsKey) as? Bool ?? true
+        self.dataSaverEnabled = defaults.bool(forKey: Self.dataSaverEnabledKey)
         if let raw = defaults.string(forKey: Self.ubolModeKey),
            let mode = UBOLFilteringMode(rawValue: raw) {
             self.ubolMode = mode
@@ -447,6 +557,8 @@ final class ContentBlockerManager: ObservableObject {
             startLoadingRuleLists()
             scriptletEngine.startLoading()
         }
+        startLoadingSupplementalLists()
+        if dataSaverEnabled { startLoadingDataSaverList() }
         customBlocklists.onRuleListChanged = { [weak self] old, new in
             self?.customRuleListDidChange(old: old, new: new)
         }
@@ -539,6 +651,15 @@ final class ContentBlockerManager: ObservableObject {
         }
         // The custom list is a store lookup at launch (compiled once when the user edits it).
         await customBlocklists.loadTask?.value
+        // The fonts / ping lists are one rule each: a store lookup, or a compile of a few milliseconds.
+        startLoadingSupplementalLists()
+        for list in enabledSupplementalLists {
+            await supplementalTasks[list]?.value
+        }
+        if dataSaverEnabled {
+            startLoadingDataSaverList()
+            await dataSaverTask?.value
+        }
 
         // Drop identifiers of controllers that belonged to closed tabs. ObjectIdentifiers can be reused
         // after deallocation, so a stale entry could make a brand-new tab look "already configured".
@@ -604,7 +725,123 @@ final class ContentBlockerManager: ObservableObject {
     /// followed by the user's custom list (which has its own on/off switches in Custom Blocklists).
     private var attachableRuleLists: [WKContentRuleList] {
         (ubolEnabled ? activeRuleLists : []) + [customBlocklists.ruleList].compactMap { $0 }
+            + enabledSupplementalLists.compactMap { supplementalLists[$0] }
     }
+
+    // MARK: Supplemental lists (third-party fonts, ping / beacons)
+
+    /// The single-rule lists switched on in Settings (independent of the bundled filter lists' switch).
+    private var enabledSupplementalLists: [SupplementalRuleList] {
+        var lists: [SupplementalRuleList] = []
+        if blockThirdPartyFonts { lists.append(.thirdPartyFonts) }
+        if blockPingBeacons { lists.append(.pingBeacons) }
+        return lists
+    }
+
+    /// A fonts / ping switch changed: every controller re-attaches its lists on the next apply pass (a switched-on
+    /// list that isn't compiled yet attaches itself as soon as it is, see `startLoadingSupplementalLists`).
+    private func supplementalSettingDidChange() {
+        startLoadingSupplementalLists()
+        configuredControllers.removeAll()
+        onSettingsChanged?()
+    }
+
+    /// Loads (store lookup, or compile on a miss) every enabled supplemental list that isn't loaded or loading yet.
+    func startLoadingSupplementalLists() {
+        for list in enabledSupplementalLists where supplementalLists[list] == nil && supplementalTasks[list] == nil {
+            supplementalTasks[list] = Task { @MainActor [weak self] in
+                let ruleList: WKContentRuleList?
+                if let cached = await Self.lookupRuleList(identifier: list.identifier) {
+                    ruleList = cached
+                } else {
+                    ruleList = await Self.compileRuleListOnce(identifier: list.identifier, json: list.json, logFailure: true)
+                }
+                guard let self else { return }
+                guard let ruleList else {
+                    // Logged by `compileRuleListOnce`; a later switch flip retries.
+                    self.supplementalTasks[list] = nil
+                    return
+                }
+                self.supplementalLists[list] = ruleList
+                guard self.enabledSupplementalLists.contains(list) else { return }
+                for controller in self.liveControllers.allObjects
+                where self.configuredControllers.contains(ObjectIdentifier(controller))
+                    && !self.rulesDisabledControllers.contains(ObjectIdentifier(controller)) {
+                    controller.add(ruleList)
+                }
+            }
+        }
+    }
+
+    // MARK: Data Saver
+
+    /// Loads the Data Saver list (store lookup, or a compile of a few milliseconds on a miss) and attaches it to every
+    /// configured controller as soon as it's ready.
+    func startLoadingDataSaverList() {
+        guard dataSaverList == nil, dataSaverTask == nil else { return }
+        dataSaverTask = Task { @MainActor [weak self] in
+            let ruleList: WKContentRuleList?
+            if let cached = await Self.lookupRuleList(identifier: Self.dataSaverIdentifier) {
+                ruleList = cached
+            } else {
+                ruleList = await Self.compileRuleListOnce(
+                    identifier: Self.dataSaverIdentifier, json: Self.dataSaverRuleJSON, logFailure: true
+                )
+            }
+            guard let self else { return }
+            self.dataSaverTask = nil
+            guard let ruleList else { return }
+            self.dataSaverList = ruleList
+            guard self.dataSaverEnabled else { return }
+            for controller in self.liveControllers.allObjects
+            where self.configuredControllers.contains(ObjectIdentifier(controller)) {
+                controller.add(ruleList)
+            }
+        }
+    }
+
+    /// Attaches the Data Saver list when it's on (also on controllers whose site has the blocker switched off).
+    private func attachDataSaver(to controller: WKUserContentController) {
+        if dataSaverEnabled, let dataSaverList { controller.add(dataSaverList) }
+    }
+
+    // MARK: Live rule count
+
+    /// WebKit rules currently in force for a site with blocking on: the bundled lists the current mode needs
+    /// (counts from `rules_manifest.json`), the compiled custom list, and one rule each for the fonts / ping switches.
+    /// Pure arithmetic on cached values: nothing is read from disk or recompiled.
+    var activeRuleCount: Int {
+        let bundled = requiredLists.reduce(0) { $0 + $1.ruleCount }
+        let custom = customBlocklists.ruleList == nil ? 0 : customBlocklists.status.ruleCount
+        return bundled + custom + (blockThirdPartyFonts ? 1 : 0) + (blockPingBeacons ? 1 : 0)
+    }
+
+    /// e.g. "Filters updated Dec 8, 2026": the newer of the bundled lists' build date and the last successful update
+    /// of an enabled subscribed list.
+    var lastUpdatedSummary: String {
+        var latest = ubolEnabled ? FilterRuleList.bundledListsDate : nil
+        if customBlocklists.ruleList != nil {
+            for subscription in customBlocklists.subscriptions where subscription.isEnabled {
+                if let updated = subscription.lastUpdated, updated > (latest ?? .distantPast) { latest = updated }
+            }
+        }
+        guard let latest else { return String(localized: "Filters not yet updated") }
+        return String(localized: "Filters updated \(Self.summaryDateFormatter.string(from: latest))")
+    }
+
+    /// "1,234 rules active" (localized grouping).
+    var activeRuleCountSummary: String {
+        let count = activeRuleCount
+        let number = NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
+        return count == 1 ? String(localized: "1 rule active") : String(localized: "\(number) rules active")
+    }
+
+    private static let summaryDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
+    }()
 
     /// The custom list was (re)compiled or turned off: swap it on every configured controller whose site has blocking
     /// on. Controllers with the per-site switch off pick it up when it's turned back on (`setRuleListsEnabled`).
@@ -707,7 +944,10 @@ final class ContentBlockerManager: ObservableObject {
     private func removeStaleRuleListsIfNeeded() {
         guard !didRemoveStaleLists else { return }
         didRemoveStaleLists = true
-        let current = Set(FilterRuleList.allCases.map(\.identifier) + [CustomBlocklistManager.identifier])
+        let current = Set(
+            FilterRuleList.allCases.map(\.identifier) + SupplementalRuleList.allCases.map(\.identifier)
+                + [CustomBlocklistManager.identifier, Self.dataSaverIdentifier]
+        )
         let store = WKContentRuleListStore.default()
         store?.getAvailableContentRuleListIdentifiers { identifiers in
             let stale = (identifiers ?? []).filter { $0.hasPrefix(Self.storeIdentifierPrefix) && !current.contains($0) }
@@ -806,6 +1046,7 @@ final class ContentBlockerManager: ObservableObject {
         rulesDisabledControllers.remove(ObjectIdentifier(controller))
         BlockedResourceReport.installHandler(on: controller)
         attachableRuleLists.forEach { controller.add($0) }
+        attachDataSaver(to: controller)
         if ubolEnabled {
             controller.addUserScript(BlockedResourceReport.userScript)
             controller.addUserScript(BlockedResourceReport.networkHookScript)
@@ -923,6 +1164,8 @@ final class ContentBlockerManager: ObservableObject {
             guard !currentlyDisabled else { return }
             rulesDisabledControllers.insert(key)
             controller.removeAllContentRuleLists()
+            // Data Saver isn't part of the Ad & Tracker Blocker: it stays on for this site.
+            attachDataSaver(to: controller)
         }
     }
 
@@ -3042,6 +3285,21 @@ struct RecommendedBlocklist: Identifiable, Hashable, Sendable {
             url: "https://small.oisd.nl/abp",
             summary: String(localized: "A curated domain blocklist of ads, trackers and malware with very few false positives.")
         ),
+        RecommendedBlocklist(
+            title: "HaGeZi Pro++ Mini",
+            url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.plus.mini.txt",
+            summary: String(localized: "An aggressive domain blocklist of ads, trackers, telemetry and affiliate links (compact edition).")
+        ),
+        RecommendedBlocklist(
+            title: "Privacy Essentials",
+            url: "https://raw.githubusercontent.com/yokoffing/filterlists/main/privacy_essentials.txt",
+            summary: String(localized: "Fills the tracking gaps the big lists miss: analytics, session recorders and fingerprinting endpoints.")
+        ),
+        RecommendedBlocklist(
+            title: "Fanboy's Annoyance",
+            url: "https://easylist.to/easylist/fanboy-annoyance.txt",
+            summary: String(localized: "Cookie notices, social widgets, newsletter pop-ups and other in-page clutter.")
+        ),
     ]
 
     static let urls = Set(all.map(\.url))
@@ -3541,6 +3799,7 @@ extension ContentBlockerManager {
     /// One line per filter list: required / compiled / failed / pending.
     var diagnosticsFilterListLines: [String] {
         var lines = ["Ad & Tracker Blocker: \(ubolEnabled ? "on" : "off"), mode \(ubolMode.rawValue), annoyances \(blockAnnoyances ? "on" : "off"), cookie banners \(cookieBannerMode.rawValue)"]
+        lines.append("Third-party fonts: \(blockThirdPartyFonts ? "blocked" : "allowed"), ping/beacons: \(blockPingBeacons ? "blocked" : "allowed"), active rules: \(activeRuleCount)")
         let required = Set(requiredLists)
         for list in FilterRuleList.allCases {
             let state: String

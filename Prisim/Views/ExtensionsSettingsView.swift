@@ -9,6 +9,8 @@ struct ExtensionsSettingsView: View {
     @State private var showLinkInstaller = false
     @State private var isImporting = false
     @State private var errorMessage: String?
+    /// A discouraged extension (Dark Reader) picked in the file importer, waiting for "Install Anyway".
+    @State private var discouragedImport: DiscouragedInstall<URL>?
 
     private static var importTypes: [UTType] {
         var types: [UTType] = [.folder, .zip]
@@ -45,6 +47,23 @@ struct ExtensionsSettingsView: View {
     private var extensionsList: some View {
         List {
             Section {
+                NavigationLink {
+                    ExtensionHubView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Extension Hub")
+                            Text("Curated extensions that work well in Prisim. One tap to install.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "square.grid.2x2.fill")
+                    }
+                }
+            }
+
+            Section {
                 Button {
                     showImporter = true
                 } label: {
@@ -65,7 +84,15 @@ struct ExtensionsSettingsView: View {
                 }
                 .disabled(isImporting)
             } footer: {
-                Text("Import an unpacked extension folder or a packaged .zip, .xpi or .crx file, or paste a Chrome Web Store, Firefox Add-ons or direct download link. Extensions run in regular tabs only, never in Private tabs.")
+                Text("Import an unpacked extension folder or a packaged .zip, .xpi or .crx file, or paste a Chrome Web Store, Firefox Add-ons or direct download link.")
+            }
+
+            Section {
+                Toggle("Allow Extensions in Private Mode", isOn: $manager.allowInPrivate)
+            } footer: {
+                Text(manager.allowInPrivate
+                     ? "Extensions can see and change pages in Private tabs opened from now on. Private tabs that are already open stay extension-free until reopened."
+                     : "Extensions run in regular tabs only, never in Private tabs.")
             }
 
             Section {
@@ -92,6 +119,9 @@ struct ExtensionsSettingsView: View {
         .sheet(isPresented: $showLinkInstaller) {
             InstallExtensionFromLinkSheet(manager: manager)
         }
+        .discouragedInstallAlert($discouragedImport) { url in
+            importExtension(from: url, allowDiscouraged: true)
+        }
         .alert("Couldn’t Import Extension", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -109,6 +139,11 @@ struct ExtensionsSettingsView: View {
                     .font(.body)
                 if !item.version.isEmpty {
                     Text("Version \(item.version)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if let removed = item.sanitizedPermissions, !removed.isEmpty {
+                    Text("Unsupported on iOS: \(removed.joined(separator: ", "))")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -145,11 +180,13 @@ struct ExtensionsSettingsView: View {
     }
 
     @MainActor
-    private func importExtension(from url: URL) {
+    private func importExtension(from url: URL, allowDiscouraged: Bool = false) {
         isImporting = true
         Task {
             do {
-                try await manager.importExtension(from: url)
+                try await manager.importExtension(from: url, allowDiscouraged: allowDiscouraged)
+            } catch WebExtensionInstallError.discouraged(let name, let warning) {
+                discouragedImport = DiscouragedInstall(name: name, warning: warning, payload: url)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -165,6 +202,7 @@ private struct InstallExtensionFromLinkSheet: View {
     @State private var link = ""
     @State private var isInstalling = false
     @State private var errorMessage: String?
+    @State private var discouraged: DiscouragedInstall<String>?
     @FocusState private var isFieldFocused: Bool
 
     private var trimmedLink: String {
@@ -230,23 +268,243 @@ private struct InstallExtensionFromLinkSheet: View {
             }
             .interactiveDismissDisabled(isInstalling)
             .onAppear { isFieldFocused = true }
+            .discouragedInstallAlert($discouraged) { link in
+                install(link, allowDiscouraged: true)
+            }
         }
     }
 
     private func install() {
         guard !isInstalling, !trimmedLink.isEmpty else { return }
-        let rawURL = trimmedLink
+        install(trimmedLink, allowDiscouraged: false)
+    }
+
+    private func install(_ rawURL: String, allowDiscouraged: Bool) {
         isFieldFocused = false
         errorMessage = nil
         isInstalling = true
         Task { @MainActor in
             do {
-                try await manager.installFromURL(rawURL)
+                try await manager.installFromURL(rawURL, allowDiscouraged: allowDiscouraged)
                 isInstalling = false
                 dismiss()
+            } catch WebExtensionInstallError.discouraged(let name, let warning) {
+                isInstalling = false
+                discouraged = DiscouragedInstall(name: name, warning: warning, payload: rawURL)
             } catch {
                 errorMessage = error.localizedDescription
                 isInstalling = false
+            }
+        }
+    }
+}
+
+
+// MARK: - Discouraged extensions (Dark Reader)
+
+/// An install that was stopped because the extension is on the Hub's discouraged list.
+struct DiscouragedInstall<Payload>: Identifiable {
+    let id = UUID()
+    let name: String
+    let warning: String
+    let payload: Payload
+}
+
+private extension View {
+    /// Warns before installing a discouraged extension; "Install Anyway" calls `retry` with the original payload.
+    func discouragedInstallAlert<Payload>(
+        _ item: Binding<DiscouragedInstall<Payload>?>,
+        retry: @escaping (Payload) -> Void
+    ) -> some View {
+        alert(
+            Text("Install \(item.wrappedValue?.name ?? "Extension")?"),
+            isPresented: Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } }),
+            presenting: item.wrappedValue
+        ) { pending in
+            Button("Use Website Dark Mode", role: .cancel) {}
+            Button("Install Anyway", role: .destructive) { retry(pending.payload) }
+        } message: { pending in
+            Text(pending.warning)
+        }
+    }
+}
+
+// MARK: - Extension Hub
+
+/// Curated, verified extensions from `extension_hub.json`, grouped by category with one-tap install.
+struct ExtensionHubView: View {
+    @ObservedObject private var manager = WebExtensionManager.shared
+    @State private var query = ""
+    @State private var installing: Set<String> = []
+    @State private var errorMessage: String?
+    @State private var infoMessage: String?
+    private let catalog = ExtensionHubCatalog.shared
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredCategories: [(category: ExtensionHubCatalog.Category, entries: [ExtensionHubCatalog.Entry])] {
+        let needle = trimmedQuery.lowercased()
+        return catalog.categories.compactMap { category in
+            let entries = needle.isEmpty || category.title.lowercased().contains(needle)
+                ? category.extensions
+                : category.extensions.filter {
+                    $0.name.lowercased().contains(needle) || $0.summary.lowercased().contains(needle)
+                }
+            return entries.isEmpty ? nil : (category, entries)
+        }
+    }
+
+    /// Discouraged extensions to warn about: always while browsing, and when a search mentions them.
+    private var visibleWarnings: [ExtensionHubCatalog.Discouraged] {
+        let needle = trimmedQuery.lowercased()
+        guard !needle.isEmpty else { return catalog.discouraged }
+        return catalog.discouraged.filter { entry in
+            entry.name.lowercased().contains(needle) || entry.match.contains { $0.contains(needle) || needle.contains($0) }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if WebExtensionManager.isSupported {
+                list
+            } else {
+                Text("WebExtensions require iOS 18.4 or later.")
+                    .foregroundColor(.secondary)
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle("Extension Hub")
+    }
+
+    private var list: some View {
+        List {
+            ForEach(visibleWarnings) { warning in
+                Section {
+                    warningCard(warning)
+                }
+            }
+
+            ForEach(filteredCategories, id: \.category.id) { group in
+                Section {
+                    ForEach(group.entries) { entry in
+                        row(entry)
+                    }
+                } header: {
+                    Label(group.category.title, systemImage: group.category.icon)
+                }
+            }
+
+            if filteredCategories.isEmpty && visibleWarnings.isEmpty {
+                Section {
+                    Text("No extensions match “\(trimmedQuery)”. You can still install any extension with Install from Link.")
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .searchable(text: $query, prompt: Text("Search Extensions"))
+        .alert("Couldn’t Install Extension", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .alert("Opened in a New Tab", isPresented: Binding(
+            get: { infoMessage != nil },
+            set: { if !$0 { infoMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(infoMessage ?? "")
+        }
+    }
+
+    private func warningCard(_ warning: ExtensionHubCatalog.Discouraged) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(warning.name) isn’t offered")
+                    .font(.headline)
+                Text(warning.warning)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label("Use Website Dark Mode in Settings → Customization", systemImage: "moon.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func row(_ entry: ExtensionHubCatalog.Entry) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.name)
+                    .font(.body.weight(.semibold))
+                Text(entry.summary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note = entry.note {
+                    Label(note, systemImage: "info.circle")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(entry.source.storeLabel)
+                    .font(.caption2)
+                    .foregroundColor(.secondary.opacity(0.8))
+            }
+            Spacer(minLength: 8)
+            trailing(for: entry)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func trailing(for entry: ExtensionHubCatalog.Entry) -> some View {
+        if manager.isInstalled(hubID: entry.id) {
+            Label("Installed", systemImage: "checkmark.circle.fill")
+                .labelStyle(.titleAndIcon)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.green)
+        } else if installing.contains(entry.id) {
+            ProgressView()
+                .frame(minWidth: 44)
+        } else {
+            Button("Get") { install(entry) }
+                .font(.subheadline.weight(.bold))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .disabled(entry.source.installLink == nil)
+                .accessibilityLabel(Text("Get \(entry.name)"))
+        }
+    }
+
+    private func install(_ entry: ExtensionHubCatalog.Entry) {
+        guard let link = entry.source.installLink, !installing.contains(entry.id) else { return }
+        installing.insert(entry.id)
+        Task { @MainActor in
+            defer { installing.remove(entry.id) }
+            do {
+                try await manager.installFromURL(link, hubID: entry.id)
+            } catch WebExtensionInstallError.notAPackageLink where entry.source.isDirect {
+                // A direct link that turned out to be a download page: show it instead.
+                if let url = URL(string: link), manager.openInNewTab(url) {
+                    infoMessage = String(localized: "\(entry.name) doesn’t offer a direct package. Its download page opened in a new tab.")
+                } else {
+                    errorMessage = WebExtensionInstallError.notAPackageLink.localizedDescription
+                }
+            } catch {
+                errorMessage = error.localizedDescription
             }
         }
     }

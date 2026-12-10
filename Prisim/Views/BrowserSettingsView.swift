@@ -90,6 +90,8 @@ struct BrowserSettingsView: View {
     @ObservedObject var agentController: AgentTakeoverController
     @ObservedObject var userscriptManager: UserscriptManager
     @ObservedObject var siteSettingsManager: SiteSettingsManager
+    /// Keeps the Proxy / Tor Relay row's "On" badge current.
+    @ObservedObject private var proxyRelay = ProxyRelayManager.shared
     @ObservedObject var historyManager: HistoryManager
     @ObservedObject var downloadManager: DownloadManager
     /// API keys and bridge token (Keychain-backed).
@@ -109,6 +111,7 @@ struct BrowserSettingsView: View {
     @State private var showCustomBlocklists = false
     @State private var didOpenCustomBlocklistsFromLaunch = false
     @State private var showClearConfirmation = false
+    @State private var showCloseAllAndClearConfirmation = false
     @State private var clearedBanner = false
     /// Time range of the last Clear Browsing Data run (drives the confirmation banner).
     @State private var lastClearedRange: BrowsingDataTimeRange = .allTime
@@ -116,6 +119,8 @@ struct BrowserSettingsView: View {
 
     // Diagnostics
     @AppStorage(DiagnosticsManager.enabledKey) private var diagnosticsEnabled = DiagnosticsManager.enabledDefault
+    /// "accepted" / "declined" / "" (not answered yet).
+    @AppStorage(DiagnosticsManager.shareConsentKey) private var diagnosticsShareConsent = ""
     @State private var diagnosticsReport: DiagnosticsReportFile?
     @State private var isExportingDiagnostics = false
     @State private var diagnosticsExportFailed = false
@@ -132,6 +137,7 @@ struct BrowserSettingsView: View {
     @AppStorage(BrowserChromeState.hideOnScrollKey) private var hideBarOnScroll = true
     @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
     @AppStorage(InputAutoZoom.storageKey) private var disableInputAutoZoom = InputAutoZoom.defaultEnabled
+    @AppStorage(BrowserTab.allowsLinkPreviewKey) private var allowsLinkPreview = true
     @AppStorage(MayoThemeKeys.preset) private var mayoThemePreset = MayoThemeKeys.defaultPreset.rawValue
     @AppStorage(MayoThemeKeys.bgHex) private var mayoCustomBgHex = MayoThemeKeys.defaultBgHex
     @AppStorage(MayoThemeKeys.bgOpacity) private var mayoCustomBgOpacity = MayoThemeKeys.defaultBgOpacity
@@ -353,6 +359,8 @@ struct BrowserSettingsView: View {
                 contentBlocker.diagnosticsSettingDidChange()
             }
 
+            diagnosticsSharingRow
+
             Button {
                 Task { await exportDiagnostics() }
             } label: {
@@ -388,8 +396,52 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Diagnostics")
         } footer: {
-            Text("Records app errors and events (no browsing history, URLs, cookies or API keys) on this device only. Nothing is sent anywhere unless you share an exported report.")
+            Text("Records app errors and events (no browsing history, URLs, page titles, cookies or API keys). With Share Anonymous Diagnostics on, a redacted report is sent to help improve Prisim; otherwise nothing leaves this device unless you share an exported report.")
         }
+    }
+
+    /// Unanswered: the same question as the first-launch prompt, with Share / No Thanks. Answered: a toggle.
+    @ViewBuilder
+    private var diagnosticsSharingRow: some View {
+        if DiagnosticsManager.ShareConsent(rawValue: diagnosticsShareConsent) == nil {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "paperplane.fill", color: .green)
+                    Text("Would you like to share anonymous, privacy-safe diagnostics to help improve Prisim?")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 12) {
+                    Button("No Thanks") { answerDiagnosticsSharing(false) }
+                        .buttonStyle(.bordered)
+                    Button("Share") { answerDiagnosticsSharing(true) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.vertical, 4)
+        } else {
+            Toggle(isOn: Binding(
+                get: { diagnosticsShareConsent == DiagnosticsManager.ShareConsent.accepted.rawValue },
+                set: { answerDiagnosticsSharing($0) }
+            )) {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "paperplane.fill", color: .green)
+                    Text("Share Anonymous Diagnostics")
+                }
+            }
+            .accessibilityIdentifier("ShareDiagnostics")
+        }
+    }
+
+    private func answerDiagnosticsSharing(_ share: Bool) {
+        if share {
+            DiagnosticsManager.shared.acceptSharing()
+        } else {
+            DiagnosticsManager.shared.declineSharing()
+        }
+        UserDefaults.standard.set(true, forKey: "ag_diagnosticsPromptShown")
+        contentBlocker.diagnosticsSettingDidChange()
     }
 
     private func exportDiagnostics() async {
@@ -404,18 +456,12 @@ struct BrowserSettingsView: View {
 
     /// Counts and states only: no tab URLs or titles, list sources, file names or extension names.
     private func diagnosticsHealth() -> DiagnosticsManager.SubsystemHealth {
-        var health = DiagnosticsManager.SubsystemHealth()
-        health.filterLists = contentBlocker.diagnosticsFilterListLines
-        health.customBlocklists = contentBlocker.customBlocklists.diagnosticsLines
-        health.downloads = downloadManager.diagnosticsLines
-        health.webExtensions = WebExtensionManager.shared.diagnosticsLines
-        let tabs = tabManager.tabs
-        let privateCount = tabs.filter(\.isPrivate).count
-        health.tabs = [
-            "Regular: \(tabs.count - privateCount), Private: \(privateCount)",
-            "Sleeping: \(tabs.filter(\.isSleeping).count), live web view limit: \(BrowserTabManager.liveTabLimit)",
-        ]
-        return health
+        .collect(
+            tabManager: tabManager,
+            contentBlocker: contentBlocker,
+            userscriptManager: userscriptManager,
+            downloadManager: downloadManager
+        )
     }
 
     /// "Prisim 1.2 · Open Source", or "Prisim · Open Source" when the bundle has no version.
@@ -578,10 +624,51 @@ struct BrowserSettingsView: View {
                 settingLabel("Search Engine", icon: "magnifyingglass", tint: .green)
             }
             .pickerStyle(.menu)
+
+            NavigationLink {
+                SearchAutocompleteSettingsView()
+            } label: {
+                settingLabel(
+                    "Search & Autocomplete",
+                    subtitle: "Private search engine, suggestions, !bangs and custom search engines.",
+                    icon: "text.magnifyingglass",
+                    tint: .teal
+                )
+            }
         } header: {
             Text("Search")
         } footer: {
             Text("Used when you type a search into the address bar instead of a web address.")
+        }
+
+        Section {
+            NavigationLink {
+                BrowsingPerformanceSettingsView(contentBlocker: contentBlocker, tabManager: tabManager)
+            } label: {
+                settingLabel(
+                    "Browsing & Performance",
+                    subtitle: "Data Saver, Low Power Mode, Focus Mode and address bar options.",
+                    icon: "speedometer",
+                    tint: .green
+                )
+            }
+            NavigationLink {
+                TabsGesturesSettingsView(tabManager: tabManager)
+            } label: {
+                settingLabel(
+                    "Tabs & Gestures",
+                    subtitle: "Auto-close, opening links, shake to undo and swipe gestures.",
+                    icon: "square.on.square",
+                    tint: .orange
+                )
+            }
+            NavigationLink {
+                ToolbarCustomizationView()
+            } label: {
+                settingLabel("Customize Toolbar", icon: "slider.horizontal.below.rectangle", tint: .blue)
+            }
+        } header: {
+            Text("Browsing & Tabs")
         }
 
         Section {
@@ -670,6 +757,18 @@ struct BrowserSettingsView: View {
             }
             .onChange(of: disableInputAutoZoom) { _ in
                 contentBlocker.inputAutoZoomSettingDidChange()
+            }
+
+            Toggle(isOn: $allowsLinkPreview) {
+                settingLabel(
+                    "Link Previews",
+                    subtitle: "Touch and hold a link to preview the page before opening it.",
+                    icon: "eye",
+                    tint: .teal
+                )
+            }
+            .onChange(of: allowsLinkPreview) { _ in
+                tabManager.applyLinkPreviewSetting()
             }
         } header: {
             Text("Browsing")
@@ -1178,10 +1277,12 @@ struct BrowserSettingsView: View {
     @ViewBuilder
     private var privacySections: some View {
         Section {
+            ActiveRulesSummaryRow(contentBlocker: contentBlocker)
+
             Toggle(isOn: $contentBlocker.ubolEnabled) {
                 settingLabel(
                     "Ad & Tracker Blocker",
-                    subtitle: "160,000+ rules from EasyList, EasyPrivacy, AdGuard, uBlock filters & Peter Lowe: ad servers, ad URLs, trackers, element hiding and site scriptlets.",
+                    subtitle: "Rules from EasyList, EasyPrivacy, AdGuard, uBlock filters & Peter Lowe: ad servers, ad URLs, trackers, element hiding and site scriptlets.",
                     icon: "shield.checkered",
                     tint: .red
                 )
@@ -1208,6 +1309,8 @@ struct BrowserSettingsView: View {
                     )
                 }
             }
+
+            NetworkPrivacyRuleToggles(contentBlocker: contentBlocker)
 
             NavigationLink {
                 CustomBlocklistsView(manager: contentBlocker.customBlocklists, blockAnnoyances: $contentBlocker.blockAnnoyances)
@@ -1268,6 +1371,17 @@ struct BrowserSettingsView: View {
                     subtitle: "Blocks pop-ups you didn't tap for and asks before a page opens another app.",
                     icon: "macwindow.badge.plus",
                     tint: .orange
+                )
+            }
+
+            NavigationLink {
+                AppLinksSettingsView()
+            } label: {
+                settingLabel(
+                    "App Links",
+                    subtitle: "Choose whether links may open installed apps, and reset apps you always allow.",
+                    icon: "arrow.up.forward.app.fill",
+                    tint: .blue
                 )
             }
 
@@ -1340,6 +1454,31 @@ struct BrowserSettingsView: View {
             Text("System DNS Protection")
         } footer: {
             Text("Opens the provider's official setup page in a new tab. Install its profile there, then turn it on in Settings > General > VPN & Device Management. Prisim doesn't ship or install any profiles itself.")
+        }
+
+        Section {
+            NavigationLink {
+                ProxyRelaySettingsView()
+            } label: {
+                HStack {
+                    settingLabel(
+                        "Proxy / Tor Relay",
+                        subtitle: ProxyRelayManager.isSupported
+                            ? "Route Private tabs (or all tabs) through Orbot / Tor or your own SOCKS5 or HTTP CONNECT proxy."
+                            : "Requires iOS 17 or later.",
+                        icon: "point.3.connected.trianglepath.dotted",
+                        tint: .purple
+                    )
+                    Spacer()
+                    if proxyRelay.isActive {
+                        Text("On")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Proxy")
         }
 
         Section {
@@ -1425,10 +1564,38 @@ struct BrowserSettingsView: View {
                 settingLabel("Manage Cookies by Website", icon: "list.bullet.rectangle.portrait", tint: .brown)
             }
 
+            NavigationLink {
+                StorageAppDataView()
+            } label: {
+                settingLabel(
+                    "Storage & App Data",
+                    subtitle: "See what Prisim stores and clear the cache without signing out.",
+                    icon: "internaldrive.fill",
+                    tint: .gray
+                )
+            }
+
             Button(role: .destructive) {
                 showClearConfirmation = true
             } label: {
                 Label("Clear Browsing Data…", systemImage: "trash")
+            }
+
+            Button(role: .destructive) {
+                showCloseAllAndClearConfirmation = true
+            } label: {
+                Label("Close All Tabs & Clear Data…", systemImage: "xmark.bin")
+            }
+            .alert(CloseAllTabsAndClearData.title, isPresented: $showCloseAllAndClearConfirmation) {
+                Button(CloseAllTabsAndClearData.confirmTitle, role: .destructive) {
+                    Task {
+                        await CloseAllTabsAndClearData.run(tabManager: tabManager, historyManager: historyManager)
+                        dismiss()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(CloseAllTabsAndClearData.message)
             }
 
             if clearedBanner {

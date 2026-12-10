@@ -8,6 +8,8 @@ struct PersistedTab: Codable, Equatable {
     var url: String
     var title: String
     var isEssential: Bool
+    /// When the tab was last on screen (Auto-Close Tabs). Optional: sessions saved by older builds don't have it.
+    var lastVisitedAt: Date?
 }
 
 /// The open regular tabs, in order, and the selected one. Private tabs are never saved.
@@ -124,6 +126,7 @@ final class TabSessionStore {
                 // Same tab, but on the start page (the app's new-tab page), not the saved page.
                 let tab = BrowserTab(isPrivate: false, deferInitialLoad: true, id: saved.id)
                 tab.isEssential = saved.isEssential
+                tab.lastActiveAt = saved.lastVisitedAt ?? Date()
                 tabs.append(tab)
                 continue
             }
@@ -131,6 +134,8 @@ final class TabSessionStore {
             let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { tab.title = title }
             tab.isEssential = saved.isEssential
+            // Tabs saved before Auto-Close Tabs existed count as visited now (never closed straight after an update).
+            tab.lastActiveAt = saved.lastVisitedAt ?? Date()
             // Previews are no longer read here (one synchronous file read per saved tab, on the main thread, during
             // launch); `BrowserTabManager` loads them off the main thread right after restoring.
             // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
@@ -143,6 +148,7 @@ final class TabSessionStore {
         for (offset, tab) in tabs.enumerated() {
             if tab.id == activeID {
                 tab.lastSelectedAt = now
+                tab.lastActiveAt = now
             } else {
                 tab.isSleeping = true
                 tab.lastSelectedAt = now.addingTimeInterval(-Double(tabs.count - offset))
@@ -236,7 +242,11 @@ final class TabSessionStore {
         var entries: [PersistedTab] = []
         for tab in regular {
             guard let url = tab.restorableURL, Self.isRestorable(url) else { continue }
-            entries.append(PersistedTab(id: tab.id, url: url.absoluteString, title: tab.title, isEssential: tab.isEssential))
+            // Whole minutes, so the session file isn't rewritten for every tab switch's sub-second timestamp change.
+            let visited = Date(timeIntervalSinceReferenceDate: (tab.lastActiveAt.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
+            entries.append(PersistedTab(
+                id: tab.id, url: url.absoluteString, title: tab.title, isEssential: tab.isEssential, lastVisitedAt: visited
+            ))
         }
         let keep = Set(entries.map(\.id))
 
