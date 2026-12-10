@@ -91,7 +91,10 @@ final class UpdateChecker: ObservableObject {
         }
 
         guard let info, Self.isVersion(info.latestVersion, newerThan: Self.currentVersion) else { return }
-        if defaults.string(forKey: Self.dismissedVersionKey) == info.latestVersion { return }
+        // "Don't Show Again" covers that version (however it's spelled: "v1.0.5", "1.0.5 ") and anything older;
+        // only a newer release prompts again.
+        if let dismissed = defaults.string(forKey: Self.dismissedVersionKey),
+           !Self.isVersion(info.latestVersion, newerThan: dismissed) { return }
         if let snoozed = defaults.object(forKey: Self.snoozedUntilKey) as? Date, snoozed > Date() { return }
         pendingUpdate = info
         DiagnosticsManager.shared.noteUpdatePromptState("shown \(info.latestVersion)")
@@ -164,13 +167,20 @@ final class UpdateChecker: ObservableObject {
 
     // MARK: - Version comparison
 
-    /// Numeric, component-wise comparison ("1.0.10" > "1.0.9", "1.1" == "1.1.0"); a leading "v" and any
-    /// non-numeric suffix on a component ("5-beta") are ignored.
+    /// Numeric, component-wise comparison ("1.0.10" > "1.0.9", "1.1" == "1.1.0"); a leading "v", surrounding
+    /// whitespace and SemVer pre-release / build metadata ("1.0.5-beta.2", "1.0.5+7") are ignored, so a pre-release
+    /// is never "newer" than the release it precedes ("1.0.4-beta.2" used to read as 1.0.4.2 > 1.0.4).
     nonisolated static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
         func components(_ version: String) -> [Int] {
             var trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("v") { trimmed.removeFirst() }
-            return trimmed.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
+            if let cut = trimmed.firstIndex(where: { $0 == "-" || $0 == "+" || $0 == " " }) {
+                trimmed = String(trimmed[..<cut])
+            }
+            // Empty components ("1..2") count as 0; ASCII digits only, at most 9 per component (no Int overflow).
+            return trimmed.split(separator: ".", omittingEmptySubsequences: false).map { part in
+                Int(String(part.prefix(while: { $0.isASCII && $0.isNumber }).prefix(9))) ?? 0
+            }
         }
         let a = components(candidate), b = components(current)
         for index in 0..<max(a.count, b.count) {

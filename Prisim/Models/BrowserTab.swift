@@ -1970,6 +1970,9 @@ final class BrowserTabManager: ObservableObject {
         didSet {
             // A paired tab that's gone (closed, auto-closed, Close All) ends Split View.
             if isSplitViewActive, !(splitPrimaryTab != nil && splitSecondaryTab != nil) { clearSplitState() }
+            // The selection moved to a tab before it joined `tabs`: it takes the focused pane now (or ends Split View
+            // if it's of the other kind), so the chrome never controls a tab that isn't on screen.
+            if isSplitViewActive, !isInSplitPair(activeTabID) { syncSplitPairWithActiveTab(leaving: activeTabID) }
             refreshFrontmost()
             if oldValue.contains(where: \.isPrivate) && !tabs.contains(where: \.isPrivate) {
                 // The last Private tab closed: the shared non-persistent store (cookies, storage, cache) goes with it.
@@ -2755,8 +2758,10 @@ extension BrowserTabManager {
         tab.startInitialLoadIfNeeded()
         var updated = tabs
         updated.insert(tab, at: min(max(0, closed.index), updated.count))
-        activeTabID = tab.id
+        // The tab joins `tabs` before it's selected: in Split View, selecting a tab that isn't in `tabs` yet left the
+        // old pair on screen while the chrome controlled the (hidden) reopened tab.
         tabs = updated
+        activeTabID = tab.id
     }
 
     // MARK: Gestures

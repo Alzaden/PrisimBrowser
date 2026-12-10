@@ -730,10 +730,10 @@ final class ContentBlockerManager: ObservableObject {
         liveControllers.add(controller)
         guard !configuredControllers.contains(key) else { return }
         // Scriptlets for the page the tab shows (or is about to load), so they're in place for its first document.
-        updateScriptletEntry(forHost: tab.currentPageHost, key: key)
+        updateScriptletEntry(forHost: tab.currentPageHost, isPrivate: tab.isPrivate, key: key)
         applyCurrentRules(to: controller, userscripts: userscripts)
         // Per-site switch: a page on a site with blocking off keeps running without the rule lists.
-        if !SiteContentBlocking.shared.isBlockingEnabled(forHost: tab.currentPageHost) {
+        if !SiteContentBlocking.shared.isBlockingEnabled(forHost: tab.currentPageHost, isPrivate: tab.isPrivate) {
             setRuleListsEnabled(false, on: controller)
         }
         configuredControllers.insert(key)
@@ -1003,16 +1003,16 @@ final class ContentBlockerManager: ObservableObject {
 
     /// The scriptlet source for `host`, or nil when nothing should run there (blocker off, Basic mode, site
     /// exception, or simply no rules for the site: those pages get no extra script at all).
-    private func scriptletSource(forHost host: String?) -> String? {
+    private func scriptletSource(forHost host: String?, isPrivate: Bool) -> String? {
         guard ubolEnabled, ubolMode != .basic, let host, !host.isEmpty,
-              SiteContentBlocking.shared.isBlockingEnabled(forHost: host) else { return nil }
+              SiteContentBlocking.shared.isBlockingEnabled(forHost: host, isPrivate: isPrivate) else { return nil }
         return scriptletEngine.source(forHost: host, includeAnnoyances: blockAnnoyances)
     }
 
     /// Updates the stored scriptlet script for a controller; returns true when it changed.
     @discardableResult
-    private func updateScriptletEntry(forHost host: String?, key: ObjectIdentifier) -> Bool {
-        let source = scriptletSource(forHost: host)
+    private func updateScriptletEntry(forHost host: String?, isPrivate: Bool, key: ObjectIdentifier) -> Bool {
+        let source = scriptletSource(forHost: host, isPrivate: isPrivate)
         guard source != scriptletScripts[key]?.source else { return false }
         if let source {
             let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
@@ -1025,10 +1025,10 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Per-site scriptlets: attaches the site's scriptlet script before a main-frame navigation (called with the
     /// per-site rule-list switch, see `BrowserTab.applySiteContentBlocking`), and takes it off for other sites.
-    func setScriptlets(forHost host: String?, on controller: WKUserContentController) {
+    func setScriptlets(forHost host: String?, isPrivate: Bool, on controller: WKUserContentController) {
         let key = ObjectIdentifier(controller)
         let hadScript = scriptletScripts[key] != nil
-        guard updateScriptletEntry(forHost: host, key: key) else { return }
+        guard updateScriptletEntry(forHost: host, isPrivate: isPrivate, key: key) else { return }
         if !hadScript, let entry = scriptletScripts[key] {
             controller.addUserScript(entry.script)
             return
@@ -1128,7 +1128,9 @@ final class ContentBlockerManager: ObservableObject {
     /// bundle: evaluates the selected engine in that frame (autoconsent in `.page`, Consent-O-Matic in its own world).
     func injectAutoconsent(into frame: WKFrameInfo, of webView: WKWebView) {
         guard !frame.isMainFrame,
-              SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
+              SiteContentBlocking.shared.isBlockingEnabled(
+                  forHost: webView.url?.host, isPrivate: BrowserTabRegistry.tab(for: webView)?.isPrivate ?? false
+              ),
               let consent = activeConsentEngine() else { return }
         webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
     }
@@ -1138,7 +1140,9 @@ final class ContentBlockerManager: ObservableObject {
     /// which the isolated probe can't see). Evaluates the selected engine once per document, in its world.
     func consentProbeDidFire(reason: String, frame: WKFrameInfo, webView: WKWebView) {
         guard frame.isMainFrame,
-              SiteContentBlocking.shared.isBlockingEnabled(forHost: webView.url?.host),
+              SiteContentBlocking.shared.isBlockingEnabled(
+                  forHost: webView.url?.host, isPrivate: BrowserTabRegistry.tab(for: webView)?.isPrivate ?? false
+              ),
               hasConsentEngine else { return }
         if reason == "globals?" {
             webView.evaluateJavaScript(ConsentProbe.globalsCheck, in: nil, in: .page) { [weak self, weak webView] result in
@@ -1769,7 +1773,7 @@ final class ContentBlockerManager: ObservableObject {
 /// (`{"sites": {domain: [[name, args...]]}, "annoyances": {...}}`). Supported scriptlets: `json-prune`,
 /// `set-constant`, `abort-on-property-read`, `abort-on-property-write`, `remove-attr`, `remove-class`.
 ///
-/// Gating is native: before a main-frame navigation `ContentBlockerManager.setScriptlets(forHost:on:)` asks for the
+/// Gating is native: before a main-frame navigation `ContentBlockerManager.setScriptlets(forHost:isPrivate:on:)` asks for the
 /// host's rules, and only a site that has some gets a `.documentStart` user script in the `.page` world (the runtime
 /// plus just that site's calls). Every other page gets nothing, so the engine costs nothing there.
 @MainActor
@@ -3806,8 +3810,15 @@ final class CustomBlocklistManager: ObservableObject {
             }
         }
         guard generation == compileGeneration else { return }
-        newStatus.ruleCount = list == nil ? 0 : used.ruleCount
-        newStatus.truncated = used.truncated
+        if list == nil, ruleList != nil {
+            // The previous list stays attached (nothing replaces it), so the counts must keep describing it:
+            // reporting 0 here made the live rule count drop while those rules were still in force.
+            newStatus.ruleCount = status.ruleCount
+            newStatus.truncated = status.truncated
+        } else {
+            newStatus.ruleCount = list == nil ? 0 : used.ruleCount
+            newStatus.truncated = used.truncated
+        }
         newStatus.error = error
         status = newStatus
         saveStatus()

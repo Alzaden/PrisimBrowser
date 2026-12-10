@@ -402,6 +402,10 @@ final class SiteContentBlocking: ObservableObject {
         didSet { UserDefaults.standard.set(disabledSites.sorted(), forKey: Self.storageKey) }
     }
 
+    /// Exceptions made from Private tabs: memory only (like every other Private-tab site setting), so Private
+    /// Browsing never writes the sites it visits to disk. Dropped when the last Private tab closes.
+    @Published private(set) var privateDisabledSites: Set<String> = []
+
     /// Open tabs (weakly held), so a change can be applied to every tab showing the site.
     private let tabs = NSHashTable<BrowserTab>.weakObjects()
 
@@ -417,17 +421,30 @@ final class SiteContentBlocking: ObservableObject {
         tabs.add(tab)
     }
 
-    func isBlockingEnabled(forHost host: String?) -> Bool {
+    /// Saved exceptions apply to every tab; Private-tab exceptions only to Private tabs.
+    func isBlockingEnabled(forHost host: String?, isPrivate: Bool = false) -> Bool {
         guard let site = Self.site(of: host) else { return true }
-        return !disabledSites.contains(site)
+        if disabledSites.contains(site) { return false }
+        return !(isPrivate && privateDisabledSites.contains(site))
     }
 
-    /// Turns blocking on/off for the host's site and reloads every open tab showing it.
-    func setBlockingEnabled(_ enabled: Bool, forHost host: String?) {
-        guard let site = Self.site(of: host), isBlockingEnabled(forHost: host) != enabled else { return }
-        if enabled { disabledSites.remove(site) } else { disabledSites.insert(site) }
-        // Tabs without a web view (asleep) pick the change up when they load again.
-        let showing = tabs.allObjects.filter { Self.site(of: $0.liveWebView?.url?.host) == site }
+    /// Turns blocking on/off for the host's site and reloads every open tab showing it. From a Private tab, turning
+    /// it off is remembered in memory only (and only for Private tabs); turning it on clears both kinds.
+    func setBlockingEnabled(_ enabled: Bool, forHost host: String?, isPrivate: Bool = false) {
+        guard let site = Self.site(of: host), isBlockingEnabled(forHost: host, isPrivate: isPrivate) != enabled else { return }
+        if enabled {
+            if disabledSites.contains(site) { disabledSites.remove(site) }
+            privateDisabledSites.remove(site)
+        } else if isPrivate {
+            privateDisabledSites.insert(site)
+        } else {
+            disabledSites.insert(site)
+        }
+        // Tabs without a web view (asleep) pick the change up when they load again. A Private-only exception
+        // doesn't touch regular tabs.
+        let showing = tabs.allObjects.filter {
+            (!isPrivate || $0.isPrivate || enabled) && Self.site(of: $0.liveWebView?.url?.host) == site
+        }
         // The exceptions are baked into the autoconsent script: re-attach it before the reloads below.
         contentBlocker?.siteExceptionsDidChange(reloading: showing)
         for tab in showing {
@@ -439,16 +456,24 @@ final class SiteContentBlocking: ObservableObject {
 
     /// Forget This Site: drops the exception without reloading anything.
     func removeSite(forHost host: String?) {
-        guard let site = Self.site(of: host), disabledSites.contains(site) else { return }
+        guard let site = Self.site(of: host) else { return }
+        privateDisabledSites.remove(site)
+        guard disabledSites.contains(site) else { return }
         disabledSites.remove(site)
         contentBlocker?.siteExceptionsDidChange(reloading: [])
     }
 
     /// Clear All Browsing Data: drops every exception.
     func removeAll() {
+        privateDisabledSites.removeAll()
         guard !disabledSites.isEmpty else { return }
         disabledSites.removeAll()
         contentBlocker?.siteExceptionsDidChange(reloading: [])
+    }
+
+    /// The last Private tab closed: its in-memory exceptions go with it.
+    func endPrivateSession() {
+        if !privateDisabledSites.isEmpty { privateDisabledSites.removeAll() }
     }
 
     /// The app's (single) content blocker, found through any registered tab.
@@ -470,7 +495,7 @@ extension BrowserTab {
     }
 
     var isContentBlockingEnabledForCurrentSite: Bool {
-        SiteContentBlocking.shared.isBlockingEnabled(forHost: currentPageHost)
+        SiteContentBlocking.shared.isBlockingEnabled(forHost: currentPageHost, isPrivate: isPrivate)
     }
 
     /// Whether resources on this tab's page are currently being filtered.
@@ -483,16 +508,16 @@ extension BrowserTab {
     func applySiteContentBlocking(for url: URL?) {
         guard let contentBlocker else { return }
         let controller = webViewConfiguration.userContentController
-        let enabled = SiteContentBlocking.shared.isBlockingEnabled(forHost: url?.host)
+        let enabled = SiteContentBlocking.shared.isBlockingEnabled(forHost: url?.host, isPrivate: isPrivate)
         // Scriptlets first: swapping them re-attaches every script, which keeps the rule-list switch as it was.
-        contentBlocker.setScriptlets(forHost: url?.host, on: controller)
+        contentBlocker.setScriptlets(forHost: url?.host, isPrivate: isPrivate, on: controller)
         contentBlocker.setRuleListsEnabled(enabled, on: controller)
         contentBlocker.noteMainFrameLoad(in: self, blockingEnabled: enabled)
     }
 
     /// Toggle used by the page menu and Site Settings; reloads the page.
     func setContentBlockingForCurrentSite(_ enabled: Bool) {
-        SiteContentBlocking.shared.setBlockingEnabled(enabled, forHost: currentPageHost)
+        SiteContentBlocking.shared.setBlockingEnabled(enabled, forHost: currentPageHost, isPrivate: isPrivate)
     }
 
     /// Clears the blocked-tracker counter (a new document was committed, or blocking was toggled).
