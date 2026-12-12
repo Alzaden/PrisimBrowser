@@ -297,6 +297,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var translatedLanguage: String?
     @Published var translateError: String?
     @Published var isLightPageBackground: Bool = false
+    /// The page's sampled background; fills side safe-area strips (status column, landscape notch) beside the page.
+    @Published var pageBackgroundColor: UIColor?
     /// Last captured page preview, shown in the tab overview. May be dropped on a memory warning (regular tabs
     /// reload it from disk, see `BrowserTabManager.reloadMissingSnapshots()`).
     @Published var snapshot: UIImage?
@@ -616,6 +618,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if let shortcut = SearchShortcuts.shared.resolve(trimmed) {
             // `!bang` / custom search engine (`!w swift`, `yt cats`).
             targetURL = shortcut
+        } else if let hostWithPort = Self.schemelessHostURL(trimmed) {
+            // `localhost:8080/x`, `example.com:8443`: `URL(string:)` reads the host as a scheme ("localhost:").
+            targetURL = hostWithPort
         } else if let direct = URL(string: trimmed), let scheme = direct.scheme, !scheme.isEmpty {
             targetURL = direct
         } else if trimmed.contains("."), !trimmed.contains(" ") {
@@ -630,6 +635,22 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             isReplayingSavedAddress = false
             appLoad(targetURL)
         }
+    }
+
+    /// `host:port[/path]` or a bare `localhost[/path]` typed without a scheme → a web URL (plain HTTP for
+    /// `localhost` / `*.local`, HTTPS otherwise, like other scheme-less input). `nil` for anything else.
+    nonisolated static func schemelessHostURL(_ input: String) -> URL? {
+        guard !input.contains(" "), !input.contains("://") else { return nil }
+        let pattern = #"^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?([/?#].*)?$"#
+        guard let match = input.range(of: pattern, options: .regularExpression), match == input.startIndex..<input.endIndex
+        else { return nil }
+        let host = input.split(whereSeparator: { ":/?#".contains($0) }).first.map(String.init)?.lowercased() ?? ""
+        let hasPort = input.dropFirst(host.count).first == ":"
+        let isLocal = host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local")
+        // Only inputs `URL(string:)` gets wrong: a port, or a bare `localhost` (no dot, so it would be a search).
+        // A dot-less host with a port is a scheme (`tel:5551234`, `sms:12345`), not a host.
+        guard isLocal || (hasPort && host.contains(".")) else { return nil }
+        return URL(string: "\(isLocal ? "http" : "https")://\(input)")
     }
 
     /// A load the app (not the page) started; never treated as a page redirect.
@@ -1145,6 +1166,12 @@ extension BrowserTab: WKNavigationDelegate {
         // No preview here: one is taken when the tab is left, goes to sleep, or the Tab Switcher opens.
     }
 
+    /// Re-samples the page's background after something restyled it in place (Website Dark Mode toggled live).
+    func refreshPageBackgroundColor() {
+        guard let webView = loadedWebView else { return }
+        syncPageBackgroundColor(webView)
+    }
+
     private func syncPageBackgroundColor(_ webView: WKWebView) {
         let js = """
         (function(){
@@ -1176,6 +1203,7 @@ extension BrowserTab: WKNavigationDelegate {
                 webView.scrollView.backgroundColor = color
                 webView.underPageBackgroundColor = color
                 let isLight = luminance > 0.55
+                if let self, self.pageBackgroundColor != color { self.pageBackgroundColor = color }
                 if let self, self.isLightPageBackground != isLight { self.isLightPageBackground = isLight }
             }
         }

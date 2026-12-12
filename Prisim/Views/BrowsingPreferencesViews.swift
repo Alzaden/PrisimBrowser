@@ -377,7 +377,14 @@ struct ToolbarCustomizationView: View {
                 Section("More Buttons") {
                     ForEach(available) { action in
                         Button {
-                            actionsRaw = ToolbarConfiguration.encode(actions + [action])
+                            var updated = actions
+                            // In before Tabs while Tabs is the last button (its default spot), not after it.
+                            if updated.last?.isRequired == true {
+                                updated.insert(action, at: updated.count - 1)
+                            } else {
+                                updated.append(action)
+                            }
+                            actionsRaw = ToolbarConfiguration.encode(updated)
                         } label: {
                             HStack {
                                 Label(action.title, systemImage: action.systemImage)

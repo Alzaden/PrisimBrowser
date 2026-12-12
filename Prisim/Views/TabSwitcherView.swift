@@ -1367,10 +1367,15 @@ private struct TabCardView: View {
                     .foregroundColor(.secondary.opacity(0.7))
             }
         } else if let snapshot = tab.snapshot {
-            Image(uiImage: snapshot)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
+            // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
+            // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on
+            // cards narrower than the screen (iPhone Duo's cover display) and the left edge of Split View panes.
+            Color.clear.overlay(alignment: .topLeading) {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+            }
         } else {
             VStack(spacing: layout == .grid4 ? 4 : 8) {
                 SiteIconView(urlString: tab.urlString, title: tab.title, size: layout == .grid4 ? 28 : 56,
