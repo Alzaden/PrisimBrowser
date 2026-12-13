@@ -1168,6 +1168,9 @@ extension BrowserTab: WKNavigationDelegate {
             let pageTitle = webView.title ?? url
             onPageVisited?(pageTitle, url, isPrivate)
         }
+        #if DEBUG || PRISIM_BENCH
+        PerfBench.mark("first-page-finished")
+        #endif
         syncPageBackgroundColor(webView)
         if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
         // No preview here: one is taken when the tab is left, goes to sleep, or the Tab Switcher opens.
@@ -1952,7 +1955,13 @@ final class BrowserTabManager: ObservableObject {
     let sessionStore = TabSessionStore()
     /// Devices with about 3 GB of RAM or less (iPhone 8 Plus / X / XR, …): `physicalMemory` reports a little under
     /// the marketed size, so 3.5 GB separates them from 4 GB models.
-    static let isLowMemoryDevice = ProcessInfo.processInfo.physicalMemory <= 3_500_000_000
+    static let isLowMemoryDevice: Bool = {
+        #if DEBUG || PRISIM_BENCH
+        // `-AGSimulateLowMemory YES` (benchmarks): the ~3 GB budget on a Simulator / larger device.
+        if UserDefaults.standard.bool(forKey: "AGSimulateLowMemory") { return true }
+        #endif
+        return ProcessInfo.processInfo.physicalMemory <= 3_500_000_000
+    }()
     /// Most recently shown tabs (the visible one included) that keep a live web view; older ones sleep.
     /// 2 on ~3 GB devices, 4 on devices with 4 GB of RAM or less, 6 otherwise.
     static let liveTabLimit: Int = {
