@@ -802,6 +802,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         "ag_lockApp", "ag_lockPrivateTabs", enabledKey, shareConsentKey,
         "ag_dataSaverEnabled", "ag_dataSaverDisableJS", "ag_lowPowerModeEnabled", "ag_httpsOnly",
         "ag_proxyRelayEnabled", "ag_blockThirdPartyFonts", "ag_blockPingBeacons", "ag_allowExtensionsInPrivate",
+        "ag_splitViewEnabled",
     ]
 
     private static func featureFlagLines() -> [String] {

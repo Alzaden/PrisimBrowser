@@ -1781,7 +1781,7 @@ extension BrowserTab: WKUIDelegate {
             let openPrivate = UIAction(title: "Open in Private Tab", image: UIImage(systemName: "hand.raised")) { _ in
                 self?.tabManager?.openTab(url: url, isPrivate: true, openedBy: self)
             }
-            // Split View (Duo): the link opens in the other pane, next to this page (same browsing mode).
+            // Split View: the link opens in the other pane, next to this page (same browsing mode).
             let openSplit = UIAction(title: "Open in Split View", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
                 guard let self else { return }
                 self.tabManager?.openSplitViewWithNewTab(url: url, openedBy: self)
@@ -1797,7 +1797,10 @@ extension BrowserTab: WKUIDelegate {
             // WebKit's own copy writes to the regular (synced, non-expiring) pasteboard; ours replaces it.
             // Filtered recursively, since WebKit may group its actions in inline sub-menus.
             let webKitActions = Self.removingWebKitCopy(from: suggested)
-            var children: [UIMenuElement] = [openTab, openPrivate, openSplit, copy, openInApp]
+            // Settings → Customization → Split View off: no Split View entry.
+            var children: [UIMenuElement] = BrowsingPrefs.isSplitViewEnabled
+                ? [openTab, openPrivate, openSplit, copy, openInApp]
+                : [openTab, openPrivate, copy, openInApp]
             if !webKitActions.isEmpty {
                 children.append(UIMenu(title: "", options: .displayInline, children: webKitActions))
             }

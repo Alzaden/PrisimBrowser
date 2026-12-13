@@ -133,6 +133,7 @@ struct BrowserSettingsView: View {
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled = AppDefaults.bottomBarEnabled
     @AppStorage(AppDefaults.appearanceKey) private var appearance = AppDefaults.appearance.rawValue
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.defaultLayout.rawValue
+    @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.defaultEngine.rawValue
     @AppStorage("ag_startupBehavior") private var startupBehavior: String = "lastPage"
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
@@ -619,6 +620,18 @@ struct BrowserSettingsView: View {
                 settingLabel("Tab Layout", icon: "square.grid.2x2", tint: .orange)
             }
             .pickerStyle(.menu)
+
+            Toggle(isOn: $splitViewEnabled) {
+                settingLabel(
+                    "Split View",
+                    subtitle: "Show Split View buttons to browse two tabs at once.",
+                    icon: "rectangle.split.2x1",
+                    tint: .indigo
+                )
+            }
+            .onChange(of: splitViewEnabled) { enabled in
+                if !enabled, tabManager.isSplitViewActive { tabManager.closeSplitView() }
+            }
         } header: {
             Text("Layout")
         } footer: {

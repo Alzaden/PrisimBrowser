@@ -54,6 +54,7 @@ struct TopBarView: View {
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
     @AppStorage(BrowsingPrefs.showFullURLsKey) private var showFullURLs = false
+    @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
     @AppStorage(BrowsingPrefs.showUnicodeDomainsKey) private var showUnicodeDomains = false
     @AppStorage(BrowsingPrefs.addressBarAutocorrectKey) private var addressBarAutocorrect = false
     @AppStorage(ToolbarConfiguration.storageKey) private var toolbarActionsRaw = ToolbarConfiguration.defaultRawValue
@@ -403,12 +404,12 @@ struct TopBarView: View {
         }
     }
 
-    /// Open Split View (Duo) / Exit Split View.
+    /// Open Split View / Exit Split View (Open only while Settings → Customization → Split View is on).
     @ViewBuilder
     private var splitViewButton: some View {
-        if let onToggleSplitView {
+        if let onToggleSplitView, splitViewEnabled || isSplitViewActive {
             Button(action: onToggleSplitView) {
-                Label(isSplitViewActive ? "Exit Split View" : "Open Split View (Duo)",
+                Label(isSplitViewActive ? "Exit Split View" : "Open Split View",
                       systemImage: splitSideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
             }
         }
