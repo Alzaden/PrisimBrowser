@@ -49,8 +49,8 @@ struct TopBarView: View {
     var onTabSwipeChanged: (CGFloat) -> Void = { _ in }
     /// Bottom glass bar only: the drag ended (translation, predicted end translation).
     var onTabSwipeEnded: (CGFloat, CGFloat) -> Void = { _, _ in }
-    /// Bottom glass bar only: how far the capsule currently follows a tab-switch swipe.
-    var addressSwipeOffset: CGFloat = 0
+    /// Bottom glass bar only: the live tab-switch swipe the capsule follows (observed by the capsule's offset alone).
+    var tabSwipeState: TabSwipeState? = nil
     /// Page Tools → Hide Distracting Items.
     var onHideDistractingItems: () -> Void = {}
     /// Toolbar / Bookmarks menu → Reading List.
@@ -459,7 +459,7 @@ struct TopBarView: View {
         }
         .liquidGlass(.capsule)
         // Follows a tab-switch swipe (the page slides with it in `BrowserView`).
-        .offset(x: addressSwipeOffset)
+        .modifier(TabSwipeCapsuleOffset(state: tabSwipeState ?? .resting))
         // Safari gestures on the address bar: drag sideways to slide between tabs (live, rubber-banded at the ends),
         // swipe up for the tab overview. Global space, since the capsule itself moves with the finger.
         .simultaneousGesture(

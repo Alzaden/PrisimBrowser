@@ -15,8 +15,11 @@ struct BookmarkItem: Identifiable, Codable, Equatable {
 @MainActor
 final class BookmarksManager: ObservableObject {
     @Published var bookmarks: [BookmarkItem] = [] {
-        didSet { save() }
+        didSet { if !isRestoring { save() } }
     }
+    /// True while `load()` assigns what it just read: writing it straight back (JSON encode + UserDefaults write on
+    /// the main thread during launch) is wasted work.
+    private var isRestoring = false
 
     private static let storageKey = "ag_bookmarks_v1"
     private static let seededKey = "ag_bookmarks_seeded_v1"
@@ -76,7 +79,9 @@ final class BookmarksManager: ObservableObject {
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([BookmarkItem].self, from: data) {
+            isRestoring = true
             bookmarks = decoded
+            isRestoring = false
         }
         if !defaults.bool(forKey: Self.seededKey) {
             defaults.set(true, forKey: Self.seededKey)
@@ -138,8 +143,10 @@ final class HistoryManager: ObservableObject {
     /// updates while browsing costs one JSON encode + write instead of one per change. User deletions and the app
     /// going to the background (or terminating) write immediately.
     @Published var entries: [HistoryEntry] = [] {
-        didSet { scheduleSave() }
+        didSet { if !isRestoring { scheduleSave() } }
     }
+    /// True while `load()` assigns the saved history (re-saving it 2 s into launch would only rewrite the same data).
+    private var isRestoring = false
 
     private static let saveDelay: UInt64 = 2_000_000_000 // 2 s
     private var pendingSave: Task<Void, Never>?
@@ -325,7 +332,9 @@ final class HistoryManager: ObservableObject {
     private func load() {
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            isRestoring = true
             entries = decoded
+            isRestoring = false
         }
     }
 
@@ -347,8 +356,10 @@ struct PromptMacro: Identifiable, Codable, Equatable {
 @MainActor
 final class PromptMacroManager: ObservableObject {
     @Published var macros: [PromptMacro] = [] {
-        didSet { save() }
+        didSet { if !isRestoring { save() } }
     }
+    /// True while `load()` assigns the saved macros (no need to write them straight back at launch).
+    private var isRestoring = false
 
     private static let storageKey = "ag_prompt_macros_v1"
     private static let seededKey = "ag_prompt_macros_seeded_v1"
@@ -376,7 +387,9 @@ final class PromptMacroManager: ObservableObject {
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([PromptMacro].self, from: data) {
+            isRestoring = true
             macros = decoded
+            isRestoring = false
         }
         if !defaults.bool(forKey: Self.seededKey) {
             defaults.set(true, forKey: Self.seededKey)
@@ -453,18 +466,18 @@ final class BiometricAuthManager: ObservableObject {
 
     /// Re-arms the Private Browsing lock.
     func lock() {
-        isPrivateUnlocked = false
+        if isPrivateUnlocked { isPrivateUnlocked = false }
     }
 
     /// Re-arms the whole-app lock (and the Private Browsing lock with it).
     func lockApp() {
-        isAppUnlocked = false
-        isPrivateUnlocked = false
+        if isAppUnlocked { isAppUnlocked = false }
+        if isPrivateUnlocked { isPrivateUnlocked = false }
     }
 
     /// The user just turned "Lock Prisim" on from inside the unlocked app: don't lock them out mid-session.
     func markAppUnlocked() {
-        isAppUnlocked = true
+        if !isAppUnlocked { isAppUnlocked = true }
     }
 
     /// Both lock settings were turned off: drop any stale locked state and error so no lock screen can linger.
@@ -520,17 +533,19 @@ struct SitePermissionConfig: Codable, Equatable, Identifiable {
 @MainActor
 final class SiteSettingsManager: ObservableObject {
     @Published var siteConfigs: [String: SitePermissionConfig] = [:] {
-        didSet { save() }
+        didSet { if !isRestoring { save() } }
     }
     @Published var defaultCamera: SitePermissionState = .ask {
-        didSet { saveDefaults() }
+        didSet { if !isRestoring { saveDefaults() } }
     }
     @Published var defaultMicrophone: SitePermissionState = .ask {
-        didSet { saveDefaults() }
+        didSet { if !isRestoring { saveDefaults() } }
     }
     @Published var defaultPopups: SitePermissionState = .allow {
-        didSet { saveDefaults() }
+        didSet { if !isRestoring { saveDefaults() } }
     }
+    /// True while `load()` assigns the saved settings (they'd otherwise be encoded and written back at launch).
+    private var isRestoring = false
 
     /// Site settings changed from Private tabs: kept in memory only (never written to UserDefaults)
     /// and dropped when the last Private tab closes. They take precedence inside Private tabs.
@@ -658,6 +673,8 @@ final class SiteSettingsManager: ObservableObject {
     }
 
     private func load() {
+        isRestoring = true
+        defer { isRestoring = false }
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([String: SitePermissionConfig].self, from: data) {
             siteConfigs = decoded

@@ -279,10 +279,13 @@ struct BrowserView: View {
     }
 
     @State private var bottomChromeHeight: CGFloat = 100
-    /// Live horizontal offset of the page while the address capsule is dragged to switch tabs (Safari iOS 26).
-    @State private var tabSwipeOffset: CGFloat = 0
-    /// The capsule's own (smaller) slide during a tab swipe.
-    @State private var capsuleSwipeOffset: CGFloat = 0
+    /// Live offsets of a tab swipe (the address capsule dragged sideways, Safari iOS 26). They change on every frame
+    /// of the drag, so they live in `TabSwipeState`, which only the sliding layers observe: this view (and the whole
+    /// `TopBarView`) isn't re-evaluated per frame. Owned here but not observed (`UnobservedOwner`).
+    @StateObject private var tabSwipeOwner = UnobservedOwner(TabSwipeState())
+    private var tabSwipe: TabSwipeState { tabSwipeOwner.object }
+    /// True while a tab swipe has moved the page; flips only when a swipe starts and when it ends.
+    @State private var isTabSwiping = false
     /// True from a committed tab swipe until its neighbour is swapped in. A new drag in that window is ignored:
     /// the pending swap would otherwise reset the offset (and jump the page) mid-drag.
     @State private var isCommittingTabSwipe = false
@@ -366,7 +369,7 @@ struct BrowserView: View {
             onExpand: { chrome.expandBars() },
             onTabSwipeChanged: { dx in tabSwipeChanged(dx) },
             onTabSwipeEnded: { dx, predicted in tabSwipeEnded(dx, predicted: predicted) },
-            addressSwipeOffset: part == .full ? capsuleSwipeOffset : 0,
+            tabSwipeState: part == .full ? tabSwipe : nil,
             onHideDistractingItems: {
                 if showFindInPage { closeFindInPage() }
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
@@ -579,27 +582,26 @@ struct BrowserView: View {
         guard toolbarSwipeEnabled, !isCommittingTabSwipe, !tabManager.isSplitViewActive else { return }
         let hasTarget = adjacentTab(swipeStep(for: dx)) != nil
         let offset = hasTarget ? dx : rubberBand(dx, limit: pageWidth * 0.5)
-        tabSwipeOffset = offset
-        capsuleSwipeOffset = max(-70, min(70, offset * 0.3))
+        tabSwipe.set(offset: offset, capsule: max(-70, min(70, offset * 0.3)))
+        if isTabSwiping != (offset != 0) { isTabSwiping = offset != 0 }
     }
 
     private func tabSwipeEnded(_ dx: CGFloat, predicted: CGFloat) {
-        guard toolbarSwipeEnabled || tabSwipeOffset != 0, !isCommittingTabSwipe else { return }
-        guard tabSwipeOffset != 0 || !tabManager.isSplitViewActive else { return }
+        guard toolbarSwipeEnabled || tabSwipe.offset != 0, !isCommittingTabSwipe else { return }
+        guard tabSwipe.offset != 0 || !tabManager.isSplitViewActive else { return }
         let step = swipeStep(for: dx)
         let flung = abs(predicted) > pageWidth * 0.55 && (predicted < 0) == (dx < 0)
         guard let target = adjacentTab(step), abs(dx) > pageWidth * 0.33 || flung else {
             withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                tabSwipeOffset = 0
-                capsuleSwipeOffset = 0
+                tabSwipe.set(offset: 0, capsule: 0)
+                isTabSwiping = false
             }
             return
         }
         let direction: CGFloat = step == 1 ? -1 : 1
         isCommittingTabSwipe = true
         withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) {
-            tabSwipeOffset = direction * (pageWidth + Self.tabSwipeGap)
-            capsuleSwipeOffset = direction * 70
+            tabSwipe.set(offset: direction * (pageWidth + Self.tabSwipeGap), capsule: direction * 70)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
             // The neighbour's preview now fills the screen: swap in its live page without animation, then bring the
@@ -608,26 +610,24 @@ struct BrowserView: View {
             instant.disablesAnimations = true
             withTransaction(instant) {
                 tabManager.selectTab(target)
-                tabSwipeOffset = 0
-                capsuleSwipeOffset = -direction * 46
+                tabSwipe.set(offset: 0, capsule: -direction * 46)
+                isTabSwiping = false
             }
             isCommittingTabSwipe = false
             withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                capsuleSwipeOffset = 0
+                tabSwipe.set(offset: 0, capsule: 0)
             }
         }
     }
 
     /// The neighbouring tab's preview, sliding in beside the page during a tab swipe.
-    @ViewBuilder
     private var tabSwipeNeighbor: some View {
-        if tabSwipeOffset != 0, let neighbor = adjacentTab(swipeStep(for: tabSwipeOffset)) {
-            let side: CGFloat = tabSwipeOffset < 0 ? 1 : -1
-            TabSwipePreview(tab: neighbor)
-                .clipShape(RoundedRectangle(cornerRadius: Self.tabSwipeCornerRadius, style: .continuous))
-                .offset(x: tabSwipeOffset + side * (pageWidth + Self.tabSwipeGap))
-                .allowsHitTesting(false)
-        }
+        TabSwipeNeighborLayer(
+            state: tabSwipe,
+            spacing: pageWidth + Self.tabSwipeGap,
+            cornerRadius: Self.tabSwipeCornerRadius,
+            neighbor: { dx in adjacentTab(swipeStep(for: dx)) }
+        )
     }
 
     /// Focus Mode: once the bars collapse, the compact address strip goes too (only the page shows).
@@ -894,14 +894,14 @@ struct BrowserView: View {
                 let barRaised = bottomBarRidesKeyboard && keyboardUp
                 ZStack {
                     // Behind the sliding pages during a tab swipe.
-                    Color.black.opacity(tabSwipeOffset == 0 ? 0 : 0.92).ignoresSafeArea()
+                    Color.black.opacity(isTabSwiping ? 0.92 : 0).ignoresSafeArea()
                     tabSwipeNeighbor.ignoresSafeArea()
                     sideSafeAreaClear(webViews(topInset: proxy.safeAreaInsets.top,
                                                bottomInset: bottomChromeHeight),
                                       proxy, bottomInset: bottomChromeHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: tabSwipeOffset == 0 ? 0 : Self.tabSwipeCornerRadius,
+                        .clipShape(RoundedRectangle(cornerRadius: isTabSwiping ? Self.tabSwipeCornerRadius : 0,
                                                     style: .continuous))
-                        .offset(x: tabSwipeOffset)
+                        .modifier(TabSwipeSlide(state: tabSwipe))
                         .ignoresSafeArea()
                     privateLockOverlay.ignoresSafeArea().zIndex(20)
                     VStack(spacing: 0) {
@@ -1263,8 +1263,12 @@ struct BrowserView: View {
             // "Lock Prisim" / "Lock Private Tabs": ask right away on launch.
             promptAppUnlockIfNeeded()
             promptPrivateUnlockIfNeeded()
-            // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab.
-            WebViewPrewarmer.prewarm()
+            // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab, but
+            // only when no tab has a web view yet. The visible tab's own web view (mounted with the first frame) already
+            // starts them; a throwaway one would only add a WebContent process (memory, CPU) during the first page load.
+            if !tabManager.tabs.contains(where: { $0.liveWebView != nil }) {
+                WebViewPrewarmer.prewarm()
+            }
             // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
             if !diagnosticsPromptShown {
                 try? await Task.sleep(nanoseconds: 800_000_000)
@@ -2088,6 +2092,55 @@ private struct TabSwipePreview: View {
 final class UnobservedOwner<Object: AnyObject>: ObservableObject {
     let object: Object
     init(_ object: Object) { self.object = object }
+}
+
+/// Live offsets of a tab swipe (see `BrowserView.tabSwipeOwner`). Only writes values that changed.
+@MainActor
+final class TabSwipeState: ObservableObject {
+    /// The page's horizontal offset.
+    @Published private(set) var offset: CGFloat = 0
+    /// The address capsule's own (smaller) slide.
+    @Published private(set) var capsuleOffset: CGFloat = 0
+    /// Never moves: the capsule of the top layout's toolbar-only part, which doesn't follow tab swipes.
+    static let resting = TabSwipeState()
+
+    func set(offset: CGFloat, capsule: CGFloat) {
+        if self.offset != offset { self.offset = offset }
+        if capsuleOffset != capsule { capsuleOffset = capsule }
+    }
+}
+
+/// Slides the page with a tab swipe. A modifier observing `TabSwipeState` itself, so a drag frame re-evaluates only
+/// this (the page content it wraps is unchanged).
+struct TabSwipeSlide: ViewModifier {
+    @ObservedObject var state: TabSwipeState
+    func body(content: Content) -> some View { content.offset(x: state.offset) }
+}
+
+/// Slides the address capsule with a tab swipe (`TopBarView`), without re-evaluating the bar per frame.
+struct TabSwipeCapsuleOffset: ViewModifier {
+    @ObservedObject var state: TabSwipeState
+    func body(content: Content) -> some View { content.offset(x: state.capsuleOffset) }
+}
+
+/// The neighbouring tab's preview beside the sliding page; nothing while no swipe is in progress.
+private struct TabSwipeNeighborLayer: View {
+    @ObservedObject var state: TabSwipeState
+    /// Page width plus the gap between the pages.
+    let spacing: CGFloat
+    let cornerRadius: CGFloat
+    /// The tab revealed by a swipe of this offset (nil at either end of the tab list).
+    let neighbor: (CGFloat) -> BrowserTab?
+
+    var body: some View {
+        if state.offset != 0, let tab = neighbor(state.offset) {
+            let side: CGFloat = state.offset < 0 ? 1 : -1
+            TabSwipePreview(tab: tab)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .offset(x: state.offset + side * spacing)
+                .allowsHitTesting(false)
+        }
+    }
 }
 
 /// Diagnostics sharing prompt + update prompt alerts for `BrowserView`.
