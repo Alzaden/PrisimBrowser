@@ -156,6 +156,8 @@ enum HideDistractingItems {
         place();
       }
 
+      function clickable() {}
+
       function swallow(e) {
         if (!active || isOurs(e)) return;
         e.stopImmediatePropagation();
@@ -194,6 +196,10 @@ enum HideDistractingItems {
         (document.head || document.documentElement).appendChild(style);
         document.documentElement.classList.add('prisim-hiding');
         window.addEventListener('click', onClick, true);
+        // iOS only sends taps as clicks to "clickable" nodes: a click listener on `window` (not a node) and the
+        // `cursor: pointer` above don't count, so on pages without click handlers of their own a tap did nothing.
+        // A listener on the document makes every element clickable; `onClick` on `window` still runs first.
+        document.addEventListener('click', clickable, true);
         events.forEach(function (t) { window.addEventListener(t, swallow, { capture: true, passive: true }); });
         if (!raf) raf = requestAnimationFrame(loop);
         post();
@@ -203,6 +209,7 @@ enum HideDistractingItems {
         active = false; selected = null;
         if (raf) { cancelAnimationFrame(raf); raf = 0; }
         window.removeEventListener('click', onClick, true);
+        document.removeEventListener('click', clickable, true);
         events.forEach(function (t) { window.removeEventListener(t, swallow, { capture: true, passive: true }); });
         document.documentElement.classList.remove('prisim-hiding');
         if (host && host.parentNode) host.parentNode.removeChild(host);

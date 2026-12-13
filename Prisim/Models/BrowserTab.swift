@@ -387,6 +387,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         UserDefaults.standard.object(forKey: allowsLinkPreviewKey) as? Bool ?? true
     }
     var onPageVisited: ((String, String, Bool) -> Void)?
+    /// (title, url, isPrivate): the page's title arrived or changed after it finished loading.
+    var onPageTitleChanged: ((String, String, Bool) -> Void)?
     weak var downloadManager: DownloadManager?
     weak var siteSettingsManager: SiteSettingsManager?
 
@@ -564,6 +566,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     let t = wv.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let newTitle = t.isEmpty ? (wv.url?.host ?? (self.isPrivate ? "Private Tab" : "New Tab")) : t
                     if self.title != newTitle { self.title = newTitle }
+                    // `didFinish` records the visit with whatever title WebKit had then, often none yet (the
+                    // History entry fell back to the host name); a title set later updates that entry.
+                    if !t.isEmpty, !self.navigationInFlight, let url = wv.url?.absoluteString {
+                        self.onPageTitleChanged?(t, url, self.isPrivate)
+                    }
                 }
             },
             webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
