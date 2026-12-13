@@ -2338,7 +2338,7 @@ final class BrowserTabManager: ObservableObject {
     /// `liveTabLimit`, puts every other tab to sleep.
     private func activateSplitPane(_ pane: SplitPane) {
         guard let id = tabID(for: pane) else { return }
-        focusedSplitPane = pane
+        if focusedSplitPane != pane { focusedSplitPane = pane }
         if activeTabID != id { activeTabID = id }
         enforceSplitResidency()
     }

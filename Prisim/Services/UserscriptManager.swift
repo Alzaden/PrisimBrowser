@@ -18,10 +18,15 @@ final class UserscriptManager: ObservableObject {
     @Published var scripts: [UserscriptItem] = [] {
         didSet {
             cachedWKUserScripts = nil
+            guard !isRestoring else { return }
             saveScripts()
             scheduleChangeNotification()
         }
     }
+
+    /// True while `loadScripts()` assigns the saved list. Launch then neither writes it back nor fires
+    /// `onScriptsChanged` (which re-attached every tab's rule lists and scripts during the first page load).
+    private var isRestoring = false
 
     /// `buildWKUserScripts()` result, reused until the script list changes (wrapping parses every header).
     private var cachedWKUserScripts: [WKUserScript]?
@@ -112,7 +117,9 @@ final class UserscriptManager: ObservableObject {
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([UserscriptItem].self, from: data) {
+            isRestoring = true
             self.scripts = decoded
+            isRestoring = false
         }
     }
 

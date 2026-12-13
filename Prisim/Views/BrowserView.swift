@@ -1153,8 +1153,12 @@ struct BrowserView: View {
             // "Lock Prisim" / "Lock Private Tabs": ask right away on launch.
             promptAppUnlockIfNeeded()
             promptPrivateUnlockIfNeeded()
-            // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab.
-            WebViewPrewarmer.prewarm()
+            // Right after the first frame: one blank web view warms WebKit's processes for the first page / new tab, but
+            // only when no tab has a web view yet. The visible tab's own web view (mounted with the first frame) already
+            // starts them; a throwaway one would only add a WebContent process (memory, CPU) during the first page load.
+            if !tabManager.tabs.contains(where: { $0.liveWebView != nil }) {
+                WebViewPrewarmer.prewarm()
+            }
             // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
             if !diagnosticsPromptShown {
                 try? await Task.sleep(nanoseconds: 800_000_000)
