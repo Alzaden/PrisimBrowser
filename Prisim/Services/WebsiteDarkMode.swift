@@ -170,11 +170,24 @@ final class WebsiteDarkMode: ObservableObject {
     /// Applies the current choice to `tab` if a live change happened while it was in the background.
     func applyPendingLiveUpdate(to tab: BrowserTab) {
         guard tabsNeedingLiveUpdate.remove(tab.id) != nil else { return }
-        applyLive(to: tab.webView)
+        applyLive(to: tab)
+    }
+
+    /// Applies the current choice to `tab`'s loaded page, then re-samples its background (side safe-area strips,
+    /// status bar style), which Dark Reader has just changed.
+    func applyLive(to tab: BrowserTab) {
+        applyLive(to: tab.webView) { [weak tab] in
+            tab?.refreshPageBackgroundColor()
+            // Dark Reader restyles again once it has fetched cross-origin stylesheets.
+            Task { @MainActor [weak tab] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                tab?.refreshPageBackgroundColor()
+            }
+        }
     }
 
     /// Applies the current choice to a loaded page without reloading it.
-    func applyLive(to webView: WKWebView) {
+    func applyLive(to webView: WKWebView, completion: (@MainActor () -> Void)? = nil) {
         guard Self.isAvailable,
               let url = webView.url,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
@@ -185,6 +198,8 @@ final class WebsiteDarkMode: ObservableObject {
             script = Self.disableScript
         }
         guard let script else { return }
-        webView.evaluateJavaScript(script, in: nil, in: Self.world, completionHandler: nil)
+        webView.evaluateJavaScript(script, in: nil, in: Self.world) { _ in
+            Task { @MainActor in completion?() }
+        }
     }
 }

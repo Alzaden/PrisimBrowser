@@ -94,7 +94,12 @@ struct TaskManagerView: View {
     }
 
     private var sleepableTabs: [BrowserTab] {
-        tabManager.tabs.filter { !$0.isSleeping && $0.id != tabManager.activeTabID }
+        // On-screen tabs (the active tab and both Split View panes) never sleep; `BrowserTab.sleep()` ignores them.
+        tabManager.tabs.filter { !$0.isSleeping && !isOnScreen($0) }
+    }
+
+    private func isOnScreen(_ tab: BrowserTab) -> Bool {
+        tab.id == tabManager.activeTabID || tabManager.isInSplitPair(tab.id)
     }
 
     private var overviewSection: some View {
@@ -150,6 +155,8 @@ struct TaskManagerView: View {
 
     private func tabRow(_ tab: BrowserTab) -> some View {
         let isActive = tab.id == tabManager.activeTabID
+        // Sleep / Wake isn't offered for a tab on screen (the active tab or a Split View pane).
+        let canSleep = !isOnScreen(tab)
         let masked = tab.isPrivate && hidePrivateContent
         let titleText = masked ? "Private Tab" : (tab.title.isEmpty ? "New Tab" : tab.title)
         let detailText = masked ? "Locked" : (URL(string: tab.urlString)?.host ?? tab.urlString)
@@ -199,7 +206,7 @@ struct TaskManagerView: View {
             }
             .buttonStyle(.plain)
 
-            if !isActive {
+            if canSleep {
                 Button {
                     if tab.isSleeping {
                         tab.wake()
@@ -246,7 +253,7 @@ struct TaskManagerView: View {
             } label: {
                 Label("Switch to Tab", systemImage: "arrow.right.circle")
             }
-            if !isActive {
+            if canSleep {
                 Button {
                     if tab.isSleeping { tab.wake() } else { tab.sleep() }
                 } label: {

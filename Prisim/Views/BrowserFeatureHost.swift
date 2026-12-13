@@ -94,7 +94,7 @@ struct BrowserFeatureHost: View {
         contentBlocker.invalidateAll()
         contentBlocker.onSettingsChanged?()
         let active = tabManager.activeTab
-        WebsiteDarkMode.shared.applyLive(to: active.webView)
+        WebsiteDarkMode.shared.applyLive(to: active)
         WebsiteDarkMode.shared.markNeedsLiveUpdate(tabManager.tabs.filter { $0.id != active.id }.map(\.id))
     }
 }

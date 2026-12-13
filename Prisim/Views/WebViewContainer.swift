@@ -37,14 +37,17 @@ struct WebViewContainer: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WebViewHostView {
         let container = WebViewHostView()
+        container.generation = WebViewHostView.nextGeneration()
         container.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        container.wantedWebView = webView
         container.host(webView)
         return container
     }
 
     func updateUIView(_ container: WebViewHostView, context: Context) {
-        if webView.superview !== container {
+        container.wantedWebView = webView
+        if webView.superview !== container, container.mayTake(webView) {
             container.host(webView)
         }
         container.onPullToRefresh = onPullToRefresh
@@ -57,6 +60,7 @@ struct WebViewContainer: UIViewRepresentable {
     static func dismantleUIView(_ container: WebViewHostView, coordinator: ()) {
         // Only drops this container's own control: a newer container may already host the same web view.
         container.tearDownPullToRefresh()
+        container.releaseWebView()
     }
 }
 
@@ -66,6 +70,50 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     static let pullToRefreshDefault = true
 
     private weak var webView: WKWebView?
+
+    // MARK: Ownership while SwiftUI swaps layouts
+    //
+    // Entering / leaving fullscreen or swapping Split View panes briefly keeps the outgoing and incoming containers
+    // alive together, both wanting the same web view. If each simply took it whenever it wasn't its subview, every
+    // re-host would trigger a layout pass that updated the other, which took it back: a layout feedback loop
+    // ("Observation tracking feedback loop detected"); and an outgoing container that took the web view back just
+    // before SwiftUI removed it left the page blank (switching the address bar between top and bottom in Split View).
+    // So a container only takes a web view that its current host no longer wants, or from an older container, and one
+    // that lets go of a web view another container wants (or is dismantled holding it) hands it over at once.
+
+    /// Creation order, set by `WebViewContainer.makeUIView`: when two live containers want one web view, the newer
+    /// one (the layout SwiftUI is moving to) keeps it.
+    var generation = 0
+    private static var generationCounter = 0
+    static func nextGeneration() -> Int {
+        generationCounter += 1
+        return generationCounter
+    }
+
+    /// The web view SwiftUI currently asks this container to show (nil once dismantled).
+    weak var wantedWebView: WKWebView?
+    private static let liveContainers = NSHashTable<WebViewHostView>.weakObjects()
+
+    func mayTake(_ webView: WKWebView) -> Bool {
+        guard let owner = webView.superview as? WebViewHostView, owner !== self else { return true }
+        return owner.wantedWebView !== webView || generation > owner.generation
+    }
+
+    /// Dismantled: stop wanting the web view and pass it to another container that does.
+    func releaseWebView() {
+        wantedWebView = nil
+        guard let webView, webView.superview === self else { return }
+        Self.handOff(webView, from: self)
+    }
+
+    /// Gives `webView` to the newest container that wants it, if any.
+    private static func handOff(_ webView: WKWebView, from previousHost: WebViewHostView) {
+        let next = liveContainers.allObjects
+            .filter { $0 !== previousHost && $0.wantedWebView === webView }
+            .max { $0.generation < $1.generation }
+        next?.host(webView)
+    }
+
     private var top: CGFloat = 0
     private var bottom: CGFloat = 0
 
@@ -101,9 +149,14 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
 
     func host(_ webView: WKWebView) {
         // A tab that went to sleep hands over a new web view instance; drop the old one if it's still here.
+        Self.liveContainers.add(self)
+        var dropped: WKWebView?
         if let previous = self.webView, previous !== webView {
             detachRefreshControl(from: previous)
-            if previous.superview === self { previous.removeFromSuperview() }
+            if previous.superview === self {
+                previous.removeFromSuperview()
+                dropped = previous
+            }
         }
         webView.removeFromSuperview()
         webView.autoresizingMask = []
@@ -113,6 +166,8 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         addSubview(webView)
         syncRefreshControl()
         setNeedsLayout()
+        // Split View swap: the web view this container just let go of goes straight to the pane that wants it now.
+        if let dropped { Self.handOff(dropped, from: self) }
     }
 
     // MARK: - Touch down (Split View pane focus)

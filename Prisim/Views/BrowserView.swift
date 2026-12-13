@@ -462,10 +462,15 @@ struct BrowserView: View {
                 guard tabManager.activeTabID != tab.id else { return }
                 DispatchQueue.main.async { focusSplitPane(pane) }
             }
+            // The SwiftUI overlays below are keyed by tab: Swap Panes then rebuilds them for the tab now in this slot
+            // instead of reusing the other tab's (the Start Page kept the other slot's stale, much narrower layout).
+            // The web view container is deliberately not keyed: two live containers for one `WKWebView` would keep
+            // taking it from each other (a layout feedback loop and a blank pane after a few swaps).
             BrowserErrorPanelView(tab: tab)
                 .padding(.top, topInset)
                 .padding(.bottom, bottomInset)
                 .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
+                .id(tab.id)
             ClassicFavoritesStartView(
                 tab: tab,
                 bookmarksManager: bookmarksManager,
@@ -473,6 +478,7 @@ struct BrowserView: View {
                 bottomInset: bottomInset
             )
             .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
+            .id(tab.id)
         }
     }
 
@@ -591,12 +597,29 @@ struct BrowserView: View {
     /// Fullscreen: the page alone, with a small exit pill and edge-swipe strips.
     private func fullscreenLayout(_ proxy: GeometryProxy) -> some View {
         ZStack {
-            webViews(topInset: proxy.safeAreaInsets.top, bottomInset: 0)
+            sideSafeAreaClear(webViews(topInset: proxy.safeAreaInsets.top, bottomInset: 0), proxy, bottomInset: 0)
                 .ignoresSafeArea()
             privateLockOverlay.ignoresSafeArea().zIndex(20)
             FullscreenExitControls { chrome.exitFullscreen() }
                 .zIndex(50)
         }
+    }
+
+    /// Side safe areas (landscape notch, iPhone Duo's status column) stay clear of the page, as in Safari and the
+    /// top-bar layout; the strips take the page's own background colour (per pane in Split View).
+    private func sideSafeAreaClear<Page: View>(_ page: Page, _ proxy: GeometryProxy,
+                                               bottomInset: CGFloat) -> some View {
+        page
+            .padding(.leading, proxy.safeAreaInsets.leading)
+            .padding(.trailing, proxy.safeAreaInsets.trailing)
+            .background(
+                PageSideFills(primary: tabManager.splitPrimaryTab ?? tabManager.activeTab,
+                              secondary: tabManager.splitSecondaryTab,
+                              ratio: tabManager.splitRatio,
+                              topInset: proxy.safeAreaInsets.top,
+                              bottomInset: bottomInset)
+                    .ignoresSafeArea()
+            )
     }
 
     @ViewBuilder
@@ -766,8 +789,9 @@ struct BrowserView: View {
                 let keyboardUp = proxy.safeAreaInsets.bottom > bottomHomeInset + 40
                 let barRaised = bottomBarRidesKeyboard && keyboardUp
                 ZStack {
-                    webViews(topInset: proxy.safeAreaInsets.top,
-                             bottomInset: bottomChromeHeight)
+                    sideSafeAreaClear(webViews(topInset: proxy.safeAreaInsets.top,
+                                               bottomInset: bottomChromeHeight),
+                                      proxy, bottomInset: bottomChromeHeight)
                         .ignoresSafeArea()
                     privateLockOverlay.ignoresSafeArea().zIndex(20)
                     VStack(spacing: 0) {
@@ -1265,12 +1289,15 @@ struct BrowserView: View {
         // `activeTab` is a nested ObservableObject, so observe its publisher directly
         // (an `.onChange(of: tabManager.activeTab.isLightPageBackground)` would never re-evaluate).
         // `@Published` emits before the property itself changes, so pass the new value through.
-        .onReceive(tabManager.activeTab.$isLightPageBackground.removeDuplicates()) { isLight in
+        .onReceive(statusBarTab.$isLightPageBackground.removeDuplicates()) { isLight in
             updateStatusBarStyle(isLightPage: isLight)
         }
-        .onReceive(tabManager.activeTab.$showsFavoritesPage.removeDuplicates()) { showsFavorites in
+        .onReceive(statusBarTab.$showsFavoritesPage.removeDuplicates()) { showsFavorites in
             updateStatusBarStyle(showsFavoritesPage: showsFavorites)
         }
+        // Stacked Split View: the status bar sits over the first pane, whichever pane has focus.
+        .onChange(of: tabManager.splitPrimaryTabID) { _ in updateStatusBarStyle() }
+        .onChange(of: isWideLayout) { _ in updateStatusBarStyle() }
         .onChange(of: bottomBarEnabled) { _ in
             isAddressBarFocused = false
             updateStatusBarStyle()
@@ -1376,18 +1403,25 @@ struct BrowserView: View {
         showBrowserSettings = true
     }
 
-    /// `isLightPage` / `showsFavoritesPage`: values just emitted by the active tab's `@Published` properties, which
+    /// The tab whose page is under the status bar: the first (top) pane in stacked Split View, else the active tab.
+    private var statusBarTab: BrowserTab {
+        if !isWideLayout, tabManager.isSplitViewActive, let top = tabManager.splitPrimaryTab { return top }
+        return tabManager.activeTab
+    }
+
+    /// `isLightPage` / `showsFavoritesPage`: values just emitted by `statusBarTab`'s `@Published` properties, which
     /// still hold the old value while their publishers fire.
     private func updateStatusBarStyle(isLightPage: Bool? = nil, showsFavoritesPage: Bool? = nil) {
-        let showsFavorites = showsFavoritesPage ?? tabManager.activeTab.showsFavoritesPage
+        let tab = statusBarTab
+        let showsFavorites = showsFavoritesPage ?? tab.showsFavoritesPage
         // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
         // Otherwise follow the system appearance.
         // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
         if bottomBarEnabled && !showTabSwitcher && showsFavorites {
             // The Favorites page follows the appearance (Private is always dark).
-            StatusBarStyleStore.shared.style = tabManager.activeTab.isPrivate ? .lightContent : .default
+            StatusBarStyleStore.shared.style = tab.isPrivate ? .lightContent : .default
         } else if bottomBarEnabled && !showTabSwitcher {
-            let isLight = isLightPage ?? tabManager.activeTab.isLightPageBackground
+            let isLight = isLightPage ?? tab.isLightPageBackground
             StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
         } else {
             StatusBarStyleStore.shared.style = .default
@@ -1752,6 +1786,55 @@ private struct BlockedRedirectBarView: View {
             .padding(.vertical, 7)
             .background(.bar)
             .overlay(Divider(), alignment: .bottom)
+        }
+    }
+}
+
+/// The side safe-area strips beside the page area. In Split View each strip follows the pane it borders: left /
+/// right panes side by side, and the same top / bottom split as `SplitDuoView` when the panes are stacked.
+private struct PageSideFills: View {
+    let primary: BrowserTab
+    let secondary: BrowserTab?
+    let ratio: CGFloat
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let secondary {
+                if geometry.size.width > geometry.size.height {
+                    HStack(spacing: 0) {
+                        PageSideFill(tab: primary)
+                        PageSideFill(tab: secondary)
+                    }
+                } else {
+                    let divider = SplitDuoView<EmptyView>.dividerThickness
+                    let usable = max(1, geometry.size.height - topInset - bottomInset - divider)
+                    VStack(spacing: 0) {
+                        PageSideFill(tab: primary)
+                            .frame(height: (topInset + usable * ratio + divider / 2).rounded())
+                        PageSideFill(tab: secondary)
+                    }
+                }
+            } else {
+                PageSideFill(tab: primary)
+            }
+        }
+    }
+}
+
+/// Fills a side safe-area strip with the page's background: the Favorites page's system background on the Favorites
+/// page, the sampled page colour otherwise (system background until the page has been sampled).
+private struct PageSideFill: View {
+    @ObservedObject var tab: BrowserTab
+
+    var body: some View {
+        if tab.showsFavoritesPage {
+            Color(.systemBackground)
+        } else if let color = tab.pageBackgroundColor {
+            Color(color)
+        } else {
+            Color(.systemBackground)
         }
     }
 }

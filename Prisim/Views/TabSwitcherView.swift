@@ -647,10 +647,15 @@ private struct TabCardView: View {
                 .font(.system(size: 28))
                 .foregroundColor(.secondary)
         } else if let snapshot = tab.snapshot {
-            Image(uiImage: snapshot)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
+            // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
+            // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on
+            // cards narrower than the screen (iPhone Duo's cover display) and the left edge of Split View panes.
+            Color.clear.overlay(alignment: .topLeading) {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+            }
         } else {
             VStack(spacing: layout == .grid4 ? 4 : 8) {
                 Text(String((hostLabel.isEmpty ? tab.title : hostLabel).prefix(1)).uppercased())
