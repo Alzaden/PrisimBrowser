@@ -27,6 +27,9 @@ enum BrowsingPrefs {
     static let edgeSwipeKey = "ag_gestureEdgeSwipe"
     static let pinchForTabsKey = "ag_gesturePinchTabs"
 
+    // Split View
+    static let splitViewEnabledKey = "ag_splitViewEnabled"
+
     private static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? value
     }
@@ -42,6 +45,30 @@ enum BrowsingPrefs {
     static var shakeToUndoCloseTab: Bool { bool(shakeToUndoCloseTabKey, default: true) }
     static var toolbarSwipeEnabled: Bool { bool(toolbarSwipeKey, default: true) }
     static var edgeSwipeEnabled: Bool { bool(edgeSwipeKey, default: true) }
+
+    /// Settings → Customization → Split View: shows the Split View buttons (page / tabs / link / tab overview
+    /// menus). Until the user toggles it, it is on only on iPhone Duo, whose wide inner display suits two panes.
+    static var isSplitViewEnabled: Bool { bool(splitViewEnabledKey, default: defaultSplitViewEnabled) }
+    static let defaultSplitViewEnabled: Bool = isIPhoneDuo
+
+    /// iPhone Duo's model identifier (`iPhone19,4`, from the Simulator's device profile).
+    private static let iPhoneDuoModelIdentifiers: Set<String> = ["iPhone19,4"]
+
+    /// Whether this is an iPhone Duo: the hardware model identifier (on the Simulator, the simulated model's,
+    /// since `utsname` reports the Mac there), or the Simulator's device name as a fallback.
+    static let isIPhoneDuo: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        if let simulatedModel = environment["SIMULATOR_MODEL_IDENTIFIER"] {
+            return iPhoneDuoModelIdentifiers.contains(simulatedModel)
+                || (environment["SIMULATOR_DEVICE_NAME"] ?? "").localizedCaseInsensitiveContains("iPhone Duo")
+        }
+        var info = utsname()
+        uname(&info)
+        let machine = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        return iPhoneDuoModelIdentifiers.contains(machine)
+    }()
 
     /// Low Power Mode: background tabs untouched for this long are put to sleep (with a preview).
     static let lowPowerIdleInterval: TimeInterval = 1_800

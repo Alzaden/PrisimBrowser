@@ -49,6 +49,7 @@ struct TabsButtonMenuContent: View {
     var isSplitViewActive: Bool = false
     var splitSideBySide: Bool = false
     var onToggleSplitView: (() -> Void)? = nil
+    @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
 
     private var active: BrowserTab { tabManager.activeTab }
     private var currentSpace: TabSpace { active.space }
@@ -71,9 +72,9 @@ struct TabsButtonMenuContent: View {
             } label: {
                 Label("Close This Tab", systemImage: "xmark")
             }
-            if let onToggleSplitView {
+            if let onToggleSplitView, splitViewEnabled || isSplitViewActive {
                 Button(action: onToggleSplitView) {
-                    Label(isSplitViewActive ? "Exit Split View" : "Open Split View (Duo)",
+                    Label(isSplitViewActive ? "Exit Split View" : "Open Split View",
                           systemImage: splitSideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
                 }
             }

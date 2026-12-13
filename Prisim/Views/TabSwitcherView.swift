@@ -37,6 +37,7 @@ struct TabSwitcherView: View {
     /// Settings → Tabs & Gestures → Tabs Start from Bottom: the grid sits against the toolbar (newest tabs within
     /// thumb reach) and opens scrolled to the bottom.
     @AppStorage(BrowsingPrefs.tabsStartFromBottomKey) private var tabsStartFromBottom = false
+    @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
 
     // Search Tabs
     @State private var isSearching = false
@@ -207,10 +208,11 @@ struct TabSwitcherView: View {
         }
     }
 
-    /// "Pair in Split View": the tab joins the visible tab (same browsing mode) in Duo, and the overview closes.
-    /// Nil for the visible tab itself and for tabs already on screen in Split View.
+    /// "Pair in Split View": the tab joins the visible tab (same browsing mode) in Split View, and the overview
+    /// closes. Nil for the visible tab itself, for tabs already on screen in Split View, and while Settings →
+    /// Customization → Split View is off.
     private func splitPairing(for tab: BrowserTab) -> (() -> Void)? {
-        guard tab.id != tabManager.activeTabID, !tabManager.isInSplitPair(tab.id),
+        guard splitViewEnabled, tab.id != tabManager.activeTabID, !tabManager.isInSplitPair(tab.id),
               tab.space == tabManager.activeTab.space else { return nil }
         return {
             if tabManager.openSplitView(with: tab.id) { dismiss() }
@@ -1087,7 +1089,7 @@ private struct TabCardView: View {
     let onClose: () -> Void
     /// Pin / unpin to Essentials; nil for Private tabs (they're never pinned or saved).
     var onToggleEssential: (() -> Void)? = nil
-    /// Shown on screen in Split View right now (Duo badge).
+    /// Shown on screen in Split View right now (Split badge).
     var isPairedInSplit: Bool = false
     /// Pair in Split View with the visible tab; nil when not offered.
     var onPairInSplit: (() -> Void)? = nil
@@ -1331,7 +1333,7 @@ private struct TabCardView: View {
         HStack(spacing: 3) {
             Image(systemName: "rectangle.split.1x2.fill")
                 .font(.system(size: layout == .grid4 ? 7 : 9, weight: .bold))
-            Text("Duo")
+            Text("Split")
                 .font(.system(size: layout == .grid4 ? 8 : 11, weight: .bold))
         }
         .foregroundColor(.white)
