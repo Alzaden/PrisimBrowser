@@ -947,6 +947,9 @@ final class ContentBlockerManager: ObservableObject {
             "Filter lists ready: \(requiredLists.map(\.rawValue).joined(separator: ", ")) (\(Int(Date().timeIntervalSince(createdAt) * 1000)) ms after launch)",
             category: "ContentBlocker"
         )
+        #if DEBUG || PRISIM_BENCH
+        PerfBench.mark("filter-lists-ready")
+        #endif
         removeStaleRuleListsIfNeeded()
     }
 

@@ -1144,6 +1144,9 @@ struct BrowserView: View {
         }
         .modifier(diagnosticsAndUpdateAlerts)
         .task {
+            #if DEBUG || PRISIM_BENCH
+            PerfBench.mark("first-frame")
+            #endif
             // Gap API bridge: extensions' `chrome.bookmarks` / `chrome.history` read Prisim's own stores.
             WebExtensionManager.shared.bookmarksManager = bookmarksManager
             WebExtensionManager.shared.historyManager = historyManager
@@ -1234,6 +1237,12 @@ struct BrowserView: View {
             if let url = UserDefaults.standard.string(forKey: "AGOpenURL"), !url.isEmpty {
                 tabManager.activeTab.navigate(to: url)
             }
+            #if DEBUG || PRISIM_BENCH
+            // `-AGSplitURL <url>` (benchmarks): opens Split View with that page in the second pane.
+            if let url = UserDefaults.standard.string(forKey: "AGSplitURL").flatMap(URL.init(string:)) {
+                tabManager.openSplitViewWithNewTab(url: url)
+            }
+            #endif
             // Launch argument `-AGOpenTabSwitcher YES` (used by scripts/build_and_verify.sh for screenshots).
             if UserDefaults.standard.bool(forKey: "AGOpenTabSwitcher") {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)

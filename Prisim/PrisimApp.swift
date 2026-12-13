@@ -107,3 +107,33 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
     }
 }
+
+#if DEBUG || PRISIM_BENCH
+import os
+
+/// Benchmark-only timing marks (Debug builds, or a Release build with `-D PRISIM_BENCH`; never in shipping IPAs).
+/// Times are measured from the kernel's process start time, so they include dyld and `main` setup. Read them with
+/// `log stream --predicate 'subsystem == "com.alzaden.prisim" AND category == "Bench"'`.
+enum PerfBench {
+    private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "Bench")
+    private static var marked = Set<String>()
+
+    /// Milliseconds since the process started.
+    static var msSinceProcessStart: Int {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return -1 }
+        let start = info.kp_proc.p_starttime
+        let started = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+        return Int((Date().timeIntervalSince1970 - started) * 1000)
+    }
+
+    /// Logs `name` once per launch.
+    @MainActor
+    static func mark(_ name: String) {
+        guard marked.insert(name).inserted else { return }
+        logger.notice("BENCH \(name, privacy: .public) \(msSinceProcessStart) ms")
+    }
+}
+#endif
