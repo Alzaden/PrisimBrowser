@@ -86,6 +86,21 @@ struct StorageAppDataView: View {
                     }
                 }
                 .disabled(isClearingCache)
+                // On the button, so the dialog (a popover on iOS 26+) points at it rather than the middle of the list.
+                .confirmationDialog("Clear Cache?", isPresented: $showClearCacheConfirmation, titleVisibility: .visible) {
+                    Button("Clear Cache", role: .destructive) {
+                        Task {
+                            isClearingCache = true
+                            await BrowsingDataCleaner.clearCacheKeepingLogins()
+                            isClearingCache = false
+                            withAnimation { cacheCleared = true }
+                            await measure()
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Pages may load a little slower the first time. Logins and site data are kept.")
+                }
 
                 Button {
                     guard let breakdown else { return }
@@ -118,20 +133,6 @@ struct StorageAppDataView: View {
             }
         }
         .task { await measure() }
-        .confirmationDialog("Clear Cache?", isPresented: $showClearCacheConfirmation, titleVisibility: .visible) {
-            Button("Clear Cache", role: .destructive) {
-                Task {
-                    isClearingCache = true
-                    await BrowsingDataCleaner.clearCacheKeepingLogins()
-                    isClearingCache = false
-                    withAnimation { cacheCleared = true }
-                    await measure()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Pages may load a little slower the first time. Logins and site data are kept.")
-        }
     }
 
     private func measure() async {
@@ -643,16 +644,17 @@ struct AppLinksSettingsView: View {
                     showResetConfirmation = true
                 }
                 .disabled(manager.allowedCount == 0)
+                // On the button, so the dialog (a popover on iOS 26+) points at it rather than the middle of the list.
+                .confirmationDialog("Reset Allowed Apps?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
+                    Button("Reset", role: .destructive) { manager.resetAllowedApps() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Sites and apps you chose to always allow will ask again (or follow the settings above).")
+                }
             }
         }
         .navigationTitle("App Links")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Reset Allowed Apps?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("Reset", role: .destructive) { manager.resetAllowedApps() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Sites and apps you chose to always allow will ask again (or follow the settings above).")
-        }
     }
 
     private var universalFooter: String {

@@ -775,7 +775,8 @@ struct SiteSettingsView: View {
             return !normalized.isEmpty && (normalized == name || normalized.hasSuffix("." + name) || name.hasSuffix("." + normalized))
         }
         let rawTypes = Set(matching.flatMap(\.dataTypes))
-        dataTypes = rawTypes.map { Self.friendlyDataType($0) }.sorted()
+        // Several WebKit types share a name (disk and memory cache are both "Cache").
+        dataTypes = Set(rawTypes.map { Self.friendlyDataType($0) }).sorted()
         isLoadingStorage = false
     }
 

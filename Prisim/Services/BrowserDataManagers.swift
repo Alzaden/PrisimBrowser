@@ -238,10 +238,25 @@ final class HistoryManager: ObservableObject {
         }
     }
 
+    /// Gives the latest visit to `urlString` the page's real title (it may arrive after the visit was recorded).
+    /// Never adds a visit: a title change alone (a page updating its own title) isn't one.
+    func updateTitle(_ title: String, urlString: String, isPrivate: Bool) {
+        guard !isPrivate else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty,
+              let index = entries.firstIndex(where: { $0.urlString == trimmed }),
+              entries[index].title != cleanTitle else { return }
+        entries[index].title = cleanTitle
+    }
+
     func recordVisit(title: String, urlString: String, isPrivate: Bool) {
         guard !isPrivate else { return }
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "about:blank" else { return }
+        // Offline Reading List / Downloads pages load from the app's own container: not a site visit, and the path
+        // (which changes with every reinstall) means nothing in History.
+        guard !trimmed.lowercased().hasPrefix("file:") else { return }
         pruneExpired()
 
         if let first = entries.first, first.urlString == trimmed {

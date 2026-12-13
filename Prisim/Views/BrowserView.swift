@@ -1440,6 +1440,11 @@ struct BrowserView: View {
                 historyManager?.recordVisit(title: title, urlString: url, isPrivate: isPrivate)
             }
         }
+        tab.onPageTitleChanged = { [weak historyManager = historyManager] title, url, isPrivate in
+            Task { @MainActor in
+                historyManager?.updateTitle(title, urlString: url, isPrivate: isPrivate)
+            }
+        }
     }
 
     /// The find scripts return a JSON string `{count, current}` where `current` is 1-based.
@@ -1528,6 +1533,7 @@ private struct FindInPageBarView: View {
     let onSearch: () -> Void
     let onStep: (Int) -> Void
     let onClose: () -> Void
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1536,6 +1542,13 @@ private struct FindInPageBarView: View {
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
                 TextField("Find in page...", text: $query)
+                    .focused($isFieldFocused)
+                    // Opened from the menu: ready to type, like Safari. Not when it's rebuilt with a search in
+                    // progress (layout change), so a dismissed keyboard doesn't come back.
+                    .onAppear {
+                        guard query.isEmpty else { return }
+                        DispatchQueue.main.async { isFieldFocused = true }
+                    }
                     .font(.system(size: 15))
                     .autocorrectionDisabled(true)
                     .textInputAutocapitalization(.never)

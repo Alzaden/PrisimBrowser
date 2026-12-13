@@ -204,9 +204,11 @@ struct TopBarView: View {
         .onChange(of: tab.urlString) { newValue in
             if !isURLFocused { urlInput = newValue }
         }
-        .onChange(of: tab.id) { _ in
+        // The action gets the tab now shown: one reading `tab` could still see the previous tab, leaving its address
+        // in the field (Show Keyboard on New Tab then opened the new tab's field with the old page's URL).
+        .onChange(of: ShownTab(tab)) { shown in
             isURLFocused = false
-            urlInput = tab.urlString
+            urlInput = shown.tab.urlString
         }
         // Instant lookups: warm the search engine's DNS / TLS connection as soon as the user starts typing.
         .onChange(of: isURLFocused) { focused in
@@ -967,4 +969,11 @@ struct AddressTextField: UIViewRepresentable {
             return UIMenu(children: [pasteAndGo] + suggestedActions)
         }
     }
+}
+
+/// Identifies the tab an address bar shows, carrying the tab itself so `onChange` actions can read the new one.
+private struct ShownTab: Equatable {
+    let tab: BrowserTab
+    init(_ tab: BrowserTab) { self.tab = tab }
+    static func == (lhs: ShownTab, rhs: ShownTab) -> Bool { lhs.tab.id == rhs.tab.id }
 }

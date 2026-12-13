@@ -163,6 +163,7 @@ private struct UserscriptEditorView: View {
                 Toggle("Enabled", isOn: $script.isEnabled)
                 TextField("Name", text: $script.name)
                 TextField("Match URL (e.g. https://krillion.io/*)", text: $script.matchPattern)
+                    .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                 Picker("Run At", selection: $script.runAt) {
@@ -172,11 +173,8 @@ private struct UserscriptEditorView: View {
             }
 
             Section("JavaScript") {
-                TextEditor(text: $script.code)
-                    .font(.system(size: 12, design: .monospaced))
+                CodeTextView(text: $script.code)
                     .frame(minHeight: 280)
-                    .autocorrectionDisabled(true)
-                    .textInputAutocapitalization(.never)
             }
         }
         .navigationTitle(script.name)
@@ -199,6 +197,7 @@ private struct NewUserscriptSheet: View {
                 Section("Metadata") {
                     TextField("Script Name", text: $name)
                     TextField("Match Pattern (e.g. https://example.com/*)", text: $matchPattern)
+                        .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
                     Picker("Run At", selection: $runAt) {
@@ -208,11 +207,8 @@ private struct NewUserscriptSheet: View {
                 }
 
                 Section("JavaScript") {
-                    TextEditor(text: $code)
-                        .font(.system(size: 12, design: .monospaced))
+                    CodeTextView(text: $code)
                         .frame(minHeight: 220)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
                 }
             }
             .navigationTitle("New Userscript")
@@ -229,6 +225,45 @@ private struct NewUserscriptSheet: View {
                     .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+        }
+    }
+}
+
+/// A plain-text code editor. SwiftUI's `TextEditor` keeps Smart Punctuation on (`autocorrectionDisabled` doesn't
+/// turn it off), so typing ' or " inserted curly quotes and the script failed with a syntax error.
+private struct CodeTextView: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.spellCheckingType = .no
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        view.keyboardType = .asciiCapable
+        view.text = text
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.text = $text
+        if view.text != text { view.text = text }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+
+        func textViewDidChange(_ textView: UITextView) {
+            text.wrappedValue = textView.text
         }
     }
 }

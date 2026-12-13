@@ -377,6 +377,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         UserDefaults.standard.object(forKey: allowsLinkPreviewKey) as? Bool ?? true
     }
     var onPageVisited: ((String, String, Bool) -> Void)?
+    /// (title, url, isPrivate): the page's title arrived or changed after it finished loading.
+    var onPageTitleChanged: ((String, String, Bool) -> Void)?
     weak var downloadManager: DownloadManager?
     weak var siteSettingsManager: SiteSettingsManager?
 
@@ -554,6 +556,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     let t = wv.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let newTitle = t.isEmpty ? (wv.url?.host ?? (self.isPrivate ? "Private Tab" : "New Tab")) : t
                     if self.title != newTitle { self.title = newTitle }
+                    // `didFinish` records the visit with whatever title WebKit had then, often none yet (the
+                    // History entry fell back to the host name); a title set later updates that entry.
+                    if !t.isEmpty, !self.navigationInFlight, let url = wv.url?.absoluteString {
+                        self.onPageTitleChanged?(t, url, self.isPrivate)
+                    }
                 }
             },
             webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
@@ -2447,8 +2454,19 @@ final class BrowserTabManager: ObservableObject {
 
     /// A New Tab the user asked for (toolbar, tab overview): with Show Keyboard on New Tab, the address bar focuses.
     func addTabFromUser(isPrivate: Bool) {
-        addTab(isPrivate: isPrivate)
+        // The Favorites start page, not `addTab`'s default URL: a new tab mustn't load google.com by itself
+        // (whatever the chosen search engine; for Private tabs a request the user never asked for).
+        let tab = makeStartPageTab(isPrivate: isPrivate)
+        tabs.append(tab)
+        activeTabID = tab.id
         if BrowsingPrefs.showKeyboardOnNewTab { pendingAddressFocus = true }
+    }
+
+    /// A blank tab showing the Favorites start page (new tabs, and the tab left after closing the last / all tabs).
+    private func makeStartPageTab(isPrivate: Bool) -> BrowserTab {
+        let tab = makeTab(url: nil, isPrivate: isPrivate)
+        tab.showsFavoritesPage = true
+        return tab
     }
 
     /// Inserts a new tab right after `parent` (or at the end) and makes it active.
@@ -2508,7 +2526,7 @@ final class BrowserTabManager: ObservableObject {
         tab.dismissPendingDialog()
         tab.liveWebView?.stopLoading()
         guard tabs.count > 1 else {
-            let replacement = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+            let replacement = makeStartPageTab(isPrivate: false)
             // Set the active ID before replacing the array so observers never see a dangling selection.
             activeTabID = replacement.id
             tabs = [replacement]
@@ -2536,7 +2554,7 @@ final class BrowserTabManager: ObservableObject {
             tab.dismissPendingDialog()
             tab.liveWebView?.stopLoading()
         }
-        let fresh = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+        let fresh = makeStartPageTab(isPrivate: false)
         activeTabID = fresh.id
         tabs = [fresh]
         TabSessionStore.removeAllInteractionStates()
@@ -2559,7 +2577,7 @@ final class BrowserTabManager: ObservableObject {
         }
         let nonPrivate = tabs.filter { !$0.isPrivate }
         if nonPrivate.isEmpty {
-            let fresh = makeTab(url: URL(string: "https://www.google.com"), isPrivate: false)
+            let fresh = makeStartPageTab(isPrivate: false)
             activeTabID = fresh.id
             tabs = [fresh]
         } else {

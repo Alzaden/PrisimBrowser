@@ -325,24 +325,6 @@ struct BrowserSettingsView: View {
         .sheet(item: $diagnosticsReport) { report in
             ShareSheet(items: [report.url])
         }
-        .confirmationDialog(
-            "Clear Diagnostics Data?",
-            isPresented: $showClearDiagnosticsConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Clear Diagnostics Data", role: .destructive) {
-                DiagnosticsManager.shared.clearData()
-                withAnimation { diagnosticsCleared = true }
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                Task {
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    withAnimation { diagnosticsCleared = false }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Removes recorded app events, saved crash reports and exported diagnostics files.")
-        }
         .alert("Couldn't Export Diagnostics", isPresented: $diagnosticsExportFailed) {
             Button("OK", role: .cancel) {}
         }
@@ -398,6 +380,25 @@ struct BrowserSettingsView: View {
                 .padding(.vertical, 2)
             }
             .accessibilityIdentifier("ClearDiagnostics")
+            // On the button, so the dialog (a popover on iOS 26+) points at it rather than the middle of the list.
+            .confirmationDialog(
+                "Clear Diagnostics Data?",
+                isPresented: $showClearDiagnosticsConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Diagnostics Data", role: .destructive) {
+                    DiagnosticsManager.shared.clearData()
+                    withAnimation { diagnosticsCleared = true }
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Task {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        withAnimation { diagnosticsCleared = false }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removes recorded app events, saved crash reports and exported diagnostics files.")
+            }
         } header: {
             Text("Diagnostics")
         } footer: {
