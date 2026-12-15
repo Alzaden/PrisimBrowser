@@ -2,7 +2,7 @@
 
 > **Safari looks. Real privacy. An AI that actually browses for you—or turns off completely.**
 
-[![Website](https://img.shields.io/badge/Website-alzaden.github.io%2FPrisimBrowser-0A84FF)](https://alzaden.github.io/PrisimBrowser/)
+[![Website](https://img.shields.io/badge/Website-prisimbrowser.online-0A84FF)](https://prisimbrowser.online/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
 
 **Prisim** is a Mobile Safari–styled iOS browser (**iOS 15.0+** — *iOS 15 support is Beta; iOS 16+ is stable*) built with SwiftUI and `WKWebView`, packed with Ad & Tracker Blocker v2, Custom Blocklists, SponsorBlock, offline `.webarchive`/PDF saving, userscripts, and **Spark AI** with real **Browser Use** (or toggle AI off completely).
@@ -117,11 +117,8 @@ To connect Sparkle AI to your local `antigravity` CLI over HTTPS with Tailscale,
 
 ## 💬 Bugs, Support & Community
 
-- **Help Improve Prisim (Send Diagnostics):** So I can improve the app and continue development, please send your diagnostics/analytics report via **Settings → Diagnostics → Export Diagnostics** *(contains no browsing history, URLs, page titles, cookies, or API keys)*. Submit the `.txt` file either way:
-  - **Website:** **[alzaden.github.io/PrisimBrowser/#diagnostics](https://alzaden.github.io/PrisimBrowser/#diagnostics)**
-  - **Discord:** Drop it in **`#diagnostics-drop`** on **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** *(private drop-box — only mods/staff can see uploads)*
 - **Bug Reports & Feature Requests:** Open an issue directly on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** (fastest way to report bugs—no extra account needed).
-- **Update Drops & Chat (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** if you want `.ipa` release pings or casual chat.
+- **Tickets & Update Drops (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** for `.ipa` release pings, bug/suggestion tickets, or dropping diagnostics in `#diagnostics-drop`.
 
 ---
 
