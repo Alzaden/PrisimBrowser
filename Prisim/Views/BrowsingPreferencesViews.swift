@@ -187,8 +187,8 @@ struct BrowsingPerformanceSettingsView: View {
                         tint: .yellow
                     )
                 }
-                .onChange(of: lowPowerMode) { enabled in
-                    if enabled { tabManager.runMaintenance() }
+                .onChange(of: lowPowerMode) { _ in
+                    tabManager.runMaintenance()
                 }
             } header: {
                 Text("Performance")
@@ -393,18 +393,28 @@ struct ToolbarCustomizationView: View {
                                 Spacer()
                                 Image(systemName: "plus.circle.fill").foregroundColor(.green)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
                         .disabled(actions.count >= ToolbarConfiguration.maxCount)
                     }
                 }
+                .environment(\.editMode, .constant(.inactive))
             }
 
             Section {
-                Button("Reset to Default") {
+                Button {
                     actionsRaw = ToolbarConfiguration.defaultRawValue
+                } label: {
+                    Text("Reset to Default")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
                 .disabled(actions == ToolbarConfiguration.defaultActions)
             }
+            .environment(\.editMode, .constant(.inactive))
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Customize Toolbar")

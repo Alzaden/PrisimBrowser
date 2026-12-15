@@ -428,6 +428,7 @@ struct TabSwitcherView: View {
 /// A single Safari-style tab card: header (icon, title, close) above a page preview.
 private struct TabCardView: View {
     @ObservedObject var tab: BrowserTab
+    @State private var diskImage: UIImage?
     var layout: TabLayout = .defaultLayout
     let isActive: Bool
     let hideContent: Bool
@@ -639,6 +640,12 @@ private struct TabCardView: View {
         Color(.systemBackground)
             .aspectRatio(layout.previewAspectRatio, contentMode: .fit)
             .overlay { previewContent }
+            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)") {
+                diskImage = nil
+                let image = await tab.diskPreview()
+                if !Task.isCancelled { diskImage = image }
+            }
+            .onDisappear { diskImage = nil }
             .clipped()
     }
 
@@ -648,7 +655,7 @@ private struct TabCardView: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 28))
                 .foregroundColor(.secondary)
-        } else if let snapshot = tab.snapshot {
+        } else if let snapshot = tab.snapshot ?? diskImage {
             // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
             // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
             // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on

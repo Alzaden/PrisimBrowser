@@ -93,6 +93,9 @@ final class TabSessionStore {
     private var writtenSnapshots: [UUID: Int] = [:]
     /// Hash of the interaction-state file last written per tab, so unchanged states aren't rewritten.
     private var writtenStates: [UUID: Int] = [:]
+    /// Sleeping tabs whose saved state (`savedInteractionStateVersion`) was already serialized and compared, so
+    /// ordinary saves skip them until the state is replaced (sleep / wake / clear) or the tab wakes.
+    private var checkedSleepingStates: [UUID: String] = [:]
 
     nonisolated init() {}
 
@@ -130,14 +133,14 @@ final class TabSessionStore {
                 tabs.append(tab)
                 continue
             }
-            let tab = BrowserTab(initialURL: url, isPrivate: false, deferInitialLoad: true, id: saved.id)
+            let tab = BrowserTab(initialURL: url, isPrivate: false, deferInitialLoad: true, id: saved.id,
+                                 deferConfiguration: saved.id != activeID || behavior == .favorites || behavior == .newTab)
             let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { tab.title = title }
             tab.isEssential = saved.isEssential
             // Tabs saved before Auto-Close Tabs existed count as visited now (never closed straight after an update).
             tab.lastActiveAt = saved.lastVisitedAt ?? Date()
-            // Previews are no longer read here (one synchronous file read per saved tab, on the main thread, during
-            // launch); `BrowserTabManager` loads them off the main thread right after restoring.
+            // Preview cards request their images on demand; sleeping tabs also defer WebKit setup.
             // Its first load replays the saved address: a file URL there is dropped instead of re-downloaded.
             tab.replaysSavedAddress = true
             tab.hasPersistedInteractionState = true
@@ -158,7 +161,7 @@ final class TabSessionStore {
     }
 
     /// Remembers the previews that are on disk for restored tabs, so they aren't written back unchanged once
-    /// `BrowserTabManager.reloadMissingSnapshots()` reads them in (that doesn't bump `snapshotVersion`). A tab with
+    /// `BrowserTab.diskPreview()` reads them in (that doesn't bump `snapshotVersion`). A tab with
     /// no saved preview has no image, so nothing is written for it until a new preview is captured (version bump).
     func noteRestored(_ tabs: [BrowserTab]) {
         for tab in tabs {
@@ -185,7 +188,7 @@ final class TabSessionStore {
     }
 
     /// Memory warning: drops the decoded previews of `tabs` that are safely on disk (written now if needed), so
-    /// `BrowserTabManager.reloadMissingSnapshots()` can read them back. Private tabs' previews are never written,
+    /// `BrowserTab.diskPreview()` can read them back. Private tabs' previews are never written,
     /// so they're kept.
     func dropPersistedSnapshots(of tabs: [BrowserTab], manager: BrowserTabManager) {
         saveNow(for: manager)
@@ -208,11 +211,12 @@ final class TabSessionStore {
         let ids = Set(regular.map(\.id))
         observers = observers.filter { ids.contains($0.key) }
         for tab in regular where observers[tab.id] == nil {
+            // Initial values are already represented by the restored session or the tabs didSet save.
             observers[tab.id] = Publishers.Merge4(
-                tab.$title.map { _ in () },
-                tab.$urlString.map { _ in () },
-                tab.$isEssential.map { _ in () },
-                tab.$snapshot.map { _ in () }
+                tab.$title.dropFirst().map { _ in () },
+                tab.$urlString.dropFirst().map { _ in () },
+                tab.$isEssential.dropFirst().map { _ in () },
+                tab.$snapshot.dropFirst().compactMap { $0 }.map { _ in () }
             )
             .sink { [weak self, weak manager] _ in
                 Task { @MainActor [weak self, weak manager] in
@@ -272,16 +276,25 @@ final class TabSessionStore {
         var stateWrites: [(UUID, Data)] = []
         let urls = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.url) })
         for tab in regular {
+            // A sleeping tab's state only changes when it's replaced: skip the plist encode + hash of every
+            // unchanged one on each debounced save (main thread).
+            let sleepingKey = tab.hasLiveInteractionState ? nil : "\(tab.savedInteractionStateVersion)|\(urls[tab.id] ?? "")"
+            if !includingInteractionStates, let sleepingKey, checkedSleepingStates[tab.id] == sleepingKey,
+               writtenStates[tab.id] != nil {
+                continue
+            }
             guard let url = urls[tab.id], let state = tab.currentInteractionState as? Data,
                   let data = try? PropertyListSerialization.data(
-                    fromPropertyList: ["url": url, "state": state], format: .binary, options: 0),
-                  includingInteractionStates || writtenStates[tab.id] != data.hashValue
+                    fromPropertyList: ["url": url, "state": state], format: .binary, options: 0)
             else { continue }
+            checkedSleepingStates[tab.id] = sleepingKey
+            guard includingInteractionStates || writtenStates[tab.id] != data.hashValue else { continue }
             writtenStates[tab.id] = data.hashValue
             stateWrites.append((tab.id, data))
         }
         let staleStates = writtenStates.keys.contains { !keep.contains($0) }
         writtenStates = writtenStates.filter { keep.contains($0.key) }
+        checkedSleepingStates = checkedSleepingStates.filter { keep.contains($0.key) }
         if !stateWrites.isEmpty || staleStates {
             let states = stateWrites
             Self.ioQueue.async { Self.writeStates(states, keeping: keep) }
@@ -291,10 +304,10 @@ final class TabSessionStore {
         let sessionChanged = session != lastSaved
         guard sessionChanged || !snapshotWrites.isEmpty else { return }
         lastSaved = session
-        let sessionData: Data? = sessionChanged ? (try? JSONEncoder().encode(session)) : nil
-
+        let pendingSnapshots = snapshotWrites
         Self.ioQueue.async {
-            Self.write(sessionData: sessionData, snapshots: snapshotWrites, keeping: keep)
+            let sessionData = sessionChanged ? try? JSONEncoder().encode(session) : nil
+            Self.write(sessionData: sessionData, snapshots: pendingSnapshots, keeping: keep)
         }
     }
 

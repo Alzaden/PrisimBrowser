@@ -85,6 +85,7 @@ struct AgentDrawerView: View {
     @FocusState private var isPromptFocused: Bool
     /// Parsed reply Markdown by message ID (a reference type, so filling it never triggers a re-render).
     @State private var markdownCache = SparkleMarkdownCache()
+    @State private var customBackgroundImage: UIImage?
 
     var body: some View {
         // Resolved once per render and passed down, instead of re-resolving in every subview.
@@ -121,6 +122,13 @@ struct AgentDrawerView: View {
         .padding(.horizontal, 12)
         .task(id: config.provider.rawValue) {
             await controller.refreshModels(config: config)
+        }
+        .task(id: "\(themePresetRaw)|\(customImageVersion)") {
+            customBackgroundImage = nil
+            guard themePresetRaw == MayoThemePreset.custom.rawValue else { return }
+            let image = await MayoDrawerBackgroundImageStore.cachedImage(version: customImageVersion)
+            guard !Task.isCancelled else { return }
+            customBackgroundImage = image
         }
         .onAppear {
             copiedMessageID = nil
@@ -163,7 +171,7 @@ struct AgentDrawerView: View {
             bubbleHex: customBubbleHex,
             customSnowflakes: customSnowflakes,
             imageDimming: customImageDimming,
-            imageVersion: customImageVersion
+            backgroundImage: customBackgroundImage
         )
     }
 

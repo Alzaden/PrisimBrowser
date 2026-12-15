@@ -133,9 +133,10 @@ final class ReadingListManager: ObservableObject {
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(items) else { return }
+        let snapshot = items
         Self.ioQueue.async {
-            guard let dir = Self.directory, let url = Self.indexURL else { return }
+            guard let data = try? JSONEncoder().encode(snapshot),
+                  let dir = Self.directory, let url = Self.indexURL else { return }
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
         }
@@ -265,13 +266,20 @@ struct BookmarksHTMLDocument: FileDocument {
 extension BookmarksManager {
     /// Adds the imported bookmarks that aren't saved yet (by address); returns how many were added.
     @discardableResult
-    func importBookmarks(_ entries: [(title: String, url: String, added: Date?)]) -> Int {
+    func importBookmarks(_ entries: [(title: String, url: String, added: Date?)], prepend: Bool = false) -> Int {
         var existing = Set(bookmarks.map { Self.importKey($0.urlString) })
         var added: [BookmarkItem] = []
         for entry in entries where existing.insert(Self.importKey(entry.url)).inserted {
             added.append(BookmarkItem(id: UUID(), title: entry.title, urlString: entry.url, createdAt: entry.added ?? Date()))
         }
-        if !added.isEmpty { bookmarks.append(contentsOf: added) }
+        if !added.isEmpty {
+            if prepend {
+                // Matches repeated Add Bookmark (newest first), with one publication and persistence write.
+                bookmarks.insert(contentsOf: added.reversed(), at: 0)
+            } else {
+                bookmarks.append(contentsOf: added)
+            }
+        }
         return added.count
     }
 

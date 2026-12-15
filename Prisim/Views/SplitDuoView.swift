@@ -23,6 +23,7 @@ struct SplitDuoView<Pane: View>: View {
     let onReset: () -> Void
     let onClose: () -> Void
 
+    @AppStorage(BrowsingPrefs.splitViewOutlineKey) private var showFocusOutline = true
     @State private var dragRatio: CGFloat?
 
     static var dividerThickness: CGFloat { 12 }
@@ -62,7 +63,7 @@ struct SplitDuoView<Pane: View>: View {
         pane(tab, which, top, bottom)
             .clipped()
             .overlay {
-                if focusedPane == which {
+                if showFocusOutline, focusedPane == which {
                     Rectangle()
                         .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
                         .padding(.top, top)

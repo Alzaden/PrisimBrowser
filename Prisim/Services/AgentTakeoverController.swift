@@ -167,6 +167,10 @@ struct AgentModelOption: Identifiable, Codable, Hashable {
         let model = AgentDefaults.currentOllamaModel
         return [AgentModelOption(id: model, name: model)]
     }
+
+    static let prisimFreeDefaults: [AgentModelOption] = [
+        AgentModelOption(id: AgentDefaults.prisimFreeAutoModelID, name: "Prisim Auto (Free)")
+    ]
 }
 
 /// Persists user-added custom models per `AIProvider`.
@@ -212,6 +216,7 @@ enum CustomModelStore {
 /// Where Spark sends its requests. The raw value is persisted as `bridgeMode`
 /// (`deepseek`, `mac` and `server` keep their original values).
 enum AIProvider: String, CaseIterable, Identifiable {
+    case prisimFree
     case deepseek
     case openai
     case anthropic
@@ -226,6 +231,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
+        case .prisimFree: return "Prisim Free AI"
         case .deepseek: return "DeepSeek"
         case .openai: return "OpenAI"
         case .anthropic: return "Anthropic"
@@ -241,6 +247,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
+        case .prisimFree: return "sparkles"
         case .deepseek: return "water.waves"
         case .openai: return "circle.hexagongrid"
         case .anthropic: return "asterisk"
@@ -253,6 +260,9 @@ enum AIProvider: String, CaseIterable, Identifiable {
         }
     }
 
+    /// True for the built-in zero-setup Prisim Free AI router.
+    var isFreeBuiltIn: Bool { self == .prisimFree }
+
     /// True for the Antigravity Local / Cloud bridge (which owns its own prompt and quota).
     var isBridge: Bool { self == .mac || self == .server }
 
@@ -260,10 +270,11 @@ enum AIProvider: String, CaseIterable, Identifiable {
     var isLocal: Bool { self == .ollama || self == .appleOnDevice }
 
     /// Direct cloud APIs that can't be used without an API key.
-    var requiresAPIKey: Bool { !isBridge && !isLocal }
+    var requiresAPIKey: Bool { !isBridge && !isLocal && !isFreeBuiltIn }
 
     var defaultModels: [AgentModelOption] {
         switch self {
+        case .prisimFree: return AgentModelOption.prisimFreeDefaults
         case .deepseek: return AgentModelOption.deepseekDefaults
         case .openai: return AgentModelOption.openAIDefaults
         case .anthropic: return AgentModelOption.anthropicDefaults
@@ -287,7 +298,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .google: return "googleAPIKey"
         case .openrouter: return "openrouterAPIKey"
         case .ollama: return "ollamaAPIKey" // Optional for this provider.
-        case .appleOnDevice, .mac, .server: return nil
+        case .prisimFree, .appleOnDevice, .mac, .server: return nil
         }
     }
 
@@ -298,21 +309,35 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .google: return "AIza..."
         case .openrouter: return "sk-or-..."
         case .ollama: return "Leave empty for Ollama / LM Studio"
-        case .appleOnDevice, .mac, .server: return ""
+        case .prisimFree, .appleOnDevice, .mac, .server: return ""
         }
     }
 }
 
 /// Shared defaults for the Spark AI settings, used by every `@AppStorage` declaration of these keys.
 enum AgentDefaults {
-    static let provider = AIProvider.deepseek
-    static let model = "deepseek-flash"
+    static let provider = AIProvider.prisimFree
+    static let model = prisimFreeAutoModelID
+    static let prisimFreeEndpoint = "https://ai.prisimbrowser.online/v1/chat/completions"
+    static let prisimFreeBearerToken = "<YOUR-PRISIM-FREE-AI-TOKEN>"
+    static let prisimFreeAutoModelID = "prisim-free-auto"
+    static let prisimFreeAgentModel = "auto-agent"
+    static let prisimFreeFastModel = "auto-fast"
     static let deepseekAPIKey = ""
     static let macBridgeURL = "http://localhost:8765"
     static let cloudBridgeURL = ""
     static let cloudBridgeToken = ""
     static let maxSteps = 25
     static let maxStepsRange = 3...50
+
+    static var currentPrisimFreeEndpoint: String {
+        #if DEBUG
+        if let override = UserDefaults.standard.string(forKey: "AGPrisimFreeEndpoint")?.trimmed, !override.isEmpty {
+            return override
+        }
+        #endif
+        return prisimFreeEndpoint
+    }
 
     /// Ollama / Local (any OpenAI-compatible server). Stored as `@AppStorage` in Settings → AI.
     static let ollamaBaseURLKey = "ollamaBaseURL"
@@ -369,7 +394,8 @@ struct AgentRunConfig {
     var resolvedModel: String {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider.isBridge { return trimmed.isEmpty ? "auto" : trimmed }
-        // Local providers take their model from Settings → AI, not the shared model picker.
+        // Local and built-in free providers choose their model automatically or in Settings → AI.
+        if provider == .prisimFree { return browserUseEnabled ? AgentDefaults.prisimFreeAgentModel : AgentDefaults.prisimFreeFastModel }
         if provider == .ollama { return AgentDefaults.currentOllamaModel }
         if provider == .appleOnDevice { return AppleOnDeviceModel.modelID }
         if trimmed.isEmpty || trimmed == "auto" { return provider.defaultModel }
@@ -557,6 +583,15 @@ enum MayoChatStore {
     /// Serial so a delete can never be overtaken by an earlier, still-running write.
     private static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.mayo-chats", qos: .utility)
 
+    /// Reads and decodes the archive on `ioQueue` (up to 200 chats: too much to decode on the main thread at
+    /// launch) and hands the result to the main queue.
+    static func loadAsync(_ completion: @escaping @MainActor ([MayoChatSession]) -> Void) {
+        ioQueue.async {
+            let sessions = load()
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(sessions) } }
+        }
+    }
+
     /// Deletes the chat archive (and the legacy Mayo archive) from disk.
     static func removeAll() {
         let urls = [fileURL, legacyFileURL]
@@ -565,13 +600,14 @@ enum MayoChatStore {
         }
     }
 
-    /// Encodes on the caller's thread and writes atomically off the main thread.
+    /// Encodes and writes the immutable snapshot on the same serial queue as asynchronous reads and deletion.
+    /// A large archive must not block the main actor after each reply or when the app backgrounds.
     static func save(_ sessions: [MayoChatSession]) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(Archive(sessions: sessions)) else { return }
         let url = fileURL
         ioQueue.async {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            guard let data = try? encoder.encode(Archive(sessions: sessions)) else { return }
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -650,7 +686,10 @@ final class AgentTakeoverController: ObservableObject {
         didSet { syncActiveSession() }
     }
     /// Saved conversations for the Chat History sheet (unsorted; the view sorts by `updatedAt`).
-    @Published private(set) var chatSessions: [MayoChatSession] = MayoChatStore.load()
+    /// Decoded off the main thread after launch (`preloadChatSessions`); anything that changes or saves the list
+    /// first calls `ensureChatSessionsLoaded()`, so a save can never overwrite the archive with a partial list.
+    @Published private(set) var chatSessions: [MayoChatSession] = []
+    private var chatSessionsLoaded = false
     /// Saved session the drawer is currently showing; nil for a fresh or unsaved (private-tab) chat.
     @Published private(set) var activeSessionID: UUID?
     /// Private-tab conversations are never written to Chat History.
@@ -699,7 +738,32 @@ final class AgentTakeoverController: ObservableObject {
         currentReasoning = ""
     }
 
+    init() {
+        preloadChatSessions()
+    }
+
     // MARK: - Chat history
+
+    private func preloadChatSessions() {
+        MayoChatStore.loadAsync { [weak self] sessions in
+            self?.adoptLoadedChatSessions(sessions)
+        }
+    }
+
+    /// Merges the archive in front of any chat started before it was read (first one wins: async or forced).
+    private func adoptLoadedChatSessions(_ loaded: [MayoChatSession]) {
+        guard !chatSessionsLoaded else { return }
+        chatSessionsLoaded = true
+        guard !loaded.isEmpty else { return }
+        let existing = Set(chatSessions.map(\.id))
+        chatSessions = loaded.filter { !existing.contains($0.id) } + chatSessions
+    }
+
+    /// Rare path (a prompt or save in the first instant after launch): reads the archive synchronously.
+    private func ensureChatSessionsLoaded() {
+        guard !chatSessionsLoaded else { return }
+        adoptLoadedChatSessions(MayoChatStore.load())
+    }
 
     /// Reopens a saved conversation in the drawer; follow-ups continue that session.
     func openSession(_ id: UUID) {
@@ -730,6 +794,7 @@ final class AgentTakeoverController: ObservableObject {
 
     func deleteAllSessions() {
         if activeSessionID != nil { clearChat() }
+        chatSessionsLoaded = true
         chatSessions = []
         scheduleSave()
     }
@@ -738,6 +803,7 @@ final class AgentTakeoverController: ObservableObject {
     func eraseAllChatHistory() {
         clearChat()
         statusText = ""
+        chatSessionsLoaded = true
         chatSessions = []
         saveTask?.cancel()
         saveTask = nil
@@ -759,6 +825,7 @@ final class AgentTakeoverController: ObservableObject {
         }
         if isEphemeralChat { resetThread() }
         guard activeSessionID == nil else { return }
+        ensureChatSessionsLoaded()
         let session = MayoChatSession(title: MayoChatSession.makeTitle(from: firstPrompt), pageTitle: pageTitle.trimmed)
         chatSessions.append(session)
         activeSessionID = session.id
@@ -812,6 +879,7 @@ final class AgentTakeoverController: ObservableObject {
     private func saveNow() {
         saveTask?.cancel()
         saveTask = nil
+        ensureChatSessionsLoaded()
         var sessions = chatSessions.filter { !$0.messages.isEmpty }
         if sessions.count > MayoChatStore.maxSessions {
             // Keep pinned chats plus the most recent unpinned ones.
@@ -945,8 +1013,8 @@ final class AgentTakeoverController: ObservableObject {
         case .openai, .openrouter:
             // Their catalogs are huge and mostly non-chat models; the curated list + custom model ID is clearer.
             fetched = nil
-        case .ollama, .appleOnDevice:
-            // Ollama's model is typed in Settings → AI; Apple has exactly one on-device model.
+        case .prisimFree, .ollama, .appleOnDevice:
+            // Built-in free router, Ollama, and Apple On-Device don't fetch remote model lists.
             fetched = nil
         }
         // Ignore a late response if the user switched providers while it was in flight.
@@ -1388,9 +1456,14 @@ final class AgentTakeoverController: ObservableObject {
             // Runs entirely on device; no network request.
             return try await AppleOnDeviceModel.respond(instructions: system, prompt: user, lowTemperature: expectJSON)
 
-        case .deepseek, .openai, .openrouter, .ollama:
+        case .prisimFree, .deepseek, .openai, .openrouter, .ollama:
             let endpoint: String
             switch config.provider {
+            case .prisimFree:
+                endpoint = AgentDefaults.currentPrisimFreeEndpoint
+                if endpoint.contains("<YOUR-CLOUDFLARE-DOMAIN>") {
+                    throw agentError(-4, "Prisim Free AI endpoint is not configured yet.")
+                }
             case .openai: endpoint = "https://api.openai.com/v1/chat/completions"
             case .openrouter: endpoint = "https://openrouter.ai/api/v1/chat/completions"
             case .ollama:
@@ -1399,8 +1472,11 @@ final class AgentTakeoverController: ObservableObject {
                 endpoint = "\(base)/chat/completions"
             default: endpoint = "https://api.deepseek.com/chat/completions"
             }
+            let effectiveModel = config.provider == .prisimFree
+                ? ((config.browserUseEnabled || expectJSON) ? AgentDefaults.prisimFreeAgentModel : AgentDefaults.prisimFreeFastModel)
+                : resolvedModel
             var body: [String: Any] = [
-                "model": resolvedModel,
+                "model": effectiveModel,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": user]
@@ -1416,7 +1492,11 @@ final class AgentTakeoverController: ObservableObject {
                 body["response_format"] = ["type": "json_object"]
             }
             var headers: [String: String] = [:]
-            if config.provider == .ollama {
+            if config.provider == .prisimFree {
+                body["stream"] = false
+                let token = AgentDefaults.prisimFreeBearerToken.trimmed
+                if !token.isEmpty { headers["Authorization"] = "Bearer \(token)" }
+            } else if config.provider == .ollama {
                 // Ask for a complete (non-streamed) reply. Local servers need no key, but hosted
                 // OpenAI-compatible endpoints (OpenCode Zen, Command Code, ...) take an optional one.
                 body["stream"] = false
@@ -1428,7 +1508,7 @@ final class AgentTakeoverController: ObservableObject {
                 headers["X-Title"] = "Prisim"
             }
             guard URL(string: endpoint)?.host != nil else {
-                throw agentError(-4, "Invalid \(AIProvider.ollama.displayName) base URL: \(AgentDefaults.currentOllamaBaseURL)")
+                throw agentError(-4, "Invalid \(config.provider.displayName) base URL: \(endpoint)")
             }
             request = try makeJSONRequest(endpoint, headers: headers, body: body)
             if config.provider == .ollama {
@@ -1649,6 +1729,39 @@ final class AgentTakeoverController: ObservableObject {
         let body = String(data: data, encoding: .utf8)?.trimmed ?? ""
         return body.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(body.prefix(300))"
     }
+
+    #if DEBUG
+    /// Simulator verification helper (`-AGTestPrisimFreeAI YES -AGPrisimFreeEndpoint <url>`): exercises both
+    /// Browser Use (`auto-agent`) and Chat-only (`auto-fast`) paths through `PrivacyNetwork.session`.
+    func runPrisimFreeAISelfTest() async {
+        let baseConfig = AgentRunConfig(
+            provider: .prisimFree,
+            model: AgentDefaults.prisimFreeAutoModelID,
+            apiKey: "",
+            bridgeBaseURL: "",
+            bridgeToken: "",
+            systemPrompt: AgentDefaults.systemPrompt,
+            maxSteps: AgentDefaults.maxSteps,
+            browserUseEnabled: true
+        )
+        _ = try? await requestCompletion(
+            config: baseConfig,
+            model: baseConfig.resolvedModel,
+            system: AgentDefaults.systemPrompt,
+            user: "Test browser use",
+            expectJSON: true
+        )
+        var chatConfig = baseConfig
+        chatConfig.browserUseEnabled = false
+        _ = try? await requestCompletion(
+            config: chatConfig,
+            model: chatConfig.resolvedModel,
+            system: AgentDefaults.chatSystemPrompt,
+            user: "Test chat only",
+            expectJSON: false
+        )
+    }
+    #endif
 }
 
 extension String {

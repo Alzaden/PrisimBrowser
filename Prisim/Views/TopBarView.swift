@@ -268,13 +268,7 @@ struct TopBarView: View {
                         .buttonStyle(.plain)
                         .contextMenu { pillPasteMenu }
 
-                        Button { tab.reloadOrStop() } label: {
-                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .frame(width: 30, height: 36)
-                        }
-                        .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
+                        Color.clear.frame(width: 30, height: 36)
                     }
                 }
                 .padding(.horizontal, 10)

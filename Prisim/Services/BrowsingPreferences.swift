@@ -29,6 +29,7 @@ enum BrowsingPrefs {
 
     // Split View
     static let splitViewEnabledKey = "ag_splitViewEnabled"
+    static let splitViewOutlineKey = "ag_splitViewOutlineEnabled"
 
     private static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? value
@@ -155,7 +156,7 @@ enum ToolbarAction: String, CaseIterable, Identifiable {
 /// The toolbar's buttons, in order, persisted as a comma-separated list (`ag_toolbarActions`).
 enum ToolbarConfiguration {
     static let storageKey = "ag_toolbarActions"
-    static let defaultActions: [ToolbarAction] = [.back, .forward, .spark, .bookmarks, .tabs]
+    static let defaultActions: [ToolbarAction] = [.back, .forward, .spark, .reload, .tabs]
     static let defaultRawValue = encode(defaultActions)
     /// More buttons than this no longer fit comfortably on an iPhone SE-width toolbar.
     static let maxCount = 7

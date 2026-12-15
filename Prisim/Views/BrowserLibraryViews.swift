@@ -15,6 +15,7 @@ struct BookmarksView: View {
     @State private var showImporter = false
     @State private var exportDocument: BookmarksHTMLDocument?
     @State private var importMessage: String?
+    @State private var importTask: Task<Void, Never>?
 
     private let columns = [GridItem(.adaptive(minimum: 84), spacing: 14)]
 
@@ -153,22 +154,32 @@ struct BookmarksView: View {
         case .failure(let error):
             importMessage = "Couldn't open the file: \(error.localizedDescription)"
         case .success(let url):
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                importMessage = "Couldn't read the file."
-                return
+            importTask?.cancel()
+            importTask = Task { @MainActor in
+                let entries = await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url) else {
+                        return nil as [(title: String, url: String, added: Date?)]?
+                    }
+                    let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                    return NetscapeBookmarks.parse(html)
+                }.value
+                guard !Task.isCancelled else { return }
+                importTask = nil
+                guard let entries else {
+                    importMessage = "Couldn't read the file."
+                    return
+                }
+                guard !entries.isEmpty else {
+                    importMessage = "No bookmarks found. Choose an HTML bookmarks file exported from a browser."
+                    return
+                }
+                let added = bookmarksManager.importBookmarks(entries)
+                importMessage = added == 0
+                    ? "All \(entries.count) bookmarks are already saved."
+                    : "Imported \(added) bookmark\(added == 1 ? "" : "s")."
             }
-            let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            let entries = NetscapeBookmarks.parse(html)
-            guard !entries.isEmpty else {
-                importMessage = "No bookmarks found. Choose an HTML bookmarks file exported from a browser."
-                return
-            }
-            let added = bookmarksManager.importBookmarks(entries)
-            importMessage = added == 0
-                ? "All \(entries.count) bookmarks are already saved."
-                : "Imported \(added) bookmark\(added == 1 ? "" : "s")."
         }
     }
 }
@@ -185,11 +196,14 @@ struct HistoryView: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return historyManager.entries }
         return historyManager.entries.filter {
-            $0.title.lowercased().contains(q) || $0.urlString.lowercased().contains(q)
+            $0.title.range(of: q, options: .caseInsensitive) != nil
+                || $0.urlString.range(of: q, options: .caseInsensitive) != nil
         }
     }
 
     var body: some View {
+        // Filtered once per render (it was evaluated for the empty check, the list and every delete).
+        let filtered = self.filtered
         CompatNavigationStack {
             List {
                 if filtered.isEmpty {

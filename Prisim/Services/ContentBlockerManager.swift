@@ -91,6 +91,7 @@ enum FilterRuleList: String, CaseIterable, Sendable {
         var hashes: [String: String] = [:]
         var ruleCounts: [String: Int] = [:]
         var generated: Date?
+        var fingerprint: String = ""
     }
 
     private static let manifest: Manifest = {
@@ -98,10 +99,16 @@ enum FilterRuleList: String, CaseIterable, Sendable {
               let data = try? Data(contentsOf: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return Manifest() }
         var result = Manifest()
+        var parts: [String] = []
         if let lists = json["lists"] as? [String: [String: Any]] {
             result.hashes = lists.compactMapValues { $0["sha"] as? String }
             result.ruleCounts = lists.compactMapValues { ($0["rules"] as? NSNumber)?.intValue }
+            parts = lists.compactMap { name, info in (info["sha"] as? String).map { "\(name)=\($0)" } }
         }
+        if let scriptlets = (json["scriptlets"] as? [String: Any])?["sha"] as? String {
+            parts.append("scriptlets=\(scriptlets)")
+        }
+        result.fingerprint = parts.sorted().joined(separator: ";")
         if let generated = json["generated"] as? String {
             let formatter = DateFormatter()
             // Local midnight of the build day, so it displays as that same calendar day in every time zone.
@@ -122,15 +129,7 @@ enum FilterRuleList: String, CaseIterable, Sendable {
 
     /// Every content hash in `rules_manifest.json` (all lists + the scriptlet table), in a stable order. Changes
     /// exactly when an app update ships different filters.
-    static let manifestFingerprint: String = {
-        guard let url = Bundle.main.url(forResource: "rules_manifest", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
-        var parts = ((json["lists"] as? [String: [String: Any]]) ?? [:])
-            .compactMap { name, info in (info["sha"] as? String).map { "\(name)=\($0)" } }
-        if let scriptlets = (json["scriptlets"] as? [String: Any])?["sha"] as? String { parts.append("scriptlets=\(scriptlets)") }
-        return parts.sorted().joined(separator: ";")
-    }()
+    static var manifestFingerprint: String { manifest.fingerprint }
 
     private static let bundleVersion: String = {
         let info = Bundle.main.infoDictionary
@@ -413,7 +412,7 @@ final class ContentBlockerManager: ObservableObject {
 
     /// The wrapped autoconsent source for the current per-site exceptions.
     private func autoconsentSource() -> String? {
-        guard let bundle = Self.autoconsentBundle else { return nil }
+        guard let bundle = Self.loadAutoconsentBundle() else { return nil }
         let skip = SiteContentBlocking.shared.disabledSites
         if let cache = autoconsentCache, cache.skip == skip { return cache.source }
         let source = Self.consentScriptSource(bundle: bundle, skip: skip)
@@ -440,7 +439,7 @@ final class ContentBlockerManager: ObservableObject {
     private var consentOMaticCache: (skip: Set<String>, source: String)?
 
     private func consentOMaticSource() -> String? {
-        guard let bundle = Self.consentOMaticBundle else { return nil }
+        guard let bundle = Self.loadConsentOMaticBundle() else { return nil }
         let skip = SiteContentBlocking.shared.disabledSites
         if let cache = consentOMaticCache, cache.skip == skip { return cache.source }
         let source = Self.consentScriptSource(bundle: bundle, skip: skip)
@@ -564,17 +563,11 @@ final class ContentBlockerManager: ObservableObject {
         } else {
             self.ubolMode = .optimal
         }
-        // The cookie-banner bundle (~500 KB) and the rules manifest are lazily-initialised statics that the launch
-        // tab's first `configure` / list lookup would otherwise read synchronously on the main thread. Warm them on a
-        // background thread now (static initialisation is thread-safe; a main-thread reader racing it just waits).
-        let mode = cookieBannerMode
+        // The rules manifest is lazily-initialised and static; warm it on a background thread now so the launch
+        // tab's first lookup doesn't parse it synchronously on the main thread. Consent bundles (~500 KB each) are
+        // loaded on demand when a consent banner actually triggers.
         Task.detached(priority: .userInitiated) {
             _ = FilterRuleList.ads.identifier
-            switch mode {
-            case .autoconsent: _ = Self.autoconsentBundle
-            case .consentOMatic: _ = Self.consentOMaticBundle
-            case .off: break
-            }
         }
         // Start on the rule lists and scriptlet table right away: cached lists are a fast store lookup, and on a
         // first launch the compile gets a head start while the UI comes up.
@@ -587,9 +580,14 @@ final class ContentBlockerManager: ObservableObject {
         customBlocklists.onRuleListChanged = { [weak self] old, new in
             self?.customRuleListDidChange(old: old, new: new)
         }
-        // Old (larger) compiled lists from earlier builds are dead weight in Library/WebKit/ContentRuleLists as soon
-        // as the manifest hashes change: free that space right away rather than waiting for every list to load.
-        removeStaleRuleListsIfNeeded()
+        // When the blocker is enabled, `ruleListDidLoad` runs `removeStaleRuleListsIfNeeded()` once the required lists
+        // are ready so it doesn't contend with startup `lookUpContentRuleList` calls. When disabled, defer cleanup.
+        if !ubolEnabled {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self?.removeStaleRuleListsIfNeeded()
+            }
+        }
         flushDiskCacheIfFiltersChanged()
         // Memory warning: drop what's rebuilt on demand (wrapped consent sources, built scriptlet sources).
         memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -698,13 +696,14 @@ final class ContentBlockerManager: ObservableObject {
         // Drop identifiers of controllers that belonged to closed tabs. ObjectIdentifiers can be reused
         // after deallocation, so a stale entry could make a brand-new tab look "already configured".
         // `webViewConfiguration` shares the content controller with the tab's web view without creating one.
-        let liveKeys = Set(tabs.map { ObjectIdentifier($0.webViewConfiguration.userContentController) })
+        let prepared = tabs.filter(\.hasWebConfiguration)
+        let liveKeys = Set(prepared.map { ObjectIdentifier($0.webViewConfiguration.userContentController) })
         configuredControllers.formIntersection(liveKeys)
         rulesDisabledControllers.formIntersection(liveKeys)
         antiAdblockControllers.formIntersection(liveKeys)
         scriptletScripts = scriptletScripts.filter { liveKeys.contains($0.key) }
 
-        for tab in tabs {
+        for tab in prepared {
             configure(tab, userscripts: userscripts)
             // WKPreferences is shared with the live page, so this takes effect without recreating the web view.
             tab.webViewConfiguration.preferences.javaScriptCanOpenWindowsAutomatically = !blockPopups
@@ -1445,25 +1444,25 @@ final class ContentBlockerManager: ObservableObject {
     /// initialises AutoConsent itself (`autoAction: 'optOut'`, `isMainWorld: true`, heuristic detection on) and
     /// sends no messages anywhere, so nothing leaves the device.
     /// The raw bundle; `autoconsentSource()` wraps it with the current per-site exceptions.
-    nonisolated private static let autoconsentBundle: String? = {
+    nonisolated private static func loadAutoconsentBundle() -> String? {
         guard let url = Bundle.main.url(forResource: "autoconsent", withExtension: "js"),
               let bundle = try? String(contentsOf: url, encoding: .utf8) else {
             print("[ContentBlockerManager] Missing bundled resource: autoconsent.js")
             return nil
         }
         return bundle
-    }()
+    }
 
     /// The bundled Consent-O-Matic build (`scripts/build_consent_o_matic.py`: the extension's rule engine, all of its
     /// CMP rules, every consent category rejected). Self-contained: no messages, no network.
-    nonisolated private static let consentOMaticBundle: String? = {
+    nonisolated private static func loadConsentOMaticBundle() -> String? {
         guard let url = Bundle.main.url(forResource: "consent-o-matic", withExtension: "js"),
               let bundle = try? String(contentsOf: url, encoding: .utf8) else {
             print("[ContentBlockerManager] Missing bundled resource: consent-o-matic.js")
             return nil
         }
         return bundle
-    }()
+    }
 
     /// Wraps a consent bundle (autoconsent or Consent-O-Matic) so it does nothing on the sites in `skip` (ported from Z-Browser's
     /// `consentScriptSource`). The check uses the top page's host, which frames read from `ancestorOrigins`.
@@ -1789,7 +1788,12 @@ final class ScriptletEngine {
     private var loadTask: Task<Void, Never>?
     private(set) var isLoaded = false
     /// Built sources per "host|annoyances" (an empty string = no rules for that host).
-    private var cache: [String: String] = [:]
+    private let cache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 512 * 1024
+        return cache
+    }()
 
     func startLoading() {
         guard loadTask == nil else { return }
@@ -1812,7 +1816,7 @@ final class ScriptletEngine {
             }
             #endif
             self.isLoaded = true
-            self.cache.removeAll()
+            self.cache.removeAllObjects()
         }
     }
 
@@ -1822,7 +1826,7 @@ final class ScriptletEngine {
     }
 
     func clearCache() {
-        cache.removeAll()
+        cache.removeAllObjects()
     }
 
     /// Number of sites with scriptlet rules (diagnostics).
@@ -1833,7 +1837,7 @@ final class ScriptletEngine {
         guard isLoaded else { return nil }
         let host = rawHost.lowercased()
         let cacheKey = host + (includeAnnoyances ? "|a" : "|")
-        if let cached = cache[cacheKey] { return cached.isEmpty ? nil : cached }
+        if let cached = cache.object(forKey: cacheKey as NSString) { return cached.length == 0 ? nil : cached as String }
         var entries: [[Any]] = []
         let labels = host.split(separator: ".")
         if !labels.isEmpty {
@@ -1856,9 +1860,11 @@ final class ScriptletEngine {
         if YouTubeAdInterceptor.applies(toHost: host) {
             result += (result.isEmpty ? "" : "\n") + YouTubeAdInterceptor.script
         }
-        // Bounded: a site with rules carries the ~10 KB runtime, so at most ~1.3 MB of built sources stay cached.
-        if cache.count >= 128 { cache.removeAll() }
-        cache[cacheKey] = result
+        // Evict individual sources under pressure instead of flushing every host at capacity.
+        let cost = result.utf8.count + cacheKey.utf8.count
+        if cost <= cache.totalCostLimit {
+            cache.setObject(result as NSString, forKey: cacheKey as NSString, cost: cost)
+        }
         return result.isEmpty ? nil : result
     }
 

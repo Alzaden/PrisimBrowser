@@ -129,7 +129,7 @@ final class SecretStore: ObservableObject {
         case .google: return value(.googleAPIKey)
         case .openrouter: return value(.openrouterAPIKey)
         case .ollama: return value(.ollamaAPIKey) // Optional; empty for keyless local servers.
-        case .appleOnDevice, .mac, .server: return ""
+        case .prisimFree, .appleOnDevice, .mac, .server: return ""
         }
     }
 
@@ -141,7 +141,7 @@ final class SecretStore: ObservableObject {
         case .google: return .googleAPIKey
         case .openrouter: return .openrouterAPIKey
         case .ollama: return .ollamaAPIKey
-        case .appleOnDevice, .mac, .server: return nil
+        case .prisimFree, .appleOnDevice, .mac, .server: return nil
         }
     }
 }

@@ -185,7 +185,15 @@ final class HistoryManager: ObservableObject {
         pendingSave = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.saveDelay)
             guard !Task.isCancelled else { return }
-            self?.saveNow()
+            guard let snapshot = self?.entries else { return }
+            let data = await Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(snapshot)
+            }.value
+            // A newer edit or a synchronous privacy/background flush supersedes this snapshot.
+            guard !Task.isCancelled, let self else { return }
+            guard let data else { self.saveNow(); return }
+            self.pendingSave = nil
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
     }
 

@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -150,10 +151,9 @@ struct MayoThemeResolved {
         bubbleHex: String,
         customSnowflakes: Bool,
         imageDimming: Double,
-        imageVersion: Int
+        backgroundImage: UIImage?
     ) -> MayoThemeResolved {
         let preset = MayoThemePreset(rawValue: presetRaw) ?? MayoThemeKeys.defaultPreset
-        _ = imageVersion // Ensures SwiftUI invalidates when the saved image changes.
 
         switch preset {
         case .midnight, .winter, .iridescent, .forest, .sunset:
@@ -178,8 +178,8 @@ struct MayoThemeResolved {
                 userBubbleColor: bubble.opacity(0.78),
                 showSnowflakes: customSnowflakes,
                 usesCustomColors: true,
-                // Decoded once per saved image (keyed by `imageVersion`), not on every drawer re-render.
-                backgroundImage: MayoDrawerBackgroundImageStore.cachedImage(version: imageVersion),
+                // Loaded off the main actor by the drawer's task, never while resolving view tokens.
+                backgroundImage: backgroundImage,
                 imageDimming: imageDimming
             )
         }
@@ -210,72 +210,100 @@ enum MayoDrawerBackgroundImageStore {
         return fm.fileExists(atPath: fileURL.path) || fm.fileExists(atPath: legacyFileURL.path)
     }
 
-    static func load() -> UIImage? {
-        guard let data = (try? Data(contentsOf: fileURL)) ?? (try? Data(contentsOf: legacyFileURL)) else { return nil }
-        // Force-decode now so drawing the image later doesn't decode the JPEG on the render path.
-        guard let image = UIImage(data: data) else { return nil }
-        return image.preparingForDisplay() ?? image
+    /// File access, thumbnail decoding and JPEG encoding run in action order on one worker queue.
+    private static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.drawer-background", qos: .userInitiated)
+    @MainActor private static var generation = 0
+    private static let maxPixelSize = 1600
+
+    private static func load() -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options)
+                ?? CGImageSourceCreateWithURL(legacyFileURL as CFURL, options) else { return nil }
+        return thumbnail(from: source)
     }
 
-    /// Decoded image cache keyed by `imageVersion` (bumped by Settings whenever the image is saved or removed).
-    private final class Cache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var version: Int?
-        private var image: UIImage?
+    /// Decode only the pixels we display, including legacy files saved at the screen's 2x/3x scale.
+    /// ImageIO applies EXIF orientation before returning a scale-1, bounded bitmap.
+    private static func thumbnail(from source: CGImageSource) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
 
-        func image(for version: Int, loader: () -> UIImage?) -> UIImage? {
-            lock.lock()
-            defer { lock.unlock() }
-            if self.version == version { return image }
-            image = loader()
-            self.version = version
-            return image
+    /// Evictable decoded cache; the saved version also caches a missing file without repeated reads.
+    private static let cache: NSCache<NSNumber, UIImage> = {
+        let cache = NSCache<NSNumber, UIImage>()
+        cache.countLimit = 1
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+    // Accessed only on ioQueue.
+    private static var missingVersion: Int?
+
+    static func cachedImage(version: Int) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let key = NSNumber(value: version)
+                if let image = cache.object(forKey: key) {
+                    continuation.resume(returning: image)
+                    return
+                }
+                guard missingVersion != version else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let image = autoreleasepool { load() }
+                if let image, let cg = image.cgImage {
+                    cache.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
+                } else {
+                    missingVersion = version
+                }
+                continuation.resume(returning: image)
+            }
         }
+    }
 
-        func invalidate() {
-            lock.lock()
-            version = nil
-            image = nil
-            lock.unlock()
+    @MainActor
+    static func save(imageData: Data) async -> Bool {
+        generation &+= 1
+        let request = generation
+        let saved = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let success = autoreleasepool { () -> Bool in
+                    guard let source = CGImageSourceCreateWithData(imageData as CFData,
+                              [kCGImageSourceShouldCache: false] as CFDictionary),
+                          let resized = thumbnail(from: source),
+                          let jpeg = resized.jpegData(compressionQuality: 0.85) else { return false }
+                    do {
+                        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try jpeg.write(to: fileURL, options: [.atomic])
+                        cache.removeAllObjects()
+                        missingVersion = nil
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+                continuation.resume(returning: success)
+            }
         }
+        // A newer pick or Remove must also win over a late UI completion.
+        return saved && request == generation
     }
 
-    private static let cache = Cache()
-
-    /// The saved image, decoded from disk only when `version` changes.
-    static func cachedImage(version: Int) -> UIImage? {
-        cache.image(for: version) { load() }
-    }
-
-    static func save(imageData: Data) -> Bool {
-        guard let original = UIImage(data: imageData) else { return false }
-        let resized = downscale(original, maxDimension: 1600)
-        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else { return false }
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try jpeg.write(to: fileURL, options: [.atomic])
-            cache.invalidate()
-            return true
-        } catch {
-            return false
-        }
-    }
-
+    @MainActor
     static func remove() {
-        try? FileManager.default.removeItem(at: fileURL)
-        try? FileManager.default.removeItem(at: legacyFileURL)
-        cache.invalidate()
-    }
-
-    private static func downscale(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else { return image }
-        let scale = maxDimension / longest
-        let target = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: target)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
+        generation &+= 1
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: fileURL)
+            try? FileManager.default.removeItem(at: legacyFileURL)
+            cache.removeAllObjects()
+            missingVersion = nil
         }
     }
 }

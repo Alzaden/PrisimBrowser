@@ -27,6 +27,18 @@ struct SparkleAIGuideView: View {
     private var freeMethodsSection: some View {
         Section {
             GuideItem(
+                title: "Prisim Free AI",
+                icon: "sparkles",
+                tint: .purple,
+                badge: "Free · Default",
+                steps: [
+                    "Works out of the box with no account and no API key needed.",
+                    "Automatically uses auto-agent for Browser Use actions and auto-fast for quick chat replies.",
+                    "Disabled automatically in Private tabs when Disable AI in Private Tabs is on."
+                ]
+            )
+
+            GuideItem(
                 title: "Apple On-Device",
                 icon: "apple.logo",
                 tint: .primary,

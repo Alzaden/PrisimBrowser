@@ -28,6 +28,15 @@
       ],
       "versions": [
         {
+          "version": "1.0.4",
+          "buildVersion": "5",
+          "date": "2026-12-15T03:00:00Z",
+          "localizedDescription": "Two IPA builds are included below:\n- Prisim-v1.0.4-Liquid-Glass.ipa — Liquid Glass UI (iOS 26 Safari Liquid Glass + Frosted Glass fallback, Start Page, Tab Groups, animated searchbar tab-swipe)\n- Prisim-v1.0.4-Old-UI.ipa — Old UI (Classic layout)\n\nWhat's New in v1.0.4:\n• Prisim Free AI: Built-in zero-setup Spark AI provider (no API key required) using auto-agent for Browser Use and auto-fast for chat.\n• Split View & iPhone Duo Support: Browse two tabs side-by-side with a draggable divider, Active Pane Outline toggle, and inner-display corner-clearing insets.\n• Extension Hub & Shims: Curated Extension Hub plus chrome.bookmarks / chrome.history WebExtension API shims.\n• Bar Customizations & New App Icons: Fixed Customize Toolbar editing/default actions (Reload included), Liquid Glass custom bottom toolbar row, Frosted Glass tint auto-opacity, and refreshed prism app icons.\n• Networking & Diagnostics: SOCKS5 proxy relay, in-app Report an Issue, 24h opt-in auto-diagnostics, and UpdateChecker.\n• Performance & Memory Pass: Lazy disk previews, deferred WKWebViewConfiguration for sleeping tabs, on-demand consent bundles, off-main persistence/downloads/themes, and ProMotion high-refresh opt-in.",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Liquid-Glass.ipa",
+          "size": 6569489,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.0.3",
           "buildVersion": "4",
           "date": "2026-12-09T02:50:49Z",
@@ -78,6 +87,17 @@
     }
   ],
   "news": [
+    {
+      "title": "Prisim v1.0.4 Released",
+      "identifier": "prisim-v1-0-4",
+      "caption": "Prisim Free AI, Split View with iPhone Duo support, Extension Hub, SOCKS5 relay, Bar Customizations, and major memory/startup optimizations.",
+      "date": "2026-12-15T03:00:00Z",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+      "appID": "com.alzaden.prisim",
+      "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.4",
+      "notify": true
+    },
     {
       "title": "Prisim v1.0.3 Released",
       "identifier": "prisim-v1-0-3",
