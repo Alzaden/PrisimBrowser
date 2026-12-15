@@ -45,7 +45,8 @@ https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
 
 Most mobile browsers only give you a basic text chatbox. **Spark AI has real Browser Use**—it can actually see the page and operate the browser for you (reading the semantic tree, clicking buttons and links, filling forms, typing, and scrolling through multi-step tasks), or you can switch to **Chat only** whenever you just want quick Q&A.
 
-### Free & Local Models (No API Key Needed)
+### Built-In Free AI (Zero Setup, Free Usage Included)
+- **Prisim Free AI** — Works right out of the box with **free usage included**—no API key, account, or setup required. Automatically switches between fast Q&A and Browser Use agent mode.
 - **Apple On-Device** — Runs privately on your iPhone via Apple FoundationModels (iOS 26+).
 - **Ollama (Local / LAN)** — Connect to your own local models (e.g. `llama3.2`) with zero API keys.
 - **OpenRouter `:free`** — Curated free cloud models built right into the model picker.
@@ -66,6 +67,9 @@ Most mobile browsers only give you a basic text chatbox. **Spark AI has real Bro
 - **Background Audio Playback** — Turn on **Background Audio Playback** so videos and music keep playing when you switch tabs, leave Prisim, or lock your screen (pause/control from Lock Screen or Control Center).
 - **Website Dark Mode** — Global toggle + per-site **Dark Mode for This Site** (plus native Google Dark Theme).
 - **Hide Toolbar on Scroll**, **Disable Input Auto-Zoom** (default on), and **Pull to Refresh** (default on).
+- **Split View** — View two tabs at once (top/bottom in portrait, side-by-side in landscape / iPad / iPhone Duo) with a draggable divider, Swap Panes, and 50/50 reset.
+- **Offline Reading List** — Save pages for later with an automatic offline `.webarchive` copy (Private tabs stay isolated).
+- **Browsing & Gesture Controls** — **Low Power Mode**, **Focus Mode**, **Auto-Close Inactive Tabs**, **Shake to Undo Close Tab**, **Pinch for Tabs**, **Edge & Toolbar Swipes**, **Open Links in Background**, **Show Full URLs**, and **Unicode Domains**.
 - **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, **Request Desktop Website**, **Hide Distracting Items** (session-only element picker), **Save Page (.webarchive)**, and **Save as PDF**.
 - **YouTube SponsorBlock (Opt-In)** — K-anonymous SponsorBlock segment skipping with Undo toast.
 - **WebExtensions (iOS 18.4+)** — `WKWebExtensionController` support for regular tabs (Private tabs stay isolated) with `.zip`/`.xpi`/`.crx`/folder import, **Install from Link** (Chrome Web Store, Firefox Add-ons, or direct URL), permission prompts, and **Site & Privacy → Extensions**.
