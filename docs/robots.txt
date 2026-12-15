@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://alzaden.github.io/PrisimBrowser/sitemap.xml
+Sitemap: https://prisimbrowser.online/sitemap.xml
