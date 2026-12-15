@@ -1,3 +1,4 @@
+import ImageIO
 import Combine
 import SwiftUI
 import UIKit
@@ -353,8 +354,7 @@ final class FaviconStore: ObservableObject {
                 // The shared ephemeral session: no cookies at all (an ephemeral session of its own still kept an
                 // in-memory cookie jar) and no extra connection pool.
                 guard let request = Self.iconRequest(candidate),
-                      let (data, response) = try? await PrivacyNetwork.session.data(for: request),
-                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let data = try? await Self.downloadIcon(request),
                       let image = await Self.offMain({ Self.decoded(data) }) else { continue }
                 store(image, for: key)
                 if persist, let fileURL {
@@ -390,18 +390,28 @@ final class FaviconStore: ObservableObject {
 
     /// Decodes `data` (rejecting icons under 16px), downscaled to `maxPixelSize` and ready for display.
     private nonisolated static func decoded(_ data: Data) -> UIImage? {
-        guard let image = UIImage(data: data), image.size.width >= 16 else { return nil }
-        let pixelWidth = image.size.width * image.scale
-        if pixelWidth > maxPixelSize {
-            let side = maxPixelSize
-            let size = CGSize(width: side, height: max(1, (image.size.height * side / image.size.width).rounded()))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                image.draw(in: CGRect(origin: .zero, size: size))
-            }
+        guard data.count <= 2_097_152,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize)
+              ] as CFDictionary), min(image.width, image.height) >= 16 else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    private nonisolated static func downloadIcon(_ request: URLRequest) async throws -> Data? {
+        let (bytes, response) = try await PrivacyNetwork.session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              response.expectedContentLength <= 2_097_152 else { return nil }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 2_097_152 else { return nil }
+            data.append(byte)
         }
-        return image.preparingForDisplay() ?? image
+        return data
     }
 
     private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {

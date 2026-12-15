@@ -736,11 +736,10 @@ struct TabSwitcherView: View {
     }
 
     private func addBookmarks(for tabs: [BrowserTab]) {
-        var added = 0
-        for tab in tabs where !tab.isPrivate && !bookmarksManager.isBookmarked(tab.urlString) {
-            bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
-            added += 1
+        let entries = tabs.filter { !$0.isPrivate }.map {
+            (title: $0.title, url: $0.urlString, added: nil as Date?)
         }
+        let added = bookmarksManager.importBookmarks(entries, prepend: true)
         showToast(added == 0 ? "Already Bookmarked" : (added == 1 ? "Added 1 Bookmark" : "Added \(added) Bookmarks"))
     }
 
@@ -1080,6 +1079,7 @@ struct TabSwitcherView: View {
 /// and title underneath.
 private struct TabCardView: View {
     @ObservedObject var tab: BrowserTab
+    @State private var diskImage: UIImage?
     var layout: TabLayout = .defaultLayout
     let isActive: Bool
     let hideContent: Bool
@@ -1351,6 +1351,12 @@ private struct TabCardView: View {
         Color(.systemBackground)
             .aspectRatio(layout.previewAspectRatio, contentMode: .fit)
             .overlay { previewContent }
+            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)") {
+                diskImage = nil
+                let image = await tab.diskPreview()
+                if !Task.isCancelled { diskImage = image }
+            }
+            .onDisappear { diskImage = nil }
             .clipped()
     }
 
@@ -1368,7 +1374,7 @@ private struct TabCardView: View {
                     .font(.system(size: layout == .grid4 ? 16 : 28, weight: .semibold))
                     .foregroundColor(.secondary.opacity(0.7))
             }
-        } else if let snapshot = tab.snapshot {
+        } else if let snapshot = tab.snapshot ?? diskImage {
             // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
             // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
             // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on

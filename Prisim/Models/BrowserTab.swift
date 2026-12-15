@@ -247,7 +247,42 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var loadedWebView: TouchTrackingWebView?
     /// The configuration every web view of this tab is built from. Its content controller, preferences and website
     /// data store are the same objects the live web view uses, so rules/scripts can be attached without a web view.
-    let webViewConfiguration: WKWebViewConfiguration
+    private var storedConfiguration: WKWebViewConfiguration?
+    var hasWebConfiguration: Bool { storedConfiguration != nil }
+    var webViewConfiguration: WKWebViewConfiguration {
+        if let storedConfiguration { return storedConfiguration }
+        let config = Self.makeConfiguration(isPrivate: isPrivate)
+        storedConfiguration = config
+        return config
+    }
+
+    private static func makeConfiguration(isPrivate: Bool) -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.applicationNameForUserAgent = Self.safariApplicationName
+        // Loads known HSTS-preload hosts over HTTPS even when a link says http:// (iOS 14.5+).
+        config.upgradeKnownHostsToHTTPS = true
+        // Private tabs share one non-persistent store (dropped when the last Private tab closes), so WebKit
+        // keeps one network-process session and one memory cache for Private Browsing instead of one per tab.
+        config.websiteDataStore = isPrivate ? Self.sharedPrivateDataStore() : .default()
+        // Proxy / Tor Relay (iOS 17+): set on the stores before the first request goes out.
+        ProxyRelayManager.shared.ensureApplied()
+        // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
+        ContentBlockerManager.applyMediaPolicy(to: config)
+        // Like Safari: pinch-to-zoom works even where a page caps or disables scaling. This is also what lets
+        // "Disable Input Auto-Zoom" cap the viewport at 1x (no zoom on focus) without blocking pinch.
+        config.ignoresViewportScaleLimits = true
+        // With pop-up blocking on, WebKit itself refuses `window.open()` calls made without a user gesture.
+        config.preferences.javaScriptCanOpenWindowsAutomatically = !ContentBlockerManager.isBlockPopupsEnabled
+        // WebExtensions (iOS 18.4+): one shared controller, so enabling/disabling applies to every open tab.
+        // Private tabs are kept out of extensions' reach unless "Allow Extensions in Private Mode" is on. With
+        // no extension switched on, the controller is left off entirely (it adds per-page work); tabs opened
+        // after one is enabled get it.
+        if #available(iOS 18.4, *), !isPrivate || WebExtensionManager.allowsPrivateAccess,
+           WebExtensionManager.shared.hasEnabledExtensions {
+            config.webExtensionController = WebExtensionManager.shared.controller
+        }
+        return config
+    }
     /// Pinned to the Essentials bar in the tab overview (persisted for regular tabs).
     @Published var isEssential: Bool = false
     /// The Tab Group this regular tab belongs to (nil: the ungrouped "N Tabs" space). Always nil for Private tabs.
@@ -300,8 +335,27 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     /// The page's sampled background; fills side safe-area strips (status column, landscape notch) beside the page.
     @Published var pageBackgroundColor: UIColor?
     /// Last captured page preview, shown in the tab overview. May be dropped on a memory warning (regular tabs
-    /// reload it from disk, see `BrowserTabManager.reloadMissingSnapshots()`).
+    /// reload it from disk, see `diskPreview()`).
     @Published var snapshot: UIImage?
+    private var previewRead: Task<UIImage?, Never>?
+    private var missingVersion: Int?
+
+    // Only visible cards own decoded disk images. Never publish a disk read as a new capture.
+    func diskPreview() async -> UIImage? {
+        guard !isPrivate, snapshot == nil, missingVersion != snapshotVersion else { return nil }
+        if let previewRead { return await previewRead.value }
+        let version = snapshotVersion
+        let read = Task { [id] in
+            await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+                TabSessionStore.loadSnapshots(for: [id]) { continuation.resume(returning: $0[id]) }
+            }
+        }
+        previewRead = read
+        let image = await read.value
+        previewRead = nil
+        if image == nil { missingVersion = version }
+        return image
+    }
     /// Bumped by `captureSnapshot` for every new preview (not when one is restored, dropped or reloaded), so
     /// `TabSessionStore` only re-encodes previews that actually changed.
     private(set) var snapshotVersion = 0
@@ -334,7 +388,12 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     var replaysSavedAddress = false
     /// `WKWebView.interactionState` (back/forward list + scroll position) saved when the tab's web view was
     /// released by `sleep()`; restored on wake instead of a plain reload of the saved address.
-    var savedInteractionState: Any?
+    var savedInteractionState: Any? {
+        didSet { savedInteractionStateVersion &+= 1 }
+    }
+    /// Bumped whenever `savedInteractionState` is replaced, so `TabSessionStore` can skip re-serializing a sleeping
+    /// tab's unchanged state on every save.
+    private(set) var savedInteractionStateVersion = 0
     /// A restored tab whose interaction state is on disk (`TabSessionStore`), read lazily when the tab wakes.
     var hasPersistedInteractionState = false
     /// True while this background tab's media is suspended by `suspendMediaInBackground`.
@@ -415,43 +474,16 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         isPrivate: Bool = false,
         deferInitialLoad: Bool = false,
         popupConfiguration: WKWebViewConfiguration? = nil,
-        id: UUID = UUID()
+        id: UUID = UUID(),
+        deferConfiguration: Bool = false
     ) {
         self.id = id
         self.isPrivate = isPrivate
 
-        let config: WKWebViewConfiguration
-        if let popupConfiguration {
-            config = popupConfiguration
-        } else {
-            config = WKWebViewConfiguration()
-            config.applicationNameForUserAgent = Self.safariApplicationName
-            // Loads known HSTS-preload hosts over HTTPS even when a link says http:// (iOS 14.5+).
-            config.upgradeKnownHostsToHTTPS = true
-            // Private tabs share one non-persistent store (dropped when the last Private tab closes), so WebKit
-            // keeps one network-process session and one memory cache for Private Browsing instead of one per tab.
-            config.websiteDataStore = isPrivate ? Self.sharedPrivateDataStore() : .default()
-            // Proxy / Tor Relay (iOS 17+): set on the stores before the first request goes out.
-            ProxyRelayManager.shared.ensureApplied()
-            // Inline playback always on; PiP/AirPlay follow "Restrict Media Players" (read once — WebKit copies these at creation).
-            ContentBlockerManager.applyMediaPolicy(to: config)
-            // Like Safari: pinch-to-zoom works even where a page caps or disables scaling. This is also what lets
-            // "Disable Input Auto-Zoom" cap the viewport at 1x (no zoom on focus) without blocking pinch.
-            config.ignoresViewportScaleLimits = true
-            // With pop-up blocking on, WebKit itself refuses `window.open()` calls made without a user gesture.
-            config.preferences.javaScriptCanOpenWindowsAutomatically = !ContentBlockerManager.isBlockPopupsEnabled
-            // WebExtensions (iOS 18.4+): one shared controller, so enabling/disabling applies to every open tab.
-            // Private tabs are kept out of extensions' reach unless "Allow Extensions in Private Mode" is on. With
-            // no extension switched on, the controller is left off entirely (it adds per-page work); tabs opened
-            // after one is enabled get it.
-            if #available(iOS 18.4, *), !isPrivate || WebExtensionManager.allowsPrivateAccess,
-               WebExtensionManager.shared.hasEnabledExtensions {
-                config.webExtensionController = WebExtensionManager.shared.controller
-            }
+        storedConfiguration = popupConfiguration
+        if !deferConfiguration && popupConfiguration == nil {
+            storedConfiguration = Self.makeConfiguration(isPrivate: isPrivate)
         }
-
-        // The web view itself (and its KVO observers) is only created on first use of `webView`; see `makeWebView()`.
-        self.webViewConfiguration = config
 
         super.init()
 
@@ -535,6 +567,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if let live = loadedWebView, live.url != nil { return live.interactionState }
         return savedInteractionState
     }
+
+    /// True when `currentInteractionState` comes from a live web view (it can change between saves).
+    var hasLiveInteractionState: Bool { loadedWebView?.url != nil }
 
     /// The tab left the screen: suspends its media (and keeps it from starting) unless Background Audio is on and
     /// something is actually playing, which then keeps playing.
@@ -735,6 +770,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Width in points of the tab-overview previews; they're rendered at scale 1 (180 px wide) to keep them small.
     static let snapshotWidth: CGFloat = 180
+    private final class PreviewRequest {
+        weak var view: WKWebView?
+        var callbacks: [() -> Void] = []
+    }
+    private var previewRequest: PreviewRequest?
 
     /// Captures a small preview of the page for the tab overview. Taken when the tab is left (tab switch), before it
     /// goes to sleep and when the Tab Switcher opens. A tab without a web view keeps its previous preview.
@@ -743,17 +783,28 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             completion?()
             return
         }
+        // Switching away and immediately sleeping can ask for the same WebKit render twice.
+        if let request = previewRequest, request.view === webView {
+            if let completion { request.callbacks.append(completion) }
+            return
+        }
+        let request = PreviewRequest()
+        request.view = webView
+        if let completion { request.callbacks.append(completion) }
+        previewRequest = request
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = NSNumber(value: Double(Self.snapshotWidth))
         config.afterScreenUpdates = false
         webView.takeSnapshot(with: config) { [weak self] image, _ in
             Task { @MainActor in
-                if let image, let self {
+                defer { request.callbacks.forEach { $0() } }
+                guard let self, self.previewRequest === request else { return }
+                self.previewRequest = nil
+                if let image, let view = request.view, self.loadedWebView === view {
                     self.snapshot = Self.downscaledSnapshot(image)
                     // Lets `TabSessionStore` tell a new preview from the one it last wrote.
                     self.snapshotVersion &+= 1
                 }
-                completion?()
             }
         }
     }
@@ -1852,7 +1903,9 @@ extension BrowserTab {
     /// The next use of `webView` (on `wake()`) builds a fresh one from `webViewConfiguration` (same content rules,
     /// userscripts and website data store) and loads the saved address again. A tab under agent control
     /// (`BrowserTabManager.keepsTabAwake`) stays awake.
-    func sleep(capturingSnapshot: Bool = true) {
+    func sleep(capturingSnapshot: Bool = true, completion: (() -> Void)? = nil) {
+        var pending = false
+        defer { if !pending { completion?() } }
         guard !isSleeping, !isFrontmost, tabManager?.keepsTabAwake?(self) != true,
               tabManager?.isInSplitPair(id) != true else { return }
         if loadedWebView?.url == nil {
@@ -1863,8 +1916,12 @@ extension BrowserTab {
             return
         }
         if capturingSnapshot {
-            captureSnapshot { [weak self] in
-                self?.releaseWebView()
+            pending = true
+            captureSnapshot { [weak self, weak original = loadedWebView] in
+                defer { completion?() }
+                guard let self, let original, self.loadedWebView === original,
+                      self.tabManager?.keepsTabAwake?(self) != true else { return }
+                self.releaseWebView()
             }
         } else {
             releaseWebView()
@@ -1884,8 +1941,10 @@ extension BrowserTab {
     /// Addresses that turned out to be downloads are skipped (falling back to the last real page), so a saved or
     /// sleeping tab never starts a download again when it's restored or woken.
     var restorableURL: URL? {
-        let candidates = [loadedWebView?.url, pendingInitialURL, URL(string: urlString), lastCommittedURL]
-        for case let url? in candidates where !isDownloadOnly(url) { return url }
+        if let url = loadedWebView?.url, !isDownloadOnly(url) { return url }
+        if let url = pendingInitialURL, !isDownloadOnly(url) { return url }
+        if let url = URL(string: urlString), !isDownloadOnly(url) { return url }
+        if let url = lastCommittedURL, !isDownloadOnly(url) { return url }
         return nil
     }
 
@@ -1893,6 +1952,8 @@ extension BrowserTab {
     /// Called lazily by `webView` (first use, or the first use after `sleep()`), and right away for pop-ups.
     @discardableResult
     private func makeWebView() -> TouchTrackingWebView {
+        // A never-opened restored tab needs the latest rules before WebKit copies the configuration.
+        if !hasWebConfiguration { tabManager?.tabConfigurator?(self) }
         let wv = TouchTrackingWebView(frame: .zero, configuration: webViewConfiguration)
         // Settings → Tabs & Gestures → Edge Swipe (back / forward).
         wv.allowsBackForwardNavigationGestures = BrowsingPrefs.edgeSwipeEnabled
@@ -1978,6 +2039,8 @@ final class BrowserTabManager: ObservableObject {
     /// Low Power Mode / Auto-Close Tabs check every 5 minutes while the app is in use (a timer that does nothing
     /// when both are off; iOS suspends it with the app).
     private var maintenanceTimer: Timer?
+    private var drainingIdleTabs = false
+    private var startedLaunchLoads = false
 
     /// A closed regular tab that can be reopened (Shake to Undo, "Reopen Closed Tab"). Private tabs are never kept.
     struct ClosedTab {
@@ -2082,7 +2145,7 @@ final class BrowserTabManager: ObservableObject {
 
     /// Memory warning: only the visible tab and the most recently shown other one stay live (on ~3 GB devices, only
     /// the visible tab; no previews are taken for the rest), and the decoded previews of the other tabs are dropped
-    /// once they're safely on disk; they're read back lazily (`reloadMissingSnapshots()`) when the Tab Switcher opens.
+    /// once they're safely on disk; they're read back lazily (`diskPreview()`) when the Tab Switcher opens.
     func handleMemoryWarning() {
         let others = tabs
             .filter { !$0.isSleeping && !isOnScreen($0.id) }
@@ -2096,19 +2159,6 @@ final class BrowserTabManager: ObservableObject {
             )
         }
         sessionStore.dropPersistedSnapshots(of: tabs.filter { !isOnScreen($0.id) }, manager: self)
-    }
-
-    /// Reads previews dropped on a memory warning back from disk (off the main thread). Regular tabs only:
-    /// Private tabs' previews are never written.
-    func reloadMissingSnapshots() {
-        let missing = tabs.filter { !$0.isPrivate && $0.snapshot == nil }.map(\.id)
-        guard !missing.isEmpty else { return }
-        TabSessionStore.loadSnapshots(for: missing) { [weak self] images in
-            guard let self else { return }
-            for tab in self.tabs where tab.snapshot == nil {
-                if let image = images[tab.id] { tab.snapshot = image }
-            }
-        }
     }
 
     /// Downloads → Open on a saved `.webarchive`: shown offline in the visible tab.
@@ -2164,8 +2214,6 @@ final class BrowserTabManager: ObservableObject {
                 tab.isFrontmost = (tab.id == activeID)
             }
             sessionStore.noteRestored(restored.tabs)
-            // Saved previews load (and decode) off the main thread, so launch never waits on them.
-            reloadMissingSnapshots()
             WebExtensionManager.shared.attach(tabManager: self)
             observeMemoryWarnings()
             observeOfflineArchiveRequests()
@@ -2415,6 +2463,9 @@ final class BrowserTabManager: ObservableObject {
 
     /// Starts any deferred initial loads (used once at launch after configuration).
     func startPendingLoads() {
+        // Filter readiness and the timeout race; only the first needs to scan and observe tabs.
+        guard !startedLaunchLoads else { return }
+        startedLaunchLoads = true
         // Auto-Close Tabs: saved tabs not visited for the chosen period close before anything loads.
         closeExpiredTabs()
         // Sleeping (restored) tabs load when they're selected.
@@ -2641,7 +2692,7 @@ final class BrowserTabManager: ObservableObject {
 
     /// Deletes a Tab Group and closes its tabs (like Safari).
     func deleteTabGroup(_ id: UUID) {
-        closeAll(in: .group(id))
+        closeAll(in: .group(id), deletingGroup: true)
         tabGroups.removeAll { $0.id == id }
     }
 
@@ -2666,7 +2717,7 @@ final class BrowserTabManager: ObservableObject {
     }
 
     /// Closes every tab of a space. The visible tab moves to another space (or a fresh Start Page tab).
-    func closeAll(in space: TabSpace) {
+    func closeAll(in space: TabSpace, deletingGroup: Bool = false) {
         let closing = tabs(in: space)
         guard !closing.isEmpty else { return }
         closing.forEach {
@@ -2689,7 +2740,7 @@ final class BrowserTabManager: ObservableObject {
                 tabs = remaining
             } else {
                 let fresh = makeStartPageTab(isPrivate: false)
-                if case .group(let id) = space { fresh.groupID = id }
+                if !deletingGroup, case .group(let id) = space { fresh.groupID = id }
                 activeTabID = fresh.id
                 tabs = remaining + [fresh]
             }
@@ -2702,11 +2753,9 @@ final class BrowserTabManager: ObservableObject {
     func arrangeTabs(in space: TabSpace, by key: TabArrangement) {
         let members = tabs(in: space)
         guard members.count > 1 else { return }
-        let sorted = members.sorted { a, b in
-            let ka = key == .title ? a.title : (FaviconStore.key(for: a.urlString) ?? a.title)
-            let kb = key == .title ? b.title : (FaviconStore.key(for: b.urlString) ?? b.title)
-            return ka.localizedStandardCompare(kb) == .orderedAscending
-        }
+        let sorted = members.map { tab in
+            (tab, key == .title ? tab.title : (FaviconStore.key(for: tab.urlString) ?? tab.title))
+        }.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map { $0.0 }
         // The space's slots in `tabs` keep their positions; only who sits in them changes.
         var iterator = sorted.makeIterator()
         let reordered = tabs.map { $0.space == space ? (iterator.next() ?? $0) : $0 }
@@ -2759,16 +2808,23 @@ final class BrowserTabManager: ObservableObject {
 // MARK: - Low Power Mode, Auto-Close Tabs, recently closed tabs, gestures
 
 extension BrowserTabManager {
-    /// Starts the 5-minute maintenance timer and the return-to-foreground check (both cheap no-ops while Low Power
-    /// Mode and Auto-Close Tabs are off).
-    fileprivate func startMaintenance() {
-        maintenanceTimer?.invalidate()
+    private func updateMaintenanceTimer() {
+        guard BrowsingPrefs.isLowPowerModeEnabled || AutoCloseTabsInterval.current != .manually else {
+            maintenanceTimer?.invalidate()
+            maintenanceTimer = nil
+            return
+        }
+        guard maintenanceTimer == nil else { return }
         let timer = Timer(timeInterval: BrowsingPrefs.maintenanceInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.runMaintenance() }
         }
         timer.tolerance = 60
         RunLoop.main.add(timer, forMode: .common)
         maintenanceTimer = timer
+    }
+
+    fileprivate func startMaintenance() {
+        updateMaintenanceTimer()
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
@@ -2778,6 +2834,7 @@ extension BrowserTabManager {
     }
 
     func runMaintenance() {
+        updateMaintenanceTimer()
         closeExpiredTabs()
         sleepLongIdleTabs()
     }
@@ -2791,7 +2848,19 @@ extension BrowserTabManager {
                 && now.timeIntervalSince($0.lastActiveAt) >= BrowsingPrefs.lowPowerIdleInterval
         }
         guard !idle.isEmpty else { return }
-        idle.forEach { $0.sleep(capturingSnapshot: true) }
+        guard !drainingIdleTabs else { return }
+        drainingIdleTabs = true
+        Task { @MainActor in
+            defer { drainingIdleTabs = false }
+            for tab in idle {
+                guard BrowsingPrefs.isLowPowerModeEnabled else { break }
+                guard tab.tabManager === self, !isOnScreen(tab.id),
+                      now.timeIntervalSince(tab.lastActiveAt) >= BrowsingPrefs.lowPowerIdleInterval else { continue }
+                await withCheckedContinuation { continuation in
+                    tab.sleep { continuation.resume() }
+                }
+            }
+        }
         DiagnosticsManager.shared.record("Low Power Mode: put \(idle.count) idle tab(s) to sleep", category: "Tabs")
     }
 

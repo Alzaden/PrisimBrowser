@@ -2,7 +2,7 @@
 
 > **Safari looks. Real privacy. An AI that actually browses for you—or turns off completely.**
 
-[![Website](https://img.shields.io/badge/Website-alzaden.github.io%2FPrisimBrowser-0A84FF)](https://alzaden.github.io/PrisimBrowser/)
+[![Website](https://img.shields.io/badge/Website-prisimbrowser.online-0A84FF)](https://prisimbrowser.online/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Prisim%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/8jyZ5fVtjF)
 
 **Prisim** is a Mobile Safari–styled iOS browser (**iOS 15.0+** — *iOS 15 support is Beta; iOS 16+ is stable*) built with SwiftUI and `WKWebView`, packed with Ad & Tracker Blocker v2, Custom Blocklists, SponsorBlock, offline `.webarchive`/PDF saving, userscripts, and **Spark AI** with real **Browser Use** (or toggle AI off completely).
@@ -13,7 +13,7 @@
 
 ## 🎬 Launch Video
 
-https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
+[![Prisim v1.0.4 Launch Video](docs/assets/brag-v104.jpg)](https://prisimbrowser.online/)
 
 ---
 
@@ -45,7 +45,8 @@ https://github.com/user-attachments/assets/c3933d82-51f8-4f31-91a7-153dd49836d7
 
 Most mobile browsers only give you a basic text chatbox. **Spark AI has real Browser Use**—it can actually see the page and operate the browser for you (reading the semantic tree, clicking buttons and links, filling forms, typing, and scrolling through multi-step tasks), or you can switch to **Chat only** whenever you just want quick Q&A.
 
-### Free & Local Models (No API Key Needed)
+### Built-In Free AI (Zero Setup, Free Usage Included)
+- **Prisim Free AI** — Works right out of the box with **free usage included**—no API key, account, or setup required. Automatically switches between fast Q&A and Browser Use agent mode.
 - **Apple On-Device** — Runs privately on your iPhone via Apple FoundationModels (iOS 26+).
 - **Ollama (Local / LAN)** — Connect to your own local models (e.g. `llama3.2`) with zero API keys.
 - **OpenRouter `:free`** — Curated free cloud models built right into the model picker.
@@ -66,6 +67,9 @@ Most mobile browsers only give you a basic text chatbox. **Spark AI has real Bro
 - **Background Audio Playback** — Turn on **Background Audio Playback** so videos and music keep playing when you switch tabs, leave Prisim, or lock your screen (pause/control from Lock Screen or Control Center).
 - **Website Dark Mode** — Global toggle + per-site **Dark Mode for This Site** (plus native Google Dark Theme).
 - **Hide Toolbar on Scroll**, **Disable Input Auto-Zoom** (default on), and **Pull to Refresh** (default on).
+- **Split View** — View two tabs at once (top/bottom in portrait, side-by-side in landscape / iPad / iPhone Duo) with a draggable divider, Swap Panes, and 50/50 reset.
+- **Offline Reading List** — Save pages for later with an automatic offline `.webarchive` copy (Private tabs stay isolated).
+- **Browsing & Gesture Controls** — **Low Power Mode**, **Focus Mode**, **Auto-Close Inactive Tabs**, **Shake to Undo Close Tab**, **Pinch for Tabs**, **Edge & Toolbar Swipes**, **Open Links in Background**, **Show Full URLs**, and **Unicode Domains**.
 - **Page Tools Menu** — **Fullscreen** (swipe from top or bottom edge to exit), **Page Zoom (50%–200%)**, **Request Desktop Website**, **Hide Distracting Items** (session-only element picker), **Save Page (.webarchive)**, and **Save as PDF**.
 - **YouTube SponsorBlock (Opt-In)** — K-anonymous SponsorBlock segment skipping with Undo toast.
 - **WebExtensions (iOS 18.4+)** — `WKWebExtensionController` support for regular tabs (Private tabs stay isolated) with `.zip`/`.xpi`/`.crx`/folder import, **Install from Link** (Chrome Web Store, Firefox Add-ons, or direct URL), permission prompts, and **Site & Privacy → Extensions**.
@@ -99,9 +103,9 @@ Add the official repo source for one-tap installs and automatic updates:
   ```
 
 ### Option 2: Manual Sideload (`.ipa`)
-Download either unsigned `v1.0.3` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
-- **[Prisim-v1.0.3-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Liquid-Glass.ipa)** — Liquid Glass UI
-- **[Prisim-v1.0.3-Old-UI.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Old-UI.ipa)** — Old UI (classic layout)
+Download either unsigned `v1.0.4` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
+- **[Prisim-v1.0.4-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Liquid-Glass.ipa)** — Liquid Glass UI
+- **[Prisim-v1.0.4-Old-UI.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Old-UI.ipa)** — Old UI (classic layout)
 
 ### Option 3: Build from Source
 1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.
@@ -117,11 +121,8 @@ To connect Sparkle AI to your local `antigravity` CLI over HTTPS with Tailscale,
 
 ## 💬 Bugs, Support & Community
 
-- **Help Improve Prisim (Send Diagnostics):** So I can improve the app and continue development, please send your diagnostics/analytics report via **Settings → Diagnostics → Export Diagnostics** *(contains no browsing history, URLs, page titles, cookies, or API keys)*. Submit the `.txt` file either way:
-  - **Website:** **[alzaden.github.io/PrisimBrowser/#diagnostics](https://alzaden.github.io/PrisimBrowser/#diagnostics)**
-  - **Discord:** Drop it in **`#diagnostics-drop`** on **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** *(private drop-box — only mods/staff can see uploads)*
 - **Bug Reports & Feature Requests:** Open an issue directly on **[GitHub Issues](https://github.com/Alzaden/PrisimBrowser/issues/new/choose)** (fastest way to report bugs—no extra account needed).
-- **Update Drops & Chat (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** if you want `.ipa` release pings or casual chat.
+- **Tickets & Update Drops (Optional):** Join the **[Prisim Discord](https://discord.gg/8jyZ5fVtjF)** for `.ipa` release pings, bug/suggestion tickets, or dropping diagnostics in `#diagnostics-drop`.
 
 ---
 

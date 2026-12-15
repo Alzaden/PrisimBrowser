@@ -132,6 +132,11 @@ final class SessionDownloadRegistry: @unchecked Sendable {
         background = stored
     }
 
+    var hasBackgroundRecords: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !background.isEmpty
+    }
+
     func insert(_ record: SessionDownloadRecord, taskID: Int, kind: Kind) {
         lock.lock(); defer { lock.unlock() }
         switch kind {
@@ -195,6 +200,41 @@ final class SessionDownloadRegistry: @unchecked Sendable {
     }
 }
 
+// MARK: - Progress delivery
+
+/// Filter noisy delegate/KVO updates before allocating main-actor tasks. Completion is delivered separately.
+/// Accessed from the serial URLSession delegate queue, WebKit KVO and the main actor.
+final class DownloadProgressGate: @unchecked Sendable {
+    private struct Sample {
+        var fraction: Double?
+        var time: TimeInterval = 0
+    }
+    private let lock = NSLock()
+    private var samples: [UUID: Sample] = [:]
+
+    func begin(_ id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        samples[id] = Sample()
+    }
+
+    func remove(_ id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        samples.removeValue(forKey: id)
+    }
+
+    func shouldPublish(_ id: UUID, fraction: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard fraction.isFinite else { return false }
+        lock.lock(); defer { lock.unlock() }
+        guard let previous = samples[id] else { return false }
+        if let last = previous.fraction {
+            guard fraction != last,
+                  fraction >= 1 || abs(fraction - last) >= 0.01 || now - previous.time >= 0.25 else { return false }
+        }
+        samples[id] = Sample(fraction: fraction, time: now)
+        return true
+    }
+}
+
 // MARK: - DownloadManager
 
 /// Regular downloads go to Documents/Downloads (visible in the Files app); Private-tab downloads go to a temporary
@@ -229,6 +269,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
     // URLSession transfers
     private let registry = SessionDownloadRegistry()
+    nonisolated private let progressGate = DownloadProgressGate()
     /// In-flight URLSession tasks by download item, so removing an item can cancel its transfer.
     private var sessionTasks: [UUID: URLSessionDownloadTask] = [:]
     /// The request each URLSession download was started with (tab cookies, user agent, referrer), reused by Retry
@@ -364,6 +405,8 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Recreates the background session at launch so transfers that finished while Prisim was suspended or
     /// terminated are delivered, and lists the ones still running.
     func reconnectBackgroundSession() {
+        // No saved transfers: leave session creation to the first download or iOS event callback.
+        guard registry.hasBackgroundRecords else { return }
         let session = backgroundSession
         let startedAt = Date()
         Task { @MainActor in
@@ -395,6 +438,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     suggestedFilename: record.suggestedFilename
                 ))
                 sessionTasks[record.itemID] = task
+                progressGate.begin(record.itemID)
                 if let request = task.originalRequest { replayRequests[record.itemID] = request }
             }
         }
@@ -497,6 +541,7 @@ final class DownloadManager: NSObject, ObservableObject {
         // Recorded before `resume()`, so even an instant completion finds its destination.
         registry.insert(record, taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
         sessionTasks[item.id] = task
+        progressGate.begin(item.id)
         if item.isPrivate { beginPrivateGrace(for: task.taskIdentifier) }
         task.resume()
     }
@@ -576,6 +621,7 @@ final class DownloadManager: NSObject, ObservableObject {
         }
         sessionTasks.removeValue(forKey: record.itemID)
         lastProgressPublish.removeValue(forKey: record.itemID)
+        progressGate.remove(record.itemID)
         if let idx = downloads.firstIndex(where: { $0.id == record.itemID }) {
             if let destination {
                 downloads[idx].destinationURL = destination
@@ -630,6 +676,8 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Cancels and forgets every URLSession transfer of one kind.
     private func cancelSessionTasks(_ kind: SessionDownloadRegistry.Kind) {
         for record in registry.removeAll(kind: kind).values {
+            progressGate.remove(record.itemID)
+            lastProgressPublish.removeValue(forKey: record.itemID)
             sessionTasks.removeValue(forKey: record.itemID)?.cancel()
         }
         if kind == .ephemeral {
@@ -658,11 +706,14 @@ final class DownloadManager: NSObject, ObservableObject {
         downloads.insert(item, at: 0)
 
         let itemID = item.id
-        let obs = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
+        progressGate.begin(itemID)
+        let obs = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self, progressGate] prog, _ in
             let fraction = prog.fractionCompleted
+            guard progressGate.shouldPublish(itemID, fraction: fraction) else { return }
             Task { @MainActor in
-                // Throttled (see `updateProgress`); completion is published by `finish`.
-                self?.updateProgress(itemID, fraction)
+                // A stopped WebKit transfer may still have an actor task queued by KVO.
+                guard let self, self.activeDownloads[key]?.id == itemID else { return }
+                self.updateProgress(itemID, fraction)
             }
         }
         activeDownloads[key] = ActiveDownload(id: itemID, observation: obs, download: download, isPrivate: isPrivate)
@@ -718,6 +769,7 @@ final class DownloadManager: NSObject, ObservableObject {
               let idx = downloads.firstIndex(where: { $0.id == entry.id }) else { return }
         entry.observation?.invalidate()
         lastProgressPublish.removeValue(forKey: entry.id)
+        progressGate.remove(entry.id)
         if let path = downloads[idx].destinationURL?.path {
             DownloadFileNamer.shared.release(path)
         }
@@ -746,6 +798,7 @@ final class DownloadManager: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: url)
         }
         lastProgressPublish.removeValue(forKey: item.id)
+        progressGate.remove(item.id)
         replayRequests.removeValue(forKey: item.id)
         downloads.removeAll { $0.id == item.id }
     }
@@ -791,6 +844,7 @@ final class DownloadManager: NSObject, ObservableObject {
             }
         }
         lastProgressPublish.removeValue(forKey: item.id)
+        progressGate.remove(item.id)
     }
 
     /// Retry a failed or cancelled download: from resume data when there is some, else from `sourceURL`.
@@ -807,6 +861,7 @@ final class DownloadManager: NSObject, ObservableObject {
     /// the task's own (cancelled) completion report is ignored and nothing about it outlives a relaunch.
     private func stopSessionTask(_ task: URLSessionDownloadTask, for itemID: UUID, kind: SessionDownloadRegistry.Kind) {
         registry.remove(taskID: task.taskIdentifier, kind: kind)
+        progressGate.remove(itemID)
         sessionTasks.removeValue(forKey: itemID)
         if kind == .ephemeral { endPrivateGrace(for: task.taskIdentifier) }
         task.cancel(byProducingResumeData: { [weak self] data in
@@ -851,6 +906,8 @@ final class DownloadManager: NSObject, ObservableObject {
     private func cancelActive(where filter: (ActiveDownload) -> Bool) {
         for (key, entry) in activeDownloads where filter(entry) {
             entry.observation?.invalidate()
+            progressGate.remove(entry.id)
+            lastProgressPublish.removeValue(forKey: entry.id)
             activeDownloads.removeValue(forKey: key)
             if let bgID = webKitGraceTasks.removeValue(forKey: key) {
                 UIApplication.shared.endBackgroundTask(bgID)
@@ -936,7 +993,11 @@ extension DownloadManager: URLSessionDownloadDelegate {
         guard totalBytesExpectedToWrite > 0,
               let record = registry.record(taskID: downloadTask.taskIdentifier, kind: Self.kind(of: session)) else { return }
         let fraction = min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        guard progressGate.shouldPublish(record.itemID, fraction: fraction) else { return }
+        let taskID = downloadTask.taskIdentifier
         Task { @MainActor in
+            // A resumed item can already own a newer task by the time this callback reaches the actor.
+            guard self.sessionTasks[record.itemID]?.taskIdentifier == taskID else { return }
             self.updateProgress(record.itemID, fraction)
         }
     }

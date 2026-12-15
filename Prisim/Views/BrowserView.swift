@@ -657,8 +657,6 @@ struct BrowserView: View {
     }
 
     private func openTabSwitcher() {
-        // Previews dropped on a memory warning come back from disk for the overview.
-        tabManager.reloadMissingSnapshots()
         // Grab a fresh preview of the current page before the overview covers it. In Split View the other pane
         // never leaves the screen (which is when a tab normally gets its preview), so it's captured here too.
         if tabManager.isSplitViewActive,
@@ -698,10 +696,29 @@ struct BrowserView: View {
         }
     }
 
+    /// True on iPhone Duo's unfolded inner display (large rounded corners, minimal safe area in landscape/fullscreen).
+    private func isDuoInnerDisplay(_ proxy: GeometryProxy) -> Bool {
+        BrowsingPrefs.isIPhoneDuo && min(proxy.size.width, proxy.size.height) >= 600
+    }
+
+    private func effectiveTopInset(_ proxy: GeometryProxy) -> CGFloat {
+        max(proxy.safeAreaInsets.top, isDuoInnerDisplay(proxy) ? 16 : 0)
+    }
+
+    private func effectiveSideInset(_ raw: CGFloat, _ proxy: GeometryProxy) -> CGFloat {
+        max(raw, isDuoInnerDisplay(proxy) ? 16 : 0)
+    }
+
+    private func effectiveFullscreenBottomInset(_ proxy: GeometryProxy) -> CGFloat {
+        max(proxy.safeAreaInsets.bottom, isDuoInnerDisplay(proxy) ? 16 : 0)
+    }
+
     /// Fullscreen: the page alone, with a small exit pill and edge-swipe strips.
     private func fullscreenLayout(_ proxy: GeometryProxy) -> some View {
-        ZStack {
-            sideSafeAreaClear(webViews(topInset: proxy.safeAreaInsets.top, bottomInset: 0), proxy, bottomInset: 0)
+        let top = effectiveTopInset(proxy)
+        let bottom = effectiveFullscreenBottomInset(proxy)
+        return ZStack {
+            sideSafeAreaClear(webViews(topInset: top, bottomInset: bottom), proxy, topInset: top, bottomInset: bottom)
                 .ignoresSafeArea()
             privateLockOverlay.ignoresSafeArea().zIndex(20)
             FullscreenExitControls { chrome.exitFullscreen() }
@@ -709,18 +726,18 @@ struct BrowserView: View {
         }
     }
 
-    /// Side safe areas (landscape notch, iPhone Duo's status column) stay clear of the page, as in Safari and the
-    /// top-bar layout; the strips take the page's own background colour (per pane in Split View).
+    /// Side safe areas (landscape notch, iPhone Duo's status column and inner-display corners) stay clear of the page,
+    /// as in Safari and the top-bar layout; the strips take the page's own background colour (per pane in Split View).
     private func sideSafeAreaClear<Page: View>(_ page: Page, _ proxy: GeometryProxy,
-                                               bottomInset: CGFloat) -> some View {
+                                               topInset: CGFloat, bottomInset: CGFloat) -> some View {
         page
-            .padding(.leading, proxy.safeAreaInsets.leading)
-            .padding(.trailing, proxy.safeAreaInsets.trailing)
+            .padding(.leading, effectiveSideInset(proxy.safeAreaInsets.leading, proxy))
+            .padding(.trailing, effectiveSideInset(proxy.safeAreaInsets.trailing, proxy))
             .background(
                 PageSideFills(primary: tabManager.splitPrimaryTab ?? tabManager.activeTab,
                               secondary: tabManager.splitSecondaryTab,
                               ratio: tabManager.splitRatio,
-                              topInset: proxy.safeAreaInsets.top,
+                              topInset: topInset,
                               bottomInset: bottomInset)
                     .ignoresSafeArea()
             )
@@ -892,13 +909,14 @@ struct BrowserView: View {
                 // `proxy.safeAreaInsets.bottom` includes the keyboard while it's up; `bottomHomeInset` never does.
                 let keyboardUp = proxy.safeAreaInsets.bottom > bottomHomeInset + 40
                 let barRaised = bottomBarRidesKeyboard && keyboardUp
+                let top = effectiveTopInset(proxy)
                 ZStack {
                     // Behind the sliding pages during a tab swipe.
                     Color.black.opacity(isTabSwiping ? 0.92 : 0).ignoresSafeArea()
                     tabSwipeNeighbor.ignoresSafeArea()
-                    sideSafeAreaClear(webViews(topInset: proxy.safeAreaInsets.top,
+                    sideSafeAreaClear(webViews(topInset: top,
                                                bottomInset: bottomChromeHeight),
-                                      proxy, bottomInset: bottomChromeHeight)
+                                      proxy, topInset: top, bottomInset: bottomChromeHeight)
                         .clipShape(RoundedRectangle(cornerRadius: isTabSwiping ? Self.tabSwipeCornerRadius : 0,
                                                     style: .continuous))
                         .modifier(TabSwipeSlide(state: tabSwipe))
@@ -919,6 +937,7 @@ struct BrowserView: View {
                             if showFindInPage { findBar }
                             if !chromeHiddenForFocus { safariBar(.full) }
                         }
+                        .padding(.horizontal, isDuoInnerDisplay(proxy) ? 8 : 0)
                         // Focus Mode: once the bars collapse, the whole glass bar goes too (only the page shows).
                         .padding(.top, chromeHiddenForFocus ? 0 : 8)
                         .padding(.bottom, chromeHiddenForFocus ? 0 : (barRaised ? 8 : max(8, bottomHomeInset - 12)))
@@ -1339,7 +1358,9 @@ struct BrowserView: View {
             // tabs as each one finishes, and a page that loaded before they were ready reloads once
             // (`ContentBlockerManager.noteMainFrameLoad`).
             let launchScripts = userscriptManager.buildWKUserScripts()
-            tabManager.tabs.forEach { contentBlocker.configure($0, userscripts: launchScripts) }
+            for tab in tabManager.tabs where tab.hasWebConfiguration {
+                contentBlocker.configure(tab, userscripts: launchScripts)
+            }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 tabManager.startPendingLoads()
@@ -1347,6 +1368,19 @@ struct BrowserView: View {
             await contentBlocker.prepareAndApply(to: tabManager.tabs, userscripts: launchScripts)
             tabManager.startPendingLoads()
             updateStatusBarStyle()
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "AGTestPrisimFreeAI") {
+                await agentController.runPrisimFreeAISelfTest()
+            }
+            // Regression check for lazy session restore: select a dormant tab through the normal path.
+            if UserDefaults.standard.bool(forKey: "AGVerifyLazyRestore"),
+               let sleeping = tabManager.tabs.first(where: { $0.isSleeping }) {
+                assert(!sleeping.hasWebConfiguration)
+                tabManager.selectTab(sleeping)
+                assert(sleeping.contentBlocker === contentBlocker)
+                assert(sleeping.liveWebView?.configuration.userContentController.userScripts.isEmpty == false)
+            }
+            #endif
             // Launch argument `-AGOpenURL <url>` (layout checks in scripts/build_and_verify.sh).
             if let url = UserDefaults.standard.string(forKey: "AGOpenURL"), !url.isEmpty {
                 tabManager.activeTab.navigate(to: url)
@@ -1404,9 +1438,11 @@ struct BrowserView: View {
                !tabManager.tabs.contains(where: { $0.liveWebView === driven }) {
                 agentController.stopTakeover()
             }
-            wireTabCallbacks()
+            for tab in tabManager.tabs where tab.onPageVisited == nil { wire(tab) }
             // A "Forget in History" site whose last tab just closed leaves the history.
-            historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
+            if !historyManager.forgetSites.isEmpty {
+                historyManager.cleanForgottenSites(keepingOpen: tabManager.tabs.map(\.restorableURL))
+            }
             Task { @MainActor in
                 await contentBlocker.prepareAndApply(
                     to: tabManager.tabs,
@@ -2065,12 +2101,13 @@ private struct ChromeHeightKey: PreferenceKey {
 /// A tab's last preview (or its Start Page / a placeholder) for the tab-swipe transition.
 private struct TabSwipePreview: View {
     @ObservedObject var tab: BrowserTab
+    @State private var diskImage: UIImage?
 
     var body: some View {
         ZStack {
             if tab.showsFavoritesPage && tab.urlString.isEmpty {
                 StartPageBackground(isPrivate: tab.isPrivate)
-            } else if let snapshot = tab.snapshot {
+            } else if let snapshot = tab.snapshot ?? diskImage {
                 Color(.systemBackground)
                 Image(uiImage: snapshot)
                     .resizable()
@@ -2083,6 +2120,12 @@ private struct TabSwipePreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)") {
+            diskImage = nil
+            let image = await tab.diskPreview()
+            if !Task.isCancelled { diskImage = image }
+        }
+        .onDisappear { diskImage = nil }
     }
 }
 

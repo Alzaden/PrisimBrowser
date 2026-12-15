@@ -4,21 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Prisim Browser for iOS — Private Safari-Style Browser, WebExtensions &amp; Sparkle AI</title>
-  <meta name="description" content="Prisim Browser for iOS is an open-source, Mobile Safari–styled iOS browser (iOS 16+) with 107,000+ ad &amp; tracker rules, WebExtensions (iOS 18.4+), a live Task Manager, and Sparkle AI Browser Use." />
+  <meta name="description" content="Prisim Browser for iOS is an open-source, Mobile Safari–styled iOS browser (iOS 16+) with built-in ad &amp; tracker blocking plus Custom Blocklists, WebExtensions (iOS 18.4+), a live Task Manager, and Sparkle AI Browser Use." />
   <meta name="keywords" content="Prisim Browser for iOS, Prisim iOS browser, iOS WebExtensions, SwiftUI browser, adblocker iOS, SideStore source, AltStore source, Feather sideload, Sparkle AI" />
-  <link rel="canonical" href="https://alzaden.github.io/PrisimBrowser/" />
+  <link rel="canonical" href="https://prisimbrowser.online/" />
   <link rel="icon" type="image/png" href="assets/icon.png" />
 
   <!-- Open Graph / Social -->
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Prisim Browser for iOS — Privacy, WebExtensions &amp; AI Browser Use" />
-  <meta property="og:description" content="Open-source Mobile Safari–styled iOS browser under 6 MB. 107k+ ad &amp; tracker rules, auto-rejected cookie banners, WebExtensions (iOS 18.4+), Task Manager, and Sparkle AI." />
-  <meta property="og:url" content="https://alzaden.github.io/PrisimBrowser/" />
-  <meta property="og:image" content="https://alzaden.github.io/PrisimBrowser/screenshots/browser-dark-google.png" />
+  <meta property="og:description" content="Open-source Mobile Safari–styled iOS browser under 6 MB. Ad &amp; tracker blocking with Custom Blocklists, auto-rejected cookie banners, WebExtensions (iOS 18.4+), Task Manager, and Sparkle AI." />
+  <meta property="og:url" content="https://prisimbrowser.online/" />
+  <meta property="og:image" content="https://prisimbrowser.online/screenshots/browser-dark-google.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Prisim Browser for iOS" />
   <meta name="twitter:description" content="Safari looks. Real privacy. WebExtensions (iOS 18.4+), Task Manager &amp; Sparkle AI Browser Use." />
-  <meta name="twitter:image" content="https://alzaden.github.io/PrisimBrowser/screenshots/browser-dark-google.png" />
+  <meta name="twitter:image" content="https://prisimbrowser.online/screenshots/browser-dark-google.png" />
 
   <script type="application/ld+json">
   {
@@ -28,9 +28,9 @@
     "alternateName": "Prisim",
     "operatingSystem": "iOS 15.0+",
     "applicationCategory": "BrowserApplication",
-    "softwareVersion": "1.0.3",
+    "softwareVersion": "1.0.4",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
-    "url": "https://alzaden.github.io/PrisimBrowser/",
+    "url": "https://prisimbrowser.online/",
     "downloadUrl": "https://github.com/Alzaden/PrisimBrowser/releases/latest/download/Prisim.ipa",
     "offers": {
       "@type": "Offer",
@@ -295,6 +295,14 @@
       border-radius: 11px;
       display: block;
     }
+    .split-pair {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 14px;
+      max-width: 760px;
+      margin: 0 auto 22px;
+      align-items: end;
+    }
     .shot span {
       display: block;
       margin-top: 8px;
@@ -339,7 +347,6 @@
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#install">Sideload</a>
-        <a href="#diagnostics">Diagnostics</a>
         <a href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
         <a href="https://discord.gg/8jyZ5fVtjF" target="_blank" rel="noopener">Discord</a>
       </nav>
@@ -349,19 +356,18 @@
   <main class="container">
     <section class="hero">
       <div>
-        <div class="badge">v1.0.3 · iOS 15.0+ (iOS 15 Beta) · Open Source (GPLv3) · ~6 MB IPA</div>
+        <div class="badge">v1.0.4 · Liquid Glass · Split View · iOS 15.0+ (iOS 15 Beta) · Open Source (GPLv3) · ~6 MB IPA</div>
         <h1>Prisim Browser for iOS</h1>
         <p class="lead">
-          Mobile Safari looks, real privacy, Ad &amp; Tracker Blocker v2, WebExtensions (iOS 18.4+), SponsorBlock, and Spark AI with real Browser Use—or toggle AI off completely.
+          Mobile Safari&rsquo;s Liquid Glass look, Split View, real privacy, Ad &amp; Tracker Blocker v2, WebExtensions (iOS 18.4+), Offline Reading List, SponsorBlock, and built-in <strong>Free Spark AI</strong> with real Browser Use (zero setup, free usage included)—or toggle AI off completely.
         </p>
 
         <div class="cta-group">
           <a class="btn btn-primary" href="sidestore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to SideStore</a>
           <a class="btn" href="altstore://source?url=https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/source.json">Add to AltStore</a>
-          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Liquid-Glass.ipa">Download Liquid Glass (.ipa)</a>
-          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.3/Prisim-v1.0.3-Old-UI.ipa">Download Old UI (.ipa)</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Liquid-Glass.ipa">Download Liquid Glass (.ipa)</a>
+          <a class="btn" href="https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Old-UI.ipa">Download Old UI (.ipa)</a>
           <a class="btn" href="https://github.com/Alzaden/PrisimBrowser" target="_blank" rel="noopener">GitHub</a>
-          <a class="btn" href="#diagnostics">Submit Diagnostics</a>
         </div>
 
         <div class="source-box" title="AltStore / SideStore / Feather Source URL">
@@ -372,7 +378,7 @@
 
       <div class="phone-wrap">
         <div class="phone-frame">
-          <video src="assets/brag.mp4" poster="assets/brag.jpg" autoplay muted loop playsinline controls></video>
+          <video src="assets/brag.mp4?v=104" poster="assets/brag.jpg?v=104" autoplay muted loop playsinline controls></video>
         </div>
       </div>
     </section>
@@ -394,23 +400,23 @@
           </ul>
         </div>
         <div class="card">
-          <h3>Spark AI (Optional)</h3>
+          <h3>Spark AI (Free Built-In + Optional)</h3>
           <ul>
-            <li>Real Browser Use: reads the semantic tree, clicks, types &amp; scrolls</li>
-            <li>Free &amp; local models: Apple On-Device, Ollama, OpenRouter <code>:free</code></li>
-            <li>BYO Keychain API keys: DeepSeek, Gemini, Claude, OpenAI &amp; custom OpenAI</li>
-            <li>Multi-CLI bridge (<code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>commandcode</code>)</li>
+            <li><strong>Prisim Free AI built in</strong> — works out of the box with free usage, no API key or setup needed</li>
+            <li><strong>Real Browser Use</strong> — reads the semantic tree, clicks, types &amp; scrolls multi-step tasks</li>
+            <li>More free/local options: Apple On-Device, Ollama, OpenRouter <code>:free</code></li>
+            <li>BYO Keychain API keys: DeepSeek, Gemini, Claude, OpenAI &amp; Multi-CLI bridge</li>
             <li>Toggle Spark AI off completely in Settings</li>
           </ul>
         </div>
         <div class="card">
-          <h3>WebExtensions &amp; Tools</h3>
+          <h3>Split View, Extensions &amp; Tools</h3>
           <ul>
-            <li>WKWebExtension support on iOS 18.4+ (<code>.zip</code>, <code>.xpi</code>, <code>.crx</code>, folder, or URL)</li>
-            <li>YouTube SponsorBlock, Save Page (<code>.webarchive</code> / PDF) &amp; Hide Distracting Items</li>
-            <li>Browser Task Manager, instant tab wake &amp; Background Audio Playback</li>
-            <li>Stacked, 2-column &amp; 4-column Tab Switcher with swipe-to-close &amp; Tab Groups</li>
-            <li>10-language localization including RTL Arabic</li>
+            <li><strong>Split View</strong> (top/bottom or side-by-side) with draggable divider &amp; pane swap</li>
+            <li><strong>Offline Reading List</strong> (auto-saved <code>.webarchive</code>), Save as PDF &amp; YouTube SponsorBlock</li>
+            <li><strong>WKWebExtensions</strong> on iOS 18.4+ (<code>.zip</code>, <code>.xpi</code>, <code>.crx</code>, folder, or URL) &amp; Browser Task Manager</li>
+            <li><strong>Browsing Controls</strong>: Low Power Mode, Focus Mode, Auto-Close Tabs, Shake to Undo Close, Pinch for Tabs</li>
+            <li>Background Audio, Tab Groups, 4-col/2-col/Stacked Tab Switcher &amp; 10 languages</li>
           </ul>
         </div>
       </div>
@@ -418,15 +424,37 @@
 
     <section id="screenshots">
       <h2 class="section-title">Screenshots</h2>
-      <p class="section-sub">New in v1.0.3: WebExtensions, a live Task Manager, 1-tap Stronger Filter Lists, SponsorBlock, offline .webarchive/PDF saving, iOS 15.0+ support, and Spark AI.</p>
+      <p class="section-sub">New in v1.0.4: the Liquid Glass design and Split View: two live pages side by side on iPhone Duo (on by default) and iPhone 18 Pro (Settings → Split View).</p>
+      <div class="split-pair">
+        <div class="shot">
+          <img src="screenshots/split-view-iphone-duo.png" alt="Split View on the unfolded iPhone Duo: YouTube (m.youtube.com) on the left beside Google Search on the right, with the Liquid Glass address bar along the bottom" loading="lazy" />
+          <span>Split View · iPhone Duo</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/split-view-iphone-18-pro.png" alt="Split View on iPhone 18 Pro: GitHub above Wikipedia" loading="lazy" />
+          <span>Split View · iPhone 18 Pro</span>
+        </div>
+      </div>
       <div class="shots">
         <div class="shot">
-          <img src="screenshots/task-manager.png" alt="Browser Task Manager with live RAM usage and sleeping tabs" loading="lazy" />
+          <img src="screenshots/lg-browser.png" alt="Prisim 1.0.4 Liquid Glass browsing with the Safari-style bottom bar" loading="lazy" />
+          <span>Liquid Glass Browsing · 1.0.4</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/lg-privacy.png" alt="Privacy settings: Ad &amp; Tracker Blocker and Custom Blocklists" loading="lazy" />
+          <span>Ad &amp; Tracker Blocker · Custom Blocklists</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/lg-extensions.png" alt="WebExtensions settings with uBO Lite installed" loading="lazy" />
+          <span>WebExtensions (iOS 18.4+) · uBO Lite</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/lg-task-manager.png" alt="Task Manager with live app memory, one live tab and three sleeping tabs" loading="lazy" />
           <span>Task Manager · Live RAM &amp; Tab Sleeping</span>
         </div>
         <div class="shot">
-          <img src="screenshots/extensions.png" alt="WebExtensions settings with uBO Lite and Dark Reader installed" loading="lazy" />
-          <span>WebExtensions (iOS 18.4+)</span>
+          <img src="screenshots/lg-spark-ai.png" alt="Spark AI panel with Browser Use on" loading="lazy" />
+          <span>Spark AI · Browser Use</span>
         </div>
         <div class="shot">
           <img src="screenshots/downloads.png" alt="Download Manager with pause, resume and stop controls" loading="lazy" />
@@ -445,28 +473,12 @@
           <span>2-Column Tab Switcher</span>
         </div>
         <div class="shot">
-          <img src="screenshots/browser-dark-github.png" alt="Dark Mode browsing in Prisim" loading="lazy" />
-          <span>Dark Mode Browsing</span>
-        </div>
-        <div class="shot">
-          <img src="screenshots/sparkle-ai-panel.png" alt="Sparkle AI panel with Browser Use on" loading="lazy" />
-          <span>Sparkle AI · Browser Use</span>
-        </div>
-        <div class="shot">
           <img src="screenshots/sparkle-ai.png" alt="Sparkle AI answering after using the browser" loading="lazy" />
           <span>Sparkle AI in Action</span>
         </div>
         <div class="shot">
           <img src="screenshots/settings-ai.png" alt="Sparkle AI settings with the Enable Sparkle AI toggle" loading="lazy" />
           <span>Sparkle AI Off-Switch &amp; Providers</span>
-        </div>
-        <div class="shot">
-          <img src="screenshots/settings-privacy-1.png" alt="Privacy settings with 107,000+ blocker rules" loading="lazy" />
-          <span>107,000+ Rules &amp; Anti-Fingerprinting</span>
-        </div>
-        <div class="shot">
-          <img src="screenshots/settings-home.png" alt="Prisim 1.0.2 Settings home" loading="lazy" />
-          <span>Settings · Prisim 1.0.2</span>
         </div>
       </div>
     </section>
@@ -499,30 +511,6 @@
       </div>
     </section>
 
-    <section id="diagnostics">
-      <h2 class="section-title">Submit Diagnostics</h2>
-      <p class="section-sub">
-        Export a report in Prisim (<strong>Settings → Diagnostics → Export Diagnostics</strong>) and upload the <code>.txt</code> file privately to Prisim moderators. Reports contain no browsing history, URLs, cookies, or API keys.
-      </p>
-      <div class="card" style="max-width: 640px;">
-        <form id="diag-form" style="display: flex; flex-direction: column; gap: 14px;">
-          <div>
-            <label for="diag-file" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Diagnostics Report (<code>.txt</code>, max 512 KB)</label>
-            <input id="diag-file" type="file" accept=".txt,text/plain" required style="color: var(--text); font-size: 0.9rem;" />
-          </div>
-          <div>
-            <label for="diag-note" style="display:block; font-size:0.9rem; font-weight:600; margin-bottom:6px;">Optional Note (what happened / device)</label>
-            <textarea id="diag-note" rows="3" maxlength="500" placeholder="e.g. Crash on iOS 15.4.1 when opening a PDF..." style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(0,0,0,0.28); color:var(--text); font:inherit; resize:vertical;"></textarea>
-          </div>
-          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
-            <button class="btn btn-primary" id="diag-submit" type="submit">Send Privately to Mods</button>
-            <a class="btn" href="https://discord.com/channels/1579080632590671996/1580075668807614547" target="_blank" rel="noopener">Or Drop in #diagnostics-drop</a>
-          </div>
-          <p id="diag-status" style="margin:0; font-size:0.88rem; color:var(--muted);"></p>
-        </form>
-      </div>
-    </section>
-
     <footer>
       <span>Prisim Browser for iOS · Licensed under GNU GPLv3</span>
       <div class="footer-links">
@@ -549,52 +537,6 @@
             btn.classList.remove('copied');
           }, 1800);
         });
-      });
-    })();
-
-    (function () {
-      // Set this to your deployed Cloudflare Worker URL (from `scripts/diagnostics-worker/`):
-      var DIAGNOSTICS_ENDPOINT = 'https://prisim-diagnostics-relay.h9xh1h28dg147gs87f1463yh.workers.dev';
-      var form = document.getElementById('diag-form');
-      var fileInput = document.getElementById('diag-file');
-      var noteInput = document.getElementById('diag-note');
-      var submitBtn = document.getElementById('diag-submit');
-      var statusEl = document.getElementById('diag-status');
-      if (!form || !fileInput || !submitBtn || !statusEl) return;
-
-      form.addEventListener('submit', async function (e) {
-        e.preventDefault();
-        if (!DIAGNOSTICS_ENDPOINT) {
-          statusEl.style.color = '#fbbf24';
-          statusEl.textContent = 'Web relay not deployed yet — please use "Or Drop in #diagnostics-drop" for now.';
-          return;
-        }
-        var file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-        if (file.size > 512 * 1024) {
-          statusEl.style.color = '#f87171';
-          statusEl.textContent = 'File is larger than 512 KB.';
-          return;
-        }
-        submitBtn.disabled = true;
-        statusEl.style.color = 'var(--muted)';
-        statusEl.textContent = 'Uploading privately...';
-        try {
-          var body = new FormData();
-          body.append('file', file);
-          body.append('note', (noteInput.value || '').trim());
-          var res = await fetch(DIAGNOSTICS_ENDPOINT, { method: 'POST', body: body });
-          var data = await res.json().catch(function () { return {}; });
-          if (!res.ok) throw new Error(data.error || ('Upload failed (' + res.status + ')'));
-          statusEl.style.color = '#4ade80';
-          statusEl.textContent = 'Uploaded privately to Prisim moderators. Thank you!';
-          form.reset();
-        } catch (err) {
-          statusEl.style.color = '#f87171';
-          statusEl.textContent = err && err.message ? err.message : 'Upload failed.';
-        } finally {
-          submitBtn.disabled = false;
-        }
       });
     })();
   </script>

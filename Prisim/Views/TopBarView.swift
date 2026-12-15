@@ -311,8 +311,8 @@ struct TopBarView: View {
             }
 
             GlassContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    if isURLFocused {
+                if isURLFocused {
+                    HStack(spacing: 10) {
                         editingCapsule
                             .liquidGlassID("address", in: glassNamespace)
                         glassCircleButton("xmark", label: "Cancel") {
@@ -320,10 +320,24 @@ struct TopBarView: View {
                             isURLFocused = false
                         }
                         .liquidGlassID("trailing", in: glassNamespace)
-                    } else if isCollapsed {
+                    }
+                    .frame(maxWidth: .infinity)
+                } else if isCollapsed {
+                    HStack(spacing: 10) {
                         compactDomainPill
                             .liquidGlassID("address", in: glassNamespace)
-                    } else {
+                    }
+                    .frame(maxWidth: .infinity)
+                } else if hasCustomToolbar {
+                    VStack(spacing: 8) {
+                        addressCapsule
+                            .liquidGlassID("address", in: glassNamespace)
+                        glassToolbarRow
+                            .liquidGlassID("toolbar", in: glassNamespace)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    HStack(spacing: 10) {
                         backCircle
                             .liquidGlassID("leading", in: glassNamespace)
                         addressCapsule
@@ -331,13 +345,14 @@ struct TopBarView: View {
                         tabsCircle
                             .liquidGlassID("trailing", in: glassNamespace)
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 14)
         }
         .animation(Self.morph, value: isCollapsed)
         .animation(Self.morph, value: isURLFocused)
+        .animation(Self.morph, value: hasCustomToolbar)
         .animation(.easeInOut(duration: 0.2), value: displayedSuggestions)
         .onAppear { urlInput = tab.urlString }
         .onChange(of: tab.urlString) { newValue in
@@ -388,6 +403,20 @@ struct TopBarView: View {
         }
     }
 
+    /// Long-press on Forward: pages ahead in this tab.
+    @ViewBuilder
+    private var forwardHistoryMenu: some View {
+        if let list = tab.liveWebView?.backForwardList {
+            ForEach(Array(list.forwardList.prefix(12).enumerated()), id: \.offset) { _, item in
+                Button {
+                    tab.liveWebView?.go(to: item)
+                } label: {
+                    Text(item.title?.isEmpty == false ? item.title! : (item.url.host ?? item.url.absoluteString))
+                }
+            }
+        }
+    }
+
     /// Safari's floating address capsule: page menu, centred domain (tap to edit), Spark AI, reload / stop.
     private var addressCapsule: some View {
         HStack(spacing: 2) {
@@ -426,12 +455,12 @@ struct TopBarView: View {
             .allowsHitTesting(!isCapsuleDragging)
             .accessibilityLabel(tab.urlString.isEmpty ? "Search or enter website name" : "Address, \(displayHost)")
 
-            if aiEnabled {
+            if aiEnabled && !(hasCustomToolbar && toolbarActions.contains(.spark)) {
                 sparkleButton
                     .allowsHitTesting(!isCapsuleDragging)
             }
 
-            if !tab.urlString.isEmpty {
+            if !tab.urlString.isEmpty && !hasCustomToolbar && toolbarActions.contains(.reload) {
                 Button { capsuleTap { tab.reloadOrStop() } } label: {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
@@ -573,6 +602,7 @@ struct TopBarView: View {
                 text: $urlInput,
                 isEditing: $isURLFocused,
                 placeholder: "Search or enter website name",
+                autocorrect: addressBarAutocorrect,
                 onSubmit: { go(to: $0) }
             )
             if aiEnabled {
@@ -662,13 +692,7 @@ struct TopBarView: View {
                         .buttonStyle(.plain)
                         .contextMenu { pillPasteMenu }
 
-                        Button { tab.reloadOrStop() } label: {
-                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .frame(width: 30, height: 36)
-                        }
-                        .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
+                        Color.clear.frame(width: 30, height: 36)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1000,9 +1024,125 @@ struct TopBarView: View {
 
     // MARK: - Toolbar
 
+    /// True when the user customized toolbar buttons in Settings → Customization → Customize Toolbar.
+    private var hasCustomToolbar: Bool {
+        ToolbarConfiguration.decode(toolbarActionsRaw) != ToolbarConfiguration.defaultActions
+    }
+
     /// The toolbar's buttons in the order chosen in Settings → Customize Toolbar (Spark is skipped while AI is off).
     private var toolbarActions: [ToolbarAction] {
         ToolbarConfiguration.decode(toolbarActionsRaw).filter { $0 != .spark || aiEnabled }
+    }
+
+    /// Liquid Glass capsule toolbar shown beneath the bottom address bar when customized.
+    private var glassToolbarRow: some View {
+        HStack(spacing: 0) {
+            ForEach(toolbarActions) { action in
+                glassToolbarItem(action)
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.glassHeight)
+        .liquidGlass(.capsule)
+    }
+
+    @ViewBuilder
+    private func glassToolbarItem(_ action: ToolbarAction) -> some View {
+        switch action {
+        case .back:
+            glassToolbarButton("chevron.backward", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
+                .contextMenu { backHistoryMenu }
+        case .forward:
+            glassToolbarButton("chevron.forward", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
+                .contextMenu { forwardHistoryMenu }
+        case .spark:
+            Button(action: onToggleAgentDrawer) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(
+                        isAgentActive
+                            ? AnyShapeStyle(Color.accentColor)
+                            : AnyShapeStyle(LinearGradient(colors: [.cyan, .blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                    .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Spark AI")
+        case .bookmarks:
+            Button(action: onOpenBookmarks) {
+                Image(systemName: "book")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(.primary)
+                    .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
+                } label: {
+                    let saved = bookmarksManager.isBookmarked(tab.urlString)
+                    Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
+                }
+                if ReadingListManager.canAdd(tab) {
+                    Button {
+                        readingList.add(from: tab)
+                    } label: {
+                        Label("Add to Reading List", systemImage: "eyeglasses")
+                    }
+                }
+                Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
+                Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
+                Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
+                Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+            }
+            .accessibilityLabel("Bookmarks")
+        case .tabs:
+            Menu {
+                tabsMenuContent
+            } label: {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(.primary)
+                    .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
+                    .contentShape(Rectangle())
+            } primaryAction: {
+                onOpenTabSwitcher()
+            }
+            .compatFixedMenuOrder()
+            .accessibilityLabel("Tabs (\(tabCount))")
+        case .share:
+            glassToolbarButton("square.and.arrow.up", enabled: !tab.urlString.isEmpty, label: "Share", action: onSharePage)
+        case .newTab:
+            glassToolbarButton("plus.square", enabled: true, label: "New Tab", action: onNewTab)
+        case .reload:
+            glassToolbarButton(tab.isLoading ? "xmark" : "arrow.clockwise", enabled: !tab.urlString.isEmpty,
+                               label: tab.isLoading ? "Stop" : "Reload") { tab.reloadOrStop() }
+        case .downloads:
+            glassToolbarButton("arrow.down.circle", enabled: true, label: "Downloads", action: onOpenDownloads)
+        case .history:
+            glassToolbarButton("clock", enabled: true, label: "History", action: onOpenHistory)
+        case .readingList:
+            glassToolbarButton("eyeglasses", enabled: true, label: "Reading List", action: onOpenReadingList)
+        case .findInPage:
+            glassToolbarButton("doc.text.magnifyingglass", enabled: !tab.urlString.isEmpty, label: "Find on Page",
+                               action: onOpenFindInPage)
+        }
+    }
+
+    private func glassToolbarButton(_ icon: String, enabled: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.6))
+                .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     private var toolbarRow: some View {

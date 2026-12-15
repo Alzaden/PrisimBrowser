@@ -127,8 +127,13 @@ final class WebsiteDarkMode: ObservableObject {
     /// Document-start script for the main frame: decides from the page's host (with the settings baked in) and only
     /// then evaluates the library. Nil when nothing would ever turn the dark look on, so pages pay nothing.
     func userScript() -> WKUserScript? {
-        guard let library = Self.library,
-              isGloballyEnabled || siteOverrides.values.contains(true) else { return nil }
+        // Check the settings before touching the lazy library: most launches never use Dark Reader.
+        guard isGloballyEnabled || siteOverrides.values.contains(true) else {
+            cachedScript = nil
+            cachedScriptKey = nil
+            return nil
+        }
+        guard let library = Self.library else { return nil }
         let sites = (try? JSONSerialization.data(withJSONObject: siteOverrides, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         // The library is large: build the script once per settings state, not once per tab.

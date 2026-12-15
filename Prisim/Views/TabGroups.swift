@@ -190,8 +190,11 @@ struct ManageTabGroupsView: View {
                     row(.regular, icon: "iphone", subtitle: nil)
                 }
                 Section("Tab Groups") {
+                    let counts = tabManager.tabs.reduce(into: [UUID: Int]()) { result, tab in
+                        if let id = tab.groupID { result[id, default: 0] += 1 }
+                    }
                     ForEach(tabManager.tabGroups) { group in
-                        let count = tabManager.tabs(in: .group(group.id)).count
+                        let count = counts[group.id, default: 0]
                         row(.group(group.id), icon: "square.on.square",
                             subtitle: count == 1 ? "1 Tab" : "\(count) Tabs")
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {

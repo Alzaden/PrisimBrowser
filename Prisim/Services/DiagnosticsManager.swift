@@ -194,7 +194,7 @@ final class DiagnosticsManager: @unchecked Sendable {
     /// A `task_info` call every 30 s while in the foreground (microseconds of work; no allocations to speak of).
     private func startMemorySampling() {
         let start = { [weak self] in
-            guard let self, self.memorySampleTimer == nil else { return }
+            guard let self, self.isEnabled, self.memorySampleTimer == nil else { return }
             self.sampleMemory()
             let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.sampleMemory() }
             timer.tolerance = 10
@@ -297,9 +297,11 @@ final class DiagnosticsManager: @unchecked Sendable {
         if enabled {
             record("Diagnostics logging turned on", category: "Diagnostics")
             setSessionActive(true)
+            startMemorySampling()
         } else {
             logger.info("Diagnostics logging turned off")
             setSessionActive(false)
+            stopMemorySampling()
         }
     }
 
@@ -588,8 +590,47 @@ final class DiagnosticsManager: @unchecked Sendable {
         isUploading = true
         defer { isUploading = false }
 
-        guard let fileURL = await exportReportFile(health: healthProvider(), logExport: false) else { return }
+        switch await uploadReport(note: "Auto 24h Report", health: healthProvider()) {
+        case .success(let reportBytes):
+            defaults.set(Date(), forKey: Self.lastUploadKey)
+            resetWindowStats()
+            record("Uploaded 24-hour diagnostics report (\(reportBytes / 1024) KB)", category: "Diagnostics")
+        case .failure(let message):
+            record("24-hour diagnostics upload failed: \(message)", level: .warning, category: "Diagnostics")
+        }
+    }
+
+    enum UploadOutcome: Sendable {
+        case success(Int)
+        case failure(String)
+    }
+
+    /// Sends a user-initiated issue/bug report (with optional note) to the diagnostics relay immediately.
+    @MainActor
+    func sendManualReport(note: String, health: SubsystemHealth) async -> UploadOutcome {
+        guard !isUploading else { return .failure("A report upload is already in progress.") }
+        isUploading = true
+        defer { isUploading = false }
+
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalNote = trimmed.isEmpty ? "Manual Report" : String(trimmed.prefix(500))
+        let result = await uploadReport(note: finalNote, health: health)
+        switch result {
+        case .success(let reportBytes):
+            record("Sent manual issue report (\(reportBytes / 1024) KB)", category: "Diagnostics")
+        case .failure(let message):
+            record("Manual issue report failed: \(message)", level: .warning, category: "Diagnostics")
+        }
+        return result
+    }
+
+    @MainActor
+    private func uploadReport(note: String, health: SubsystemHealth) async -> UploadOutcome {
+        guard let fileURL = await exportReportFile(health: health, logExport: false) else {
+            return .failure("Could not generate diagnostics report.")
+        }
         let boundary = "PrisimBoundary-\(UUID().uuidString)"
+        let safeNote = String(note.prefix(500))
         // Reading the report back, building the multipart body and deleting the temp file all run off the main thread.
         let payload = await Task.detached(priority: .utility) { () -> (body: Data, reportBytes: Int)? in
             defer { try? FileManager.default.removeItem(at: fileURL) }
@@ -598,7 +639,7 @@ final class DiagnosticsManager: @unchecked Sendable {
             func append(_ string: String) { body.append(Data(string.utf8)) }
             append("--\(boundary)\r\n")
             append("Content-Disposition: form-data; name=\"note\"\r\n\r\n")
-            append("Auto 24h Report\r\n")
+            append("\(safeNote)\r\n")
             append("--\(boundary)\r\n")
             append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n")
             append("Content-Type: text/plain; charset=utf-8\r\n\r\n")
@@ -606,24 +647,23 @@ final class DiagnosticsManager: @unchecked Sendable {
             append("\r\n--\(boundary)--\r\n")
             return (body, report.count)
         }.value
-        guard let payload else { return }
-        let body = payload.body
+        guard let payload else {
+            return .failure("Could not read diagnostics report.")
+        }
 
         var request = URLRequest(url: Self.relayURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         do {
-            let (_, response) = try await Self.relaySession.upload(for: request, from: body)
+            let (_, response) = try await Self.relaySession.upload(for: request, from: payload.body)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(status) {
-                defaults.set(Date(), forKey: Self.lastUploadKey)
-                resetWindowStats()
-                record("Uploaded 24-hour diagnostics report (\(payload.reportBytes / 1024) KB)", category: "Diagnostics")
-            } else {
-                record("24-hour diagnostics upload failed (HTTP \(status))", level: .warning, category: "Diagnostics")
+                return .success(payload.reportBytes)
             }
+            return .failure("Server returned HTTP \(status)")
         } catch {
-            record("24-hour diagnostics upload failed: \((error as NSError).domain) \((error as NSError).code)", level: .warning, category: "Diagnostics")
+            let nsError = error as NSError
+            return .failure("\(nsError.localizedDescription) (\(nsError.domain) \(nsError.code))")
         }
     }
 

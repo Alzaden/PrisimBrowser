@@ -187,8 +187,8 @@ struct BrowsingPerformanceSettingsView: View {
                         tint: .yellow
                     )
                 }
-                .onChange(of: lowPowerMode) { enabled in
-                    if enabled { tabManager.runMaintenance() }
+                .onChange(of: lowPowerMode) { _ in
+                    tabManager.runMaintenance()
                 }
             } header: {
                 Text("Performance")
@@ -368,7 +368,7 @@ struct ToolbarCustomizationView: View {
             } header: {
                 Text("Toolbar")
             } footer: {
-                Text("Drag to reorder. Up to \(ToolbarConfiguration.maxCount) buttons fit; Tabs always stays. Spark AI is hidden while AI is off.")
+                Text("Drag to reorder. Up to \(ToolbarConfiguration.maxCount) buttons fit; Tabs always stays. Customizing shows a toolbar row beneath the bottom address bar; Reset to Default restores the compact bar. Spark AI is hidden while AI is off.")
             }
             // With edit mode forced on, a row inserted while the list is on screen gets no delete button or reorder
             // handle. A new identity when the count changes rebuilds the section's rows (a drag keeps the count).
@@ -393,18 +393,28 @@ struct ToolbarCustomizationView: View {
                                 Spacer()
                                 Image(systemName: "plus.circle.fill").foregroundColor(.green)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
                         .disabled(actions.count >= ToolbarConfiguration.maxCount)
                     }
                 }
+                .environment(\.editMode, .constant(.inactive))
             }
 
             Section {
-                Button("Reset to Default") {
+                Button {
                     actionsRaw = ToolbarConfiguration.defaultRawValue
+                } label: {
+                    Text("Reset to Default")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
                 .disabled(actions == ToolbarConfiguration.defaultActions)
             }
+            .environment(\.editMode, .constant(.inactive))
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Customize Toolbar")

@@ -128,6 +128,7 @@ struct BrowserSettingsView: View {
     @State private var diagnosticsExportFailed = false
     @State private var showClearDiagnosticsConfirmation = false
     @State private var diagnosticsCleared = false
+    @State private var showReportIssueSheet = false
 
     // Customization
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled = AppDefaults.bottomBarEnabled
@@ -139,6 +140,7 @@ struct BrowserSettingsView: View {
     @AppStorage(GlassSettings.frostedRimKey) private var frostedRim = GlassSettings.frostedRimDefault
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.defaultLayout.rawValue
     @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
+    @AppStorage(BrowsingPrefs.splitViewOutlineKey) private var splitViewOutlineEnabled = true
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.defaultEngine.rawValue
     @AppStorage("ag_startupBehavior") private var startupBehavior: String = "lastPage"
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
@@ -335,6 +337,9 @@ struct BrowserSettingsView: View {
         .sheet(item: $diagnosticsReport) { report in
             ShareSheet(items: [report.url])
         }
+        .sheet(isPresented: $showReportIssueSheet) {
+            ReportIssueSheet(healthProvider: { diagnosticsHealth() })
+        }
         .alert("Couldn't Export Diagnostics", isPresented: $diagnosticsExportFailed) {
             Button("OK", role: .cancel) {}
         }
@@ -357,6 +362,19 @@ struct BrowserSettingsView: View {
             }
 
             diagnosticsSharingRow
+
+            Button {
+                showReportIssueSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "exclamationmark.bubble.fill", color: .orange)
+                    Text("Report an Issue")
+                        .foregroundColor(.primary)
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("ReportIssue")
 
             Button {
                 Task { await exportDiagnostics() }
@@ -651,6 +669,16 @@ struct BrowserSettingsView: View {
             .onChange(of: splitViewEnabled) { enabled in
                 if !enabled, tabManager.isSplitViewActive { tabManager.closeSplitView() }
             }
+            if splitViewEnabled {
+                Toggle(isOn: $splitViewOutlineEnabled) {
+                    settingLabel(
+                        "Active Pane Outline",
+                        subtitle: "Show a blue border around the focused Split View pane.",
+                        icon: "square.dashed",
+                        tint: .blue
+                    )
+                }
+            }
         } header: {
             Text("Layout")
         } footer: {
@@ -866,9 +894,11 @@ struct BrowserSettingsView: View {
                 }
 
                 CompatPhotoPicker(onPick: { data in
-                    if MayoDrawerBackgroundImageStore.save(imageData: data) {
-                        hasCustomBgImage = true
-                        mayoCustomImageVersion &+= 1
+                    Task { @MainActor in
+                        if await MayoDrawerBackgroundImageStore.save(imageData: data) {
+                            hasCustomBgImage = true
+                            mayoCustomImageVersion &+= 1
+                        }
                     }
                 }) {
                     HStack {
@@ -1000,8 +1030,16 @@ struct BrowserSettingsView: View {
             }
 
             HStack {
-                ColorPicker(selection: hexBinding($frostedTintHex, fallback: Color(.systemBackground)),
-                            supportsOpacity: false) {
+                ColorPicker(
+                    selection: Binding(
+                        get: { Color(hex: frostedTintHex) ?? Color(.systemBackground) },
+                        set: { newColor in
+                            frostedTintHex = newColor.toHex()
+                            if frostedTintOpacity == 0 { frostedTintOpacity = 0.25 }
+                        }
+                    ),
+                    supportsOpacity: false
+                ) {
                     settingLabel("Tint Color", icon: "paintpalette.fill", tint: .purple)
                 }
                 if !frostedTintHex.isEmpty {
@@ -1078,6 +1116,11 @@ struct BrowserSettingsView: View {
     private var aiConfigSections: some View {
         Section {
             Picker(selection: $bridgeMode) {
+                Section("Built-in (Free)") {
+                    ForEach(AIProvider.allCases.filter(\.isFreeBuiltIn)) { option in
+                        Label(option.displayName, systemImage: option.systemImage).tag(option.rawValue)
+                    }
+                }
                 Section("Direct API") {
                     ForEach(AIProvider.allCases.filter(\.requiresAPIKey)) { option in
                         Label(option.displayName, systemImage: option.systemImage).tag(option.rawValue)
@@ -1105,8 +1148,8 @@ struct BrowserSettingsView: View {
             providerFooter
         }
 
-        // Ollama's model is typed above; Apple has a single on-device model.
-        if !provider.isLocal {
+        // Ollama's model is typed above; Apple and Prisim Free AI select their model automatically.
+        if !provider.isLocal && !provider.isFreeBuiltIn {
             modelSection
         }
 
@@ -1185,6 +1228,19 @@ struct BrowserSettingsView: View {
             labeledField("API Key (Optional — OpenCode, Command Code, etc.)") {
                 SecureField(provider.apiKeyPlaceholder, text: secrets.binding(.ollamaAPIKey))
             }
+        case .prisimFree:
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("No API key needed")
+                        .font(.subheadline.weight(.medium))
+                    Text("Uses auto-agent for Browser Use and auto-fast for chat automatically.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         case .appleOnDevice:
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: AppleOnDeviceModel.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -1211,6 +1267,8 @@ struct BrowserSettingsView: View {
                  + "for hosted ones like OpenCode Zen (https://opencode.ai/zen/v1) or Command Code, add your key above. "
                  + "On iPhone or iPad, use your computer's network address (e.g. http://192.168.1.10:11434/v1) "
                  + "and make the server listen on your network (OLLAMA_HOST=0.0.0.0).")
+        case .prisimFree:
+            Text("Ready out of the box with no API key. Disabled automatically in Private tabs when Disable AI in Private Tabs is on.")
         case .appleOnDevice:
             Text("No API key, runs 100% on device. Uses Apple Intelligence's foundation model (iOS 26 or later on a supported device). "
                  + "Its context is small, so long pages are shortened.")
@@ -2254,6 +2312,105 @@ enum SystemDNSProvider: String, CaseIterable, Identifiable {
         case .mullvad: return URL(string: "https://mullvad.net/en/help/dns-over-https-and-dns-over-tls")!
         case .nextdns: return URL(string: "https://my.nextdns.io/")!
         case .quad9: return URL(string: "https://www.quad9.net/service/service-addresses-and-features")!
+        }
+    }
+}
+
+/// Settings → Diagnostics → Report an Issue: lets users send a note and redacted diagnostics report directly.
+private struct ReportIssueSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let healthProvider: () -> DiagnosticsManager.SubsystemHealth
+
+    @State private var note = ""
+    @State private var isSending = false
+    @State private var sendError: String?
+    @State private var didSend = false
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    ZStack(alignment: .topLeading) {
+                        if note.isEmpty {
+                            Text("Describe the bug or issue (optional)…")
+                                .foregroundColor(.secondary)
+                                .padding(.top, 8)
+                                .padding(.leading, 4)
+                        }
+                        TextEditor(text: $note)
+                            .frame(minHeight: 110)
+                            .onChange(of: note) { newValue in
+                                if newValue.count > 500 { note = String(newValue.prefix(500)) }
+                            }
+                    }
+                    HStack {
+                        Spacer()
+                        Text("\(note.count)/500")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("What happened?")
+                } footer: {
+                    Text("Sends your note and a redacted diagnostics report to the Prisim team. No browsing history, URLs, page titles, cookies, or API keys are included.")
+                }
+
+                if let sendError {
+                    Section {
+                        Text(sendError)
+                            .font(.subheadline)
+                            .foregroundColor(.red)
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isSending {
+                                ProgressView()
+                            } else if didSend {
+                                Label("Report Sent — Thank You!", systemImage: "checkmark.circle.fill")
+                                    .foregroundColor(.green)
+                                    .font(.headline)
+                            } else {
+                                Text("Send Report")
+                                    .font(.headline)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isSending || didSend)
+                }
+            }
+            .navigationTitle("Report an Issue")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSending)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func send() async {
+        isSending = true
+        sendError = nil
+        let health = healthProvider()
+        let result = await DiagnosticsManager.shared.sendManualReport(note: note, health: health)
+        isSending = false
+        switch result {
+        case .success:
+            didSend = true
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            dismiss()
+        case .failure(let message):
+            sendError = message
         }
     }
 }

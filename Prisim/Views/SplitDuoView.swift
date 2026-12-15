@@ -23,6 +23,7 @@ struct SplitDuoView<Pane: View>: View {
     let onReset: () -> Void
     let onClose: () -> Void
 
+    @AppStorage(BrowsingPrefs.splitViewOutlineKey) private var showFocusOutline = true
     @State private var dragRatio: CGFloat?
 
     static var dividerThickness: CGFloat { 12 }
@@ -64,7 +65,7 @@ struct SplitDuoView<Pane: View>: View {
             // masked layer and cost an offscreen pass on every scrolled frame.
             .clipped()
             .overlay {
-                if focusedPane == which { focusRing(top: top, bottom: bottom) }
+                if showFocusOutline, focusedPane == which { focusRing(top: top, bottom: bottom) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(focusedPane == which ? "\(paneName(which)), focused" : paneName(which))
