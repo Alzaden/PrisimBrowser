@@ -936,7 +936,9 @@ struct ClassicFavoritesStartView: View {
     @ObservedObject var tab: BrowserTab
     @ObservedObject var bookmarksManager: BookmarksManager
     var topInset: CGFloat = 0
+    var leadingInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
 
     private let columns = [GridItem(.adaptive(minimum: 76), spacing: 14)]
 
@@ -984,7 +986,8 @@ struct ClassicFavoritesStartView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.leading, leadingInset + 20)
+                .padding(.trailing, trailingInset + 20)
                 .padding(.top, topInset + 24)
                 .padding(.bottom, bottomInset + 24)
                 .frame(maxWidth: 640)

@@ -51,6 +51,7 @@
 		AA1000212C00000100000001 /* BrowsingDataCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000212C00000100000001 /* BrowsingDataCleaner.swift */; };
 		AA1000222C00000100000001 /* ContentBlockingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000222C00000100000001 /* ContentBlockingViews.swift */; };
 		AA1000232C00000100000001 /* WebsiteDarkMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000232C00000100000001 /* WebsiteDarkMode.swift */; };
+		AA1000372C00000100000001 /* PageTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000372C00000100000001 /* PageTranslationService.swift */; };
 		AA1000242C00000100000001 /* GeolocationPrePrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000242C00000100000001 /* GeolocationPrePrompt.swift */; };
 		AA1000252C00000100000001 /* BrowserConnectivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000252C00000100000001 /* BrowserConnectivity.swift */; };
 		AA1000262C00000100000001 /* BrowserChromeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000262C00000100000001 /* BrowserChromeVisibility.swift */; };
@@ -119,6 +120,7 @@
 		BB1000212C00000100000001 /* BrowsingDataCleaner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingDataCleaner.swift; sourceTree = "<group>"; };
 		BB1000222C00000100000001 /* ContentBlockingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentBlockingViews.swift; sourceTree = "<group>"; };
 		BB1000232C00000100000001 /* WebsiteDarkMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebsiteDarkMode.swift; sourceTree = "<group>"; };
+		BB1000372C00000100000001 /* PageTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageTranslationService.swift; sourceTree = "<group>"; };
 		BB1000242C00000100000001 /* GeolocationPrePrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeolocationPrePrompt.swift; sourceTree = "<group>"; };
 		BB1000252C00000100000001 /* BrowserConnectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserConnectivity.swift; sourceTree = "<group>"; };
 		BB1000262C00000100000001 /* BrowserChromeVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserChromeVisibility.swift; sourceTree = "<group>"; };
@@ -210,6 +212,7 @@
 				BB10000A2C00000100000F04 /* HideDistractingItems.swift */,
 				BB1000212C00000100000001 /* BrowsingDataCleaner.swift */,
 				BB1000232C00000100000001 /* WebsiteDarkMode.swift */,
+				BB1000372C00000100000001 /* PageTranslationService.swift */,
 				BB1000242C00000100000001 /* GeolocationPrePrompt.swift */,
 				BB1000252C00000100000001 /* BrowserConnectivity.swift */,
 				BB10002A2C00000100000001 /* WebExtensionManager.swift */,
@@ -393,6 +396,7 @@
 				AA1000212C00000100000001 /* BrowsingDataCleaner.swift in Sources */,
 				AA1000222C00000100000001 /* ContentBlockingViews.swift in Sources */,
 				AA1000232C00000100000001 /* WebsiteDarkMode.swift in Sources */,
+				AA1000372C00000100000001 /* PageTranslationService.swift in Sources */,
 				AA1000242C00000100000001 /* GeolocationPrePrompt.swift in Sources */,
 				AA1000252C00000100000001 /* BrowserConnectivity.swift in Sources */,
 				AA1000262C00000100000001 /* BrowserChromeVisibility.swift in Sources */,
@@ -463,14 +467,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 1.0.4.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",
@@ -493,14 +497,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 1.0.4.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",

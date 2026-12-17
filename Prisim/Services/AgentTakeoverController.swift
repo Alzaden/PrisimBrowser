@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import UIKit
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -362,10 +363,12 @@ enum AgentDefaults {
     2. {"action": "type", "id": <int>, "text": "<string>", "submit": <true|false>, "reasoning": "<brief explanation>"}
     3. {"action": "scroll", "direction": "down" | "up", "reasoning": "<brief explanation>"}
     4. {"action": "wait", "ms": <int>, "reasoning": "<brief explanation>"}
-    5. {"action": "done", "message": "<detailed answer, summary, or completion report>", "reasoning": "<brief explanation>"}
+    5. {"action": "navigate", "url": "<URL or search query>", "reasoning": "<brief explanation>"}
+       You may use "query" or "text" instead of "url" when navigating to a search phrase.
+    6. {"action": "done", "message": "<detailed answer, summary, or completion report>", "reasoning": "<brief explanation>"}
     The page is given as an accessibility tree: one line per node (role, "accessible name", state). Interactive nodes \
     start with a ref like [e12]; use its number as `id` (e.g. [e12] → "id": 12). Only use refs from the current tree.
-    Rules: If the user asks a question or wants a summary, return `done` with a clear, detailed `message`.
+    Rules: If the current page is about:blank or the Start/Favorites page, use `navigate` to open the needed URL or search query directly; do not ask the user to tap the address bar. If the user asks a question or wants a summary, return `done` with a clear, detailed `message`.
     """
 
     /// Used when Browser Use is OFF: a single-turn answer with the page as read-only context.
@@ -623,6 +626,7 @@ struct AgentActionResponse: Decodable {
     let action: String
     let id: Int?
     let text: String?
+    let url: String?
     let submit: Bool?
     let direction: String?
     let ms: Int?
@@ -631,7 +635,7 @@ struct AgentActionResponse: Decodable {
     let error: String?
 
     private enum CodingKeys: String, CodingKey {
-        case action, id, ref, text, submit, direction, ms, message, reasoning, error
+        case action, id, ref, text, url, query, submit, direction, ms, message, reasoning, error
     }
 
     init(from decoder: Decoder) throws {
@@ -640,6 +644,9 @@ struct AgentActionResponse: Decodable {
         // Element refs come back as 12, "12", "e12" or "@e12" (models echo the tree's `[e12]` labels).
         id = Self.decodeRef(c, .id) ?? Self.decodeRef(c, .ref)
         text = try? c.decodeIfPresent(String.self, forKey: .text)
+        url = (try? c.decodeIfPresent(String.self, forKey: .url))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .query))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .text))
         submit = try? c.decodeIfPresent(Bool.self, forKey: .submit)
         direction = try? c.decodeIfPresent(String.self, forKey: .direction)
         if let whole = try? c.decodeIfPresent(Int.self, forKey: .ms) {
@@ -1177,6 +1184,9 @@ final class AgentTakeoverController: ObservableObject {
         let maxSteps = min(max(config.maxSteps, AgentDefaults.maxStepsRange.lowerBound), AgentDefaults.maxStepsRange.upperBound)
         let model = config.resolvedModel
         var history: [String] = []
+        var previousSnapshotSignature: String?
+        var lastScreenshotSignature: String?
+        var unchangedSnapshotCount = 0
 
         for step in 1...maxSteps {
             if Task.isCancelled { return }
@@ -1196,6 +1206,21 @@ final class AgentTakeoverController: ObservableObject {
                 snapshot["step"] = step
                 snapshot["model"] = model
                 snapshot["history"] = history
+                let signature = Self.snapshotSignature(snapshot)
+                if signature == previousSnapshotSignature {
+                    unchangedSnapshotCount += 1
+                } else {
+                    unchangedSnapshotCount = 0
+                }
+                previousSnapshotSignature = signature
+                if UserDefaults.standard.bool(forKey: "ag_agentScreenshotWhenStuck"),
+                   Self.supportsVision(provider: config.provider, model: model),
+                   signature != lastScreenshotSignature,
+                   Self.shouldCaptureScreenshot(snapshot, webView: webView, unchangedSnapshotCount: unchangedSnapshotCount),
+                   let screenshot = await captureScreenshot(in: webView) {
+                    snapshot["screenshotJPEG"] = screenshot.base64EncodedString()
+                    lastScreenshotSignature = signature
+                }
                 snapshotPayload = snapshot
             } catch {
                 errorMessage = "DOM snapshot failed: \(error.localizedDescription)"
@@ -1261,6 +1286,24 @@ final class AgentTakeoverController: ObservableObject {
                 stepLogs.append(AgentStepLog(step: step, action: "Scroll", detail: detail, reasoning: reasoning))
                 history.append("Step \(step): \(detail)")
                 _ = try? await evaluateJSON(WebViewScripts.scrollScript(direction: dir), in: webView)
+
+            case "navigate":
+                let destination = (actionResponse.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !destination.isEmpty else {
+                    errorMessage = "Agent returned 'navigate' without a URL or search query."
+                    return
+                }
+                let detail = "Navigated to \(destination.prefix(80))"
+                statusText = detail
+                stepLogs.append(AgentStepLog(step: step, action: "Navigate", detail: detail, reasoning: reasoning))
+                history.append("Step \(step): \(detail)")
+                if let tab = BrowserTabRegistry.tab(for: webView) {
+                    tab.showsFavoritesPage = false
+                    tab.navigate(to: destination)
+                } else if let url = Self.navigationURL(for: destination) {
+                    webView.load(URLRequest(url: url))
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000)
 
             case "wait":
                 let waitMs = max(250, min(actionResponse.ms ?? 1500, 10000))
@@ -1379,6 +1422,59 @@ final class AgentTakeoverController: ObservableObject {
         return dict
     }
 
+    private static func snapshotSignature(_ snapshot: [String: Any]) -> String {
+        "\(snapshot["url"] ?? "")|\(snapshot["title"] ?? "")|\(snapshot["text"] ?? "")|\(snapshot["elements"] ?? "")"
+    }
+
+    private static func shouldCaptureScreenshot(_ snapshot: [String: Any], webView: WKWebView, unchangedSnapshotCount: Int) -> Bool {
+        let isBlank = webView.url == nil || webView.url?.absoluteString == "about:blank" || (snapshot["url"] as? String) == "about:blank"
+        let elements = snapshot["elements"] as? [Any] ?? []
+        let text = (snapshot["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasUnlabelledWidgets = !(snapshot["visual"] as? [String] ?? []).isEmpty && elements.isEmpty
+        let emptyUI = elements.isEmpty && text.isEmpty
+        return isBlank || hasUnlabelledWidgets || emptyUI || unchangedSnapshotCount >= 2
+    }
+
+    private func captureScreenshot(in webView: WKWebView) async -> Data? {
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = 1024
+        guard let image = try? await webView.takeSnapshot(configuration: configuration) else { return nil }
+        return image.jpegData(compressionQuality: 0.65)
+    }
+
+    private static func visionImage(payload: [String: Any], config: AgentRunConfig, model: String) -> Data? {
+        guard let encoded = payload["screenshotJPEG"] as? String,
+              let data = Data(base64Encoded: encoded), supportsVision(provider: config.provider, model: model) else { return nil }
+        return data
+    }
+
+    private static func supportsVision(provider: AIProvider, model: String) -> Bool {
+        let name = model.lowercased()
+        switch provider {
+        case .google: return name.contains("gemini")
+        case .anthropic: return name.contains("claude")
+        case .openai: return ["gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4"].contains { name.contains($0) }
+        case .openrouter: return ["gpt-4o", "gpt-4.1", "gpt-5", "claude", "gemini", "llava", "pixtral", "qwen-vl"].contains { name.contains($0) }
+        case .ollama: return ["llava", "minicpm-v", "qwen2-vl", "qwen2.5-vl", "gemma3", "moondream", "pixtral"].contains { name.contains($0) }
+        case .prisimFree, .deepseek, .appleOnDevice, .mac, .server: return false
+        }
+    }
+
+    private static func navigationURL(for destination: String) -> URL? {
+        if let direct = URL(string: destination), let scheme = direct.scheme?.lowercased(), !destination.contains(" ") {
+            if ["http", "https"].contains(scheme) { return direct }
+            // URL(string:) reads schemeless host:port entries (including localhost) as custom schemes.
+            if scheme.contains(".") || scheme == "localhost" {
+                return URL(string: "https://\(destination)")
+            }
+            return direct
+        }
+        if destination.contains(".") && !destination.contains(" "), let host = URL(string: "https://\(destination)") {
+            return host
+        }
+        return SearchEngine.current.searchURL(for: destination)
+    }
+
     /// Clicks ref `eN`. On iOS 27+, WebKit no longer records script-initiated (`isTrusted == false`) link clicks in
     /// `WKWebView.backForwardList`, so a plain `<a href>` is opened with a real load instead (through the tab, like
     /// an address-bar load), keeping the user's Back history intact.
@@ -1427,7 +1523,8 @@ final class AgentTakeoverController: ObservableObject {
             config: config, model: model,
             system: config.resolvedSystemPrompt,
             user: Self.userPrompt(from: payload),
-            expectJSON: true
+            expectJSON: true,
+            imageJPEG: Self.visionImage(payload: payload, config: config, model: model)
         )
         return try Self.parseAction(from: reply)
     }
@@ -1446,7 +1543,7 @@ final class AgentTakeoverController: ObservableObject {
     }
 
     /// Single system+user completion against a direct provider API; returns the raw reply text.
-    private func requestCompletion(config: AgentRunConfig, model: String, system: String, user: String, expectJSON: Bool) async throws -> String {
+    private func requestCompletion(config: AgentRunConfig, model: String, system: String, user: String, expectJSON: Bool, imageJPEG: Data? = nil) async throws -> String {
         let key = config.apiKey.trimmed
         let (resolvedModel, thinkingLevel) = Self.splitModelAndThinking(model)
         var request: URLRequest
@@ -1475,11 +1572,20 @@ final class AgentTakeoverController: ObservableObject {
             let effectiveModel = config.provider == .prisimFree
                 ? ((config.browserUseEnabled || expectJSON) ? AgentDefaults.prisimFreeAgentModel : AgentDefaults.prisimFreeFastModel)
                 : resolvedModel
+            let userContent: Any
+            if let imageJPEG {
+                userContent = [[String: Any]](arrayLiteral:
+                    ["type": "text", "text": user],
+                    ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(imageJPEG.base64EncodedString())"]]
+                )
+            } else {
+                userContent = user
+            }
             var body: [String: Any] = [
                 "model": effectiveModel,
                 "messages": [
                     ["role": "system", "content": system],
-                    ["role": "user", "content": user]
+                    ["role": "user", "content": userContent]
                 ]
             ]
             // Newer OpenAI reasoning models only accept the default temperature.
@@ -1522,11 +1628,20 @@ final class AgentTakeoverController: ObservableObject {
             }
 
         case .anthropic:
+            let anthropicContent: Any
+            if let imageJPEG {
+                anthropicContent = [[String: Any]](arrayLiteral:
+                    ["type": "text", "text": user],
+                    ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": imageJPEG.base64EncodedString()]]
+                )
+            } else {
+                anthropicContent = user
+            }
             var body: [String: Any] = [
                 "model": resolvedModel,
                 "max_tokens": thinkingLevel != nil ? 8192 : 2048,
                 "system": system,
-                "messages": [["role": "user", "content": user]]
+                "messages": [["role": "user", "content": anthropicContent]]
             ]
             if let thinkingLevel {
                 body["output_config"] = ["effort": thinkingLevel]
@@ -1549,9 +1664,13 @@ final class AgentTakeoverController: ObservableObject {
             if let thinkingLevel, !resolvedModel.hasPrefix("gemini-2.5") {
                 generationConfig["thinkingConfig"] = ["thinkingLevel": thinkingLevel]
             }
+            var googleParts: [[String: Any]] = [["text": user]]
+            if let imageJPEG {
+                googleParts.append(["inlineData": ["mimeType": "image/jpeg", "data": imageJPEG.base64EncodedString()]])
+            }
             let body: [String: Any] = [
                 "systemInstruction": ["parts": [["text": system]]],
-                "contents": [["role": "user", "parts": [["text": user]]]],
+                "contents": [["role": "user", "parts": googleParts]],
                 "generationConfig": generationConfig
             ]
             request = try makeJSONRequest(

@@ -103,9 +103,9 @@ Add the official repo source for one-tap installs and automatic updates:
   ```
 
 ### Option 2: Manual Sideload (`.ipa`)
-Download either unsigned `v1.0.4` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
-- **[Prisim-v1.0.4-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Liquid-Glass.ipa)** — Liquid Glass UI
-- **[Prisim-v1.0.4-Old-UI.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4/Prisim-v1.0.4-Old-UI.ipa)** — Old UI (classic layout)
+Download either unsigned `v1.0.4.1` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
+- **[Prisim-v1.0.4.1-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4.1/Prisim-v1.0.4.1-Liquid-Glass.ipa)** — Liquid Glass UI
+- **[Prisim-v1.0.4.1-Old-UI.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4.1/Prisim-v1.0.4.1-Old-UI.ipa)** — Old UI (classic layout)
 
 ### Option 3: Build from Source
 1. Clone this repository and open `Prisim.xcodeproj` in **Xcode**.

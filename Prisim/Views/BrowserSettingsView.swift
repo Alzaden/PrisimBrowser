@@ -136,6 +136,8 @@ struct BrowserSettingsView: View {
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.defaultLayout.rawValue
     @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
     @AppStorage(BrowsingPrefs.splitViewOutlineKey) private var splitViewOutlineEnabled = true
+    @AppStorage(PageTranslationBridge.autoTranslateKey) private var autoTranslatePages = PageTranslationBridge.autoTranslateDefault
+    @AppStorage(PageTranslationBridge.targetLanguageKey) private var translateTargetLanguage = PageTranslationBridge.defaultTargetLanguageCode
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.defaultEngine.rawValue
     @AppStorage("ag_startupBehavior") private var startupBehavior: String = "lastPage"
     @AppStorage(WebsiteDarkMode.globalKey) private var websiteDarkMode = WebsiteDarkMode.defaultEnabled
@@ -172,6 +174,7 @@ struct BrowserSettingsView: View {
     @AppStorage("cloudBridgeURL") private var cloudBridgeURL = AgentDefaults.cloudBridgeURL
     @AppStorage("ag_systemPrompt") private var systemPrompt = AgentDefaults.systemPrompt
     @AppStorage("ag_maxSteps") private var maxSteps = AgentDefaults.maxSteps
+    @AppStorage("ag_agentScreenshotWhenStuck") private var agentScreenshotWhenStuck = false
     @AppStorage("ollamaBaseURL") private var ollamaBaseURL = AgentDefaults.ollamaBaseURL
     @AppStorage("ollamaModel") private var ollamaModel = AgentDefaults.ollamaModel
     @State private var newCustomModelID = ""
@@ -619,16 +622,29 @@ struct BrowserSettingsView: View {
 
     // MARK: - Customization
 
+    private var isDuoUnfoldedNow: Bool {
+        BrowsingPrefs.isIPhoneDuo && min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) >= 600
+    }
+
     @ViewBuilder
     private var customizationSections: some View {
         Section {
-            Picker(selection: $bottomBarEnabled) {
-                Text("Top").tag(false)
-                Text("Bottom (Recommended)").tag(true)
-            } label: {
-                settingLabel("Address Bar", icon: "dock.rectangle", tint: .blue)
+            if isDuoUnfoldedNow {
+                HStack {
+                    settingLabel("Address Bar", icon: "dock.rectangle", tint: .blue)
+                    Spacer()
+                    Text("Top Tab Bar")
+                        .foregroundColor(.secondary)
+                }
+            } else {
+                Picker(selection: $bottomBarEnabled) {
+                    Text("Top").tag(false)
+                    Text("Bottom (Recommended)").tag(true)
+                } label: {
+                    settingLabel("Address Bar", icon: "dock.rectangle", tint: .blue)
+                }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
 
             Picker(selection: $tabLayout) {
                 ForEach(TabLayout.allCases) { layout in
@@ -663,9 +679,35 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Layout")
         } footer: {
-            Text(bottomBarEnabled
-                 ? "Safari-style Tab Bar: the address bar and toolbar sit together at the bottom of the screen."
-                 : "Single Tab layout: the address bar is at the top and the toolbar at the bottom.")
+            Text(BrowsingPrefs.isIPhoneDuo
+                 ? "iPhone Duo uses the Top Tab Bar on the unfolded inner display. On the folded cover display: " + (bottomBarEnabled ? "Bottom Tab Bar." : "Top Address Bar.")
+                 : (bottomBarEnabled
+                    ? "Safari-style Tab Bar: the address bar and toolbar sit together at the bottom of the screen."
+                    : "Single Tab layout: the address bar is at the top and the toolbar at the bottom."))
+        }
+
+        Section {
+            Toggle(isOn: $autoTranslatePages) {
+                settingLabel(
+                    "Auto-Translate Pages",
+                    subtitle: "Automatically translate pages in other languages.",
+                    icon: "translate",
+                    tint: .blue
+                )
+            }
+            Picker(selection: $translateTargetLanguage) {
+                ForEach(PageTranslationBridge.targetLanguages, id: \.code) { lang in
+                    Text(lang.name).tag(lang.code)
+                }
+            } label: {
+                settingLabel("Target Language", icon: "globe", tint: .teal)
+            }
+            .pickerStyle(.menu)
+            .onChange(of: translateTargetLanguage) { _ in
+                autoTranslatePages = true
+            }
+        } header: {
+            Text("Translation")
         }
 
         Section {
@@ -715,10 +757,12 @@ struct BrowserSettingsView: View {
                     tint: .orange
                 )
             }
-            NavigationLink {
-                ToolbarCustomizationView()
-            } label: {
-                settingLabel("Customize Toolbar", icon: "slider.horizontal.below.rectangle", tint: .blue)
+            if !isDuoUnfoldedNow {
+                NavigationLink {
+                    ToolbarCustomizationView()
+                } label: {
+                    settingLabel("Customize Toolbar", icon: "slider.horizontal.below.rectangle", tint: .blue)
+                }
             }
         } header: {
             Text("Browsing & Tabs")
@@ -1033,6 +1077,14 @@ struct BrowserSettingsView: View {
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
+            }
+            Toggle(isOn: $agentScreenshotWhenStuck) {
+                settingLabel(
+                    "Take Screenshot When Stuck",
+                    subtitle: "Sends a snapshot to vision capable models when Browser Use hits a blank page, empty or unlabelled UI, or repeated failed steps.",
+                    icon: "camera",
+                    tint: .purple
+                )
             }
         } header: {
             Text("Agent")

@@ -16,12 +16,16 @@ extension BrowserTab {
 /// insecure connection). Offline pages reload by themselves once the connection is back (`BrowserFeatureHost`).
 struct BrowserErrorPanelView: View {
     @ObservedObject var tab: BrowserTab
+    var topInset: CGFloat = 0
+    var leadingInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
     @ObservedObject private var network = NetworkMonitor.shared
 
     var body: some View {
         if let error = tab.pageError {
             ZStack {
-                Color(.systemBackground)
+                Color(.systemBackground).ignoresSafeArea()
                 VStack(spacing: 14) {
                     Image(systemName: error.systemImage)
                         .font(.system(size: 46, weight: .regular))
@@ -59,7 +63,10 @@ struct BrowserErrorPanelView: View {
 
                     secondaryButton(for: error)
                 }
-                .padding(.horizontal, 32)
+                .padding(.top, topInset)
+                .padding(.bottom, bottomInset)
+                .padding(.leading, leadingInset + 32)
+                .padding(.trailing, trailingInset + 32)
                 .frame(maxWidth: 440)
             }
             .transition(.opacity)

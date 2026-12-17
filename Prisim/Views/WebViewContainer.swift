@@ -25,7 +25,9 @@ import WebKit
 struct WebViewContainer: UIViewRepresentable {
     let webView: WKWebView
     var topInset: CGFloat = 0
+    var leadingInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
     /// Runs when the user pulls to refresh; defaults to reloading the hosted web view.
     var onPullToRefresh: (() -> Void)? = nil
     /// Two-finger pinch in on a fully zoomed-out page (Settings → Tabs & Gestures); nil turns the gesture off.
@@ -33,12 +35,17 @@ struct WebViewContainer: UIViewRepresentable {
     /// Runs when a finger comes down anywhere on the page (tap, scroll, pinch); Split View uses it to focus the pane.
     var onTouchDown: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(WebViewHostView.pullToRefreshKey) private var pullToRefresh = WebViewHostView.pullToRefreshDefault
 
     func makeUIView(context: Context) -> WebViewHostView {
         let container = WebViewHostView()
         container.generation = WebViewHostView.nextGeneration()
         container.backgroundColor = .clear
+        let desiredStyle: UIUserInterfaceStyle = (colorScheme == .dark) ? .dark : .light
+        if webView.overrideUserInterfaceStyle != desiredStyle {
+            webView.overrideUserInterfaceStyle = desiredStyle
+        }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         container.wantedWebView = webView
         container.host(webView)
@@ -46,6 +53,10 @@ struct WebViewContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ container: WebViewHostView, context: Context) {
+        let desiredStyle: UIUserInterfaceStyle = (colorScheme == .dark) ? .dark : .light
+        if webView.overrideUserInterfaceStyle != desiredStyle {
+            webView.overrideUserInterfaceStyle = desiredStyle
+        }
         container.wantedWebView = webView
         if webView.superview !== container, container.mayTake(webView) {
             container.host(webView)
@@ -54,7 +65,7 @@ struct WebViewContainer: UIViewRepresentable {
         container.setPullToRefreshEnabled(pullToRefresh)
         container.setPinchHandler(onPinchToTabs)
         container.setTouchDownHandler(onTouchDown)
-        container.apply(top: topInset, bottom: bottomInset)
+        container.apply(top: topInset, leading: leadingInset, bottom: bottomInset, trailing: trailingInset)
     }
 
     static func dismantleUIView(_ container: WebViewHostView, coordinator: ()) {
@@ -115,7 +126,9 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     }
 
     private var top: CGFloat = 0
+    private var leading: CGFloat = 0
     private var bottom: CGFloat = 0
+    private var trailing: CGFloat = 0
 
     var onPullToRefresh: (() -> Void)?
     private var pullToRefreshEnabled = false
@@ -312,10 +325,15 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Called on every SwiftUI update; only touches the web view when something actually changed.
-    func apply(top: CGFloat, bottom: CGFloat) {
-        if abs(top - self.top) > 0.5 || abs(bottom - self.bottom) > 0.5 {
+    func apply(top: CGFloat, leading: CGFloat = 0, bottom: CGFloat, trailing: CGFloat = 0) {
+        if abs(top - self.top) > 0.5
+            || abs(leading - self.leading) > 0.5
+            || abs(bottom - self.bottom) > 0.5
+            || abs(trailing - self.trailing) > 0.5 {
             self.top = top
+            self.leading = leading
             self.bottom = bottom
+            self.trailing = trailing
             setNeedsLayout()
         }
         layoutIfNeeded()
