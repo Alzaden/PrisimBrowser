@@ -208,3 +208,109 @@ final class WebsiteDarkMode: ObservableObject {
         }
     }
 }
+
+/// Seeds Google's native dark-theme `PREF=f6=400` cookie before app-initiated Google loads when Prisim is in dark mode.
+@MainActor
+enum GoogleDarkTheme {
+    private static var seededDomainsByStore: [ObjectIdentifier: Set<String>] = [:]
+
+    static func clearCache(for store: WKWebsiteDataStore) {
+        seededDomainsByStore.removeValue(forKey: ObjectIdentifier(store))
+    }
+
+    static func isEffectiveDarkMode(isPrivate: Bool) -> Bool {
+        if isPrivate { return true }
+        #if canImport(UIKit)
+        let raw = UserDefaults.standard.string(forKey: AppDefaults.appearanceKey)
+        let appearance = raw.flatMap(AppAppearance.init(rawValue:)) ?? AppDefaults.appearance
+        switch appearance {
+        case .dark:
+            return true
+        case .light:
+            return false
+        case .system:
+            if let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+               let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+                return window.traitCollection.userInterfaceStyle == .dark
+            }
+            return UIScreen.main.traitCollection.userInterfaceStyle == .dark
+        }
+        #else
+        return isPrivate
+        #endif
+    }
+
+    /// Extracts the registrable `google.<tld>` (or `google.<sld>.<tld>`) domain if `url` is a Google site.
+    static func googleDomain(for url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let rawHost = url.host?.lowercased() else { return nil }
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.count >= 2 else { return nil }
+        if labels[labels.count - 2] == "google" {
+            return labels.suffix(2).joined(separator: ".")
+        }
+        if labels.count >= 3 && labels[labels.count - 3] == "google" {
+            let sld = labels[labels.count - 2]
+            if ["co", "com", "org", "ne", "ac", "net", "edu", "gov"].contains(sld) {
+                return labels.suffix(3).joined(separator: ".")
+            }
+        }
+        return nil
+    }
+
+    /// Returns `true` if `webView.load` can proceed synchronously, or `false` if `completion` will run after checking/seeding `PREF`.
+    static func prepareIfNeeded(for url: URL, store: WKWebsiteDataStore, isPrivate: Bool, completion: @escaping @MainActor () -> Void) -> Bool {
+        guard isEffectiveDarkMode(isPrivate: isPrivate),
+              let domain = googleDomain(for: url) else {
+            return true
+        }
+        let storeID = ObjectIdentifier(store)
+        if seededDomainsByStore[storeID]?.contains(domain) == true {
+            return true
+        }
+        let cookieStore = store.httpCookieStore
+        cookieStore.getAllCookies { cookies in
+            Task { @MainActor in
+                let matching = cookies.filter { cookie in
+                    guard cookie.name == "PREF" else { return false }
+                    let cd = cookie.domain.lowercased()
+                    return cd == domain || cd == ".\(domain)" || ".\(domain)".hasSuffix(cd.hasPrefix(".") ? cd : ".\(cd)")
+                }
+                if let existing = matching.first(where: { cookie in
+                    cookie.value.split(separator: "&").contains { $0.hasPrefix("f6=") }
+                }) {
+                    _ = existing
+                    seededDomainsByStore[storeID, default: []].insert(domain)
+                    completion()
+                    return
+                }
+                let existingValue = matching.first?.value ?? ""
+                let newValue = existingValue.isEmpty ? "f6=400" : "\(existingValue)&f6=400"
+                let properties: [HTTPCookiePropertyKey: Any] = [
+                    .domain: ".\(domain)",
+                    .path: "/",
+                    .name: "PREF",
+                    .value: newValue,
+                    .expires: Date().addingTimeInterval(365 * 24 * 60 * 60),
+                    .secure: "TRUE"
+                ]
+                if let cookie = HTTPCookie(properties: properties) {
+                    cookieStore.setCookie(cookie) {
+                        Task { @MainActor in
+                            seededDomainsByStore[storeID, default: []].insert(domain)
+                            completion()
+                        }
+                    }
+                } else {
+                    seededDomainsByStore[storeID, default: []].insert(domain)
+                    completion()
+                }
+            }
+        }
+        return false
+    }
+}

@@ -525,6 +525,48 @@ final class ContentBlockerManager: ObservableObject {
         WKUserScript(source: DesktopViewportScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
     }()
 
+    /// Ensures `viewport-fit=cover` on iPhone Duo so full-bleed pages extend behind the unfolded status column.
+    private lazy var duoViewportCoverUserScript: WKUserScript = {
+        let source = """
+        (function () {
+          function apply() {
+            var meta = document.querySelector('meta[name="viewport" i]');
+            if (meta) {
+              var c = meta.getAttribute('content') || '';
+              if (/viewport-fit\\s*=/i.test(c)) {
+                var next = c.replace(/viewport-fit\\s*=\\s*[^,\\s]+/i, 'viewport-fit=cover');
+                if (next !== c) meta.setAttribute('content', next);
+              } else {
+                meta.setAttribute('content', c ? c + ', viewport-fit=cover' : 'viewport-fit=cover');
+              }
+              return true;
+            }
+            if (document.head) {
+              var created = document.createElement('meta');
+              created.name = 'viewport';
+              created.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+              document.head.appendChild(created);
+              return true;
+            }
+            return false;
+          }
+          if (document.head) apply();
+          var observer = null;
+          if (typeof MutationObserver === 'function' && document.documentElement) {
+            observer = new MutationObserver(function () {
+              if (document.querySelector('meta[name="viewport" i]')) apply();
+            });
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+          }
+          document.addEventListener('DOMContentLoaded', function () {
+            apply();
+            if (observer) { observer.disconnect(); observer = null; }
+          }, { once: true });
+        })();
+        """
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+    }()
+
     init() {
         let defaults = UserDefaults.standard
         if defaults.object(forKey: Self.ubolEnabledKey) == nil {
@@ -1079,6 +1121,9 @@ final class ContentBlockerManager: ObservableObject {
         if UIDevice.current.userInterfaceIdiom == .phone {
             controller.addUserScript(desktopViewportUserScript)
         }
+        if BrowsingPrefs.isIPhoneDuo {
+            controller.addUserScript(duoViewportCoverUserScript)
+        }
 
         rulesDisabledControllers.remove(ObjectIdentifier(controller))
         BlockedResourceReport.installHandler(on: controller)
@@ -1103,10 +1148,11 @@ final class ContentBlockerManager: ObservableObject {
         for script in userscripts {
             controller.addUserScript(script)
         }
-        // Website Dark Mode (Dark Reader, only when some page would get the dark look) and the geolocation pre-prompt.
+        // Website Dark Mode (Dark Reader, only when some page would get the dark look), translation bridge, and geolocation pre-prompt.
         if let darkMode = WebsiteDarkMode.shared.userScript() {
             controller.addUserScript(darkMode)
         }
+        controller.addUserScript(PageTranslationBridge.userScript)
         GeolocationPrePrompt.install(on: controller)
     }
 

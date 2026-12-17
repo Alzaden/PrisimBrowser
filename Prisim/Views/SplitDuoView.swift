@@ -12,11 +12,13 @@ struct SplitDuoView<Pane: View>: View {
     let secondary: BrowserTab
     let focusedPane: BrowserTabManager.SplitPane
     let ratio: CGFloat
-    /// Chrome drawn over the page area (status bar / top address bar, bottom Safari bar).
+    /// Chrome drawn over the page area (status bar / top address bar, bottom Safari bar, Duo side column).
     let topInset: CGFloat
+    var leadingInset: CGFloat = 0
     let bottomInset: CGFloat
+    var trailingInset: CGFloat = 0
     /// Builds one pane's page (web view, error panel, start page) for the insets that pane should honour.
-    let pane: (BrowserTab, BrowserTabManager.SplitPane, _ top: CGFloat, _ bottom: CGFloat) -> Pane
+    let pane: (BrowserTab, BrowserTabManager.SplitPane, _ top: CGFloat, _ leading: CGFloat, _ bottom: CGFloat, _ trailing: CGFloat) -> Pane
     let onFocus: (BrowserTabManager.SplitPane) -> Void
     let onRatioChange: (CGFloat) -> Void
     let onSwap: () -> Void
@@ -33,13 +35,13 @@ struct SplitDuoView<Pane: View>: View {
             let sideBySide = geometry.size.width > geometry.size.height
             let current = dragRatio ?? ratio
             if sideBySide {
-                let usable = max(1, geometry.size.width - Self.dividerThickness)
-                let primaryWidth = (usable * current).rounded()
+                let usable = max(1, geometry.size.width - leadingInset - trailingInset - Self.dividerThickness)
+                let primaryWidth = (leadingInset + usable * current).rounded()
                 HStack(spacing: 0) {
-                    paneView(primary, .primary, top: topInset, bottom: bottomInset)
+                    paneView(primary, .primary, top: topInset, leading: leadingInset, bottom: bottomInset, trailing: 0)
                         .frame(width: primaryWidth)
-                    divider(sideBySide: true, usable: usable, leading: 0)
-                    paneView(secondary, .secondary, top: topInset, bottom: bottomInset)
+                    divider(sideBySide: true, usable: usable, leading: leadingInset)
+                    paneView(secondary, .secondary, top: topInset, leading: 0, bottom: bottomInset, trailing: trailingInset)
                         .frame(maxWidth: .infinity)
                 }
             } else {
@@ -47,10 +49,10 @@ struct SplitDuoView<Pane: View>: View {
                 let usable = max(1, geometry.size.height - topInset - bottomInset - Self.dividerThickness)
                 let primaryHeight = (topInset + usable * current).rounded()
                 VStack(spacing: 0) {
-                    paneView(primary, .primary, top: topInset, bottom: 0)
+                    paneView(primary, .primary, top: topInset, leading: leadingInset, bottom: 0, trailing: trailingInset)
                         .frame(height: primaryHeight)
                     divider(sideBySide: false, usable: usable, leading: topInset)
-                    paneView(secondary, .secondary, top: 0, bottom: bottomInset)
+                    paneView(secondary, .secondary, top: 0, leading: leadingInset, bottom: bottomInset, trailing: trailingInset)
                         .frame(maxHeight: .infinity)
                 }
             }
@@ -59,13 +61,15 @@ struct SplitDuoView<Pane: View>: View {
     }
 
     private func paneView(_ tab: BrowserTab, _ which: BrowserTabManager.SplitPane,
-                          top: CGFloat, bottom: CGFloat) -> some View {
-        pane(tab, which, top, bottom)
+                          top: CGFloat, leading: CGFloat, bottom: CGFloat, trailing: CGFloat) -> some View {
+        pane(tab, which, top, leading, bottom, trailing)
             // Rectangular clip only (plain `masksToBounds`): a rounded clip over a live web view would make it a
             // masked layer and cost an offscreen pass on every scrolled frame.
             .clipped()
             .overlay {
-                if showFocusOutline, focusedPane == which { focusRing(top: top, bottom: bottom) }
+                if showFocusOutline, focusedPane == which {
+                    focusRing(top: top, leading: leading, bottom: bottom, trailing: trailing)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(focusedPane == which ? "\(paneName(which)), focused" : paneName(which))
@@ -73,15 +77,16 @@ struct SplitDuoView<Pane: View>: View {
 
     /// The focused pane's outline: a continuous-corner accent ring with a hairline inner highlight, the same soft
     /// corners as the glass chrome. Two plain strokes, no blur or shadow, so it never adds an offscreen pass.
-    private func focusRing(top: CGFloat, bottom: CGFloat) -> some View {
+    private func focusRing(top: CGFloat, leading: CGFloat, bottom: CGFloat, trailing: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.focusCornerRadius, style: .continuous)
         return ZStack {
             shape.strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 2)
-            shape.inset(by: 2).strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5)
+            shape.inset(by: 2).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
         }
         .padding(.top, top + 1.5)
         .padding(.bottom, bottom + 1.5)
-        .padding(.horizontal, 1.5)
+        .padding(.leading, leading + 1.5)
+        .padding(.trailing, trailing + 1.5)
         .allowsHitTesting(false)
         .transition(.opacity)
     }

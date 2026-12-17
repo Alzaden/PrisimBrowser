@@ -28,6 +28,15 @@
       ],
       "versions": [
         {
+          "version": "1.0.4.1",
+          "buildVersion": "6",
+          "date": "2026-12-17T05:45:00Z",
+          "localizedDescription": "Two IPA builds are included below:\n- Prisim-v1.0.4.1-Liquid-Glass.ipa — Liquid Glass UI (iOS 26 Safari Liquid Glass + Frosted Glass fallback, Start Page, Tab Groups, animated searchbar tab-swipe)\n- Prisim-v1.0.4.1-Old-UI.ipa — Old UI (Classic layout)\n\nWhat's New in v1.0.4.1:\n• iPhone Duo Top Tab Bar & Edge-to-Edge Layout: Locked unfolded iPhone Duo to a Safari-style Top Bar + horizontal tab strip (with Customize Toolbar hidden when unfolded), removed wasted landscape side bars via viewport-fit=cover and edge-to-edge Start Page/Error Panel insets, and split the Split View top bar & status clock colors per pane.\n• Instant Page Translation & Auto-Translate (iOS 15+): Isolated WKContentWorld DOM translator (Apple Translation on iOS 18+, Edge + Google fallback on iOS 15–17), <html lang> fast-path, persistent Target Language (default English) + Auto-Translate toggle across reloads and SPA routes, and banner-only dismissal.\n• Dark Mode & Appearance Sync: Google native dark mode PREF cookie seeding (zero repeat IPC), Private Tab and app Light/Dark/System appearance sync across web views and chrome, and adaptive Split View outline.\n• Spark AI Upgrades: Added Browser Use 'navigate' action (address/search bar access from blank/Start Page) and opt-in 'Take Screenshot When Stuck' toggle in Settings → AI.",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.4.1/Prisim-v1.0.4.1-Liquid-Glass.ipa",
+          "size": 6676059,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.0.4",
           "buildVersion": "5",
           "date": "2026-12-15T03:00:00Z",
@@ -87,6 +96,17 @@
     }
   ],
   "news": [
+    {
+      "title": "Prisim v1.0.4.1 Released",
+      "identifier": "prisim-v1-0-4-1",
+      "caption": "iPhone Duo top tab strip & edge-to-edge layout, instant full-page auto-translation, Google native dark mode, and Spark AI navigate + screenshot-when-stuck.",
+      "date": "2026-12-17T05:45:00Z",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
+      "appID": "com.alzaden.prisim",
+      "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.4.1",
+      "notify": true
+    },
     {
       "title": "Prisim v1.0.4 Released",
       "identifier": "prisim-v1-0-4",

@@ -27,6 +27,7 @@ struct BrowserView: View {
     @StateObject private var biometricAuth = BiometricAuthManager()
     @StateObject private var siteSettingsManager = SiteSettingsManager()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemColorScheme
 
     @AppStorage("bridgeMode") private var bridgeMode: String = AgentDefaults.provider.rawValue
     @AppStorage("bridgeServerURL") private var macBridgeURL: String = AgentDefaults.macBridgeURL
@@ -41,6 +42,16 @@ struct BrowserView: View {
     @AppStorage("ag_browserUseEnabled") private var browserUseEnabled: Bool = true
     @AppStorage("ag_aiEnabled") private var aiEnabled: Bool = true
     @AppStorage(AppDefaults.bottomBarEnabledKey) private var bottomBarEnabled: Bool = AppDefaults.bottomBarEnabled
+    @AppStorage(AppDefaults.appearanceKey) private var appAppearanceRaw: String = AppDefaults.appearance.rawValue
+
+    private var effectiveChromeColorScheme: ColorScheme {
+        if tabManager.activeTab.isPrivate { return .dark }
+        switch AppAppearance(rawValue: appAppearanceRaw) ?? AppDefaults.appearance {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return systemColorScheme
+        }
+    }
     @AppStorage("ag_lockApp") private var lockApp: Bool = false
     /// One-time "share anonymous diagnostics" alert (first launch, once any App Lock screen is unlocked), shown
     /// until the user answers Share / No Thanks (here or in Settings → Diagnostics).
@@ -279,6 +290,7 @@ struct BrowserView: View {
     }
 
     @State private var bottomChromeHeight: CGFloat = 100
+    @State private var topChromeHeight: CGFloat = 104
     /// Live offsets of a tab swipe (the address capsule dragged sideways, Safari iOS 26). They change on every frame
     /// of the drag, so they live in `TabSwipeState`, which only the sliding layers observe: this view (and the whole
     /// `TopBarView`) isn't re-evaluated per frame. Owned here but not observed (`UnobservedOwner`).
@@ -308,7 +320,7 @@ struct BrowserView: View {
         isAddressBarFocused || showAgentDrawer || showFindInPage
     }
 
-    private func safariBar(_ part: SafariBarPart) -> some View {
+    private func safariBar(_ part: SafariBarPart, trailingSafeInset: CGFloat = 0) -> some View {
         TopBarView(
             tab: tabManager.activeTab,
             tabManager: tabManager,
@@ -359,13 +371,10 @@ struct BrowserView: View {
             onNewTab: { tabManager.addTabFromUser(isPrivate: false) },
             onNewPrivateTab: { tabManager.addTabFromUser(isPrivate: true) },
             onCloseTab: { tabManager.closeTab(tabManager.activeTab) },
-            // Apple's on-device translation never sends page text anywhere, so it's allowed in Private tabs.
-            onTranslateOnDevice: { code, name in
-                tabManager.activeTab.startOnDeviceTranslation(targetCode: code, targetName: name)
-            },
             onOpenExtensions: { showExtensions = true },
             onOpenTaskManager: { showTaskManager = true },
-            isCollapsed: part == .full && chromeCollapsed,
+            isCollapsed: (part == .full || part == .duoTopBar) && chromeCollapsed,
+            trailingSafeInset: trailingSafeInset,
             onExpand: { chrome.expandBars() },
             onTabSwipeChanged: { dx in tabSwipeChanged(dx) },
             onTabSwipeEnded: { dx, predicted in tabSwipeEnded(dx, predicted: predicted) },
@@ -420,21 +429,28 @@ struct BrowserView: View {
     }
 
     @ViewBuilder
-    private func webViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func webViews(topInset: CGFloat, leadingInset: CGFloat = 0,
+                          bottomInset: CGFloat, trailingInset: CGFloat = 0) -> some View {
         if tabManager.isSplitViewActive,
            let primary = tabManager.splitPrimaryTab, let secondary = tabManager.splitSecondaryTab {
-            splitWebViews(primary: primary, secondary: secondary, topInset: topInset, bottomInset: bottomInset)
+            splitWebViews(primary: primary, secondary: secondary,
+                          topInset: topInset, leadingInset: leadingInset,
+                          bottomInset: bottomInset, trailingInset: trailingInset)
         } else {
-            singleWebViews(topInset: topInset, bottomInset: bottomInset)
+            singleWebViews(topInset: topInset, leadingInset: leadingInset,
+                           bottomInset: bottomInset, trailingInset: trailingInset)
         }
     }
 
-    private func webViewContainer(for tab: BrowserTab, topInset: CGFloat, bottomInset: CGFloat,
+    private func webViewContainer(for tab: BrowserTab, topInset: CGFloat, leadingInset: CGFloat = 0,
+                                  bottomInset: CGFloat, trailingInset: CGFloat = 0,
                                   onTouchDown: (() -> Void)? = nil) -> some View {
         WebViewContainer(
             webView: tab.webView,
             topInset: topInset,
+            leadingInset: leadingInset,
             bottomInset: bottomInset,
+            trailingInset: trailingInset,
             onPullToRefresh: { [weak tab] in
                 guard let tab else { return }
                 if tab.pageError != nil {
@@ -446,15 +462,18 @@ struct BrowserView: View {
             onPinchToTabs: pinchForTabs ? { openTabSwitcher() } : nil,
             onTouchDown: onTouchDown
         )
+        .environment(\.colorScheme, tab.isPrivate ? .dark : effectiveChromeColorScheme)
     }
 
     /// Split View (Duo): both paired tabs on screen; touching a pane gives it the address bar and toolbar.
     private func splitWebViews(primary: BrowserTab, secondary: BrowserTab,
-                               topInset: CGFloat, bottomInset: CGFloat) -> some View {
+                               topInset: CGFloat, leadingInset: CGFloat = 0,
+                               bottomInset: CGFloat, trailingInset: CGFloat = 0) -> some View {
         ZStack {
             // A tab Spark is driving outside the pair stays mounted (hidden), as in the single-tab layout.
             ForEach(mountedTabs.filter { !tabManager.isInSplitPair($0.id) }) { tab in
-                webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset)
+                webViewContainer(for: tab, topInset: topInset, leadingInset: leadingInset,
+                                 bottomInset: bottomInset, trailingInset: trailingInset)
                     .opacity(0)
                     .allowsHitTesting(false)
             }
@@ -464,9 +483,11 @@ struct BrowserView: View {
                 focusedPane: tabManager.focusedSplitPane,
                 ratio: tabManager.splitRatio,
                 topInset: topInset,
+                leadingInset: leadingInset,
                 bottomInset: bottomInset,
-                pane: { tab, pane, top, bottom in
-                    splitPane(tab, pane, topInset: top, bottomInset: bottom)
+                trailingInset: trailingInset,
+                pane: { tab, pane, top, leading, bottom, trailing in
+                    splitPane(tab, pane, topInset: top, leadingInset: leading, bottomInset: bottom, trailingInset: trailing)
                 },
                 onFocus: { focusSplitPane($0) },
                 onRatioChange: { tabManager.splitRatio = $0 },
@@ -478,9 +499,11 @@ struct BrowserView: View {
     }
 
     private func splitPane(_ tab: BrowserTab, _ pane: BrowserTabManager.SplitPane,
-                           topInset: CGFloat, bottomInset: CGFloat) -> some View {
+                           topInset: CGFloat, leadingInset: CGFloat = 0,
+                           bottomInset: CGFloat, trailingInset: CGFloat = 0) -> some View {
         ZStack {
-            webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset) {
+            webViewContainer(for: tab, topInset: topInset, leadingInset: leadingInset,
+                             bottomInset: bottomInset, trailingInset: trailingInset) {
                 // Called from UIKit's touch dispatch: defer the state change out of it, and only when it moves focus.
                 guard tabManager.activeTabID != tab.id else { return }
                 DispatchQueue.main.async { focusSplitPane(pane) }
@@ -489,9 +512,13 @@ struct BrowserView: View {
             // instead of reusing the other tab's (the Start Page kept the other slot's stale, much narrower layout).
             // The web view container is deliberately not keyed: two live containers for one `WKWebView` would keep
             // taking it from each other (a layout feedback loop and a blank pane after a few swaps).
-            BrowserErrorPanelView(tab: tab)
-                .padding(.top, topInset)
-                .padding(.bottom, bottomInset)
+            BrowserErrorPanelView(
+                tab: tab,
+                topInset: topInset,
+                leadingInset: leadingInset,
+                bottomInset: bottomInset,
+                trailingInset: trailingInset
+            )
                 .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
                 .id(tab.id)
             // The Safari Start Page in a fresh pane, exactly as in a normal new tab; it leaves once a page loads.
@@ -501,7 +528,9 @@ struct BrowserView: View {
                 historyManager: historyManager,
                 trackerBlockingOn: contentBlocker.ubolEnabled,
                 topInset: topInset,
-                bottomInset: bottomInset
+                leadingInset: leadingInset,
+                bottomInset: bottomInset,
+                trailingInset: trailingInset
             )
             .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
             .id(tab.id)
@@ -525,18 +554,24 @@ struct BrowserView: View {
         }
     }
 
-    private func singleWebViews(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func singleWebViews(topInset: CGFloat, leadingInset: CGFloat = 0,
+                                bottomInset: CGFloat, trailingInset: CGFloat = 0) -> some View {
         let activeID = tabManager.activeTab.id
         return ZStack {
             ForEach(mountedTabs) { tab in
-                webViewContainer(for: tab, topInset: topInset, bottomInset: bottomInset)
+                webViewContainer(for: tab, topInset: topInset, leadingInset: leadingInset,
+                                 bottomInset: bottomInset, trailingInset: trailingInset)
                     .opacity(tab.id == activeID ? 1 : 0)
                     .allowsHitTesting(tab.id == activeID)
             }
-            // Offline / failed-load panel for the visible tab, inside the area the chrome doesn't cover.
-            BrowserErrorPanelView(tab: tabManager.activeTab)
-                .padding(.top, topInset)
-                .padding(.bottom, bottomInset)
+            // Offline / failed-load panel for the visible tab, edge-to-edge with inner safe-area insets.
+            BrowserErrorPanelView(
+                tab: tabManager.activeTab,
+                topInset: topInset,
+                leadingInset: leadingInset,
+                bottomInset: bottomInset,
+                trailingInset: trailingInset
+            )
             // Favorites start page (On App Launch > Open to Favorites) until the tab loads something.
             // Runs edge-to-edge under the floating glass bar and pads its own content.
             FavoritesStartView(
@@ -545,7 +580,9 @@ struct BrowserView: View {
                 historyManager: historyManager,
                 trackerBlockingOn: contentBlocker.ubolEnabled,
                 topInset: topInset,
-                bottomInset: bottomInset
+                leadingInset: leadingInset,
+                bottomInset: bottomInset,
+                trailingInset: trailingInset
             )
         }
     }
@@ -717,8 +754,13 @@ struct BrowserView: View {
     private func fullscreenLayout(_ proxy: GeometryProxy) -> some View {
         let top = effectiveTopInset(proxy)
         let bottom = effectiveFullscreenBottomInset(proxy)
+        let duoInner = isDuoInnerDisplay(proxy)
+        let leading: CGFloat = duoInner ? 16 : 0
+        let trailing: CGFloat = duoInner ? 16 : 0
         return ZStack {
-            sideSafeAreaClear(webViews(topInset: top, bottomInset: bottom), proxy, topInset: top, bottomInset: bottom)
+            sideSafeAreaClear(webViews(topInset: top, leadingInset: leading,
+                                       bottomInset: bottom, trailingInset: trailing),
+                              proxy, topInset: top, bottomInset: bottom)
                 .ignoresSafeArea()
             privateLockOverlay.ignoresSafeArea().zIndex(20)
             FullscreenExitControls { chrome.exitFullscreen() }
@@ -726,21 +768,27 @@ struct BrowserView: View {
         }
     }
 
-    /// Side safe areas (landscape notch, iPhone Duo's status column and inner-display corners) stay clear of the page,
-    /// as in Safari and the top-bar layout; the strips take the page's own background colour (per pane in Split View).
+    /// Side safe areas (landscape notch) stay clear of the page with `PageSideFills`; on iPhone Duo's unfolded inner
+    /// display the web view renders edge-to-edge behind the status column while horizontal obscured/scroll insets keep
+    /// interactive content clear of the column and rounded corners.
+    @ViewBuilder
     private func sideSafeAreaClear<Page: View>(_ page: Page, _ proxy: GeometryProxy,
                                                topInset: CGFloat, bottomInset: CGFloat) -> some View {
-        page
-            .padding(.leading, effectiveSideInset(proxy.safeAreaInsets.leading, proxy))
-            .padding(.trailing, effectiveSideInset(proxy.safeAreaInsets.trailing, proxy))
-            .background(
-                PageSideFills(primary: tabManager.splitPrimaryTab ?? tabManager.activeTab,
-                              secondary: tabManager.splitSecondaryTab,
-                              ratio: tabManager.splitRatio,
-                              topInset: topInset,
-                              bottomInset: bottomInset)
-                    .ignoresSafeArea()
-            )
+        if isDuoInnerDisplay(proxy) {
+            page
+        } else {
+            page
+                .padding(.leading, effectiveSideInset(proxy.safeAreaInsets.leading, proxy))
+                .padding(.trailing, effectiveSideInset(proxy.safeAreaInsets.trailing, proxy))
+                .background(
+                    PageSideFills(primary: tabManager.splitPrimaryTab ?? tabManager.activeTab,
+                                  secondary: tabManager.splitSecondaryTab,
+                                  ratio: tabManager.splitRatio,
+                                  topInset: topInset,
+                                  bottomInset: bottomInset)
+                        .ignoresSafeArea()
+                )
+        }
     }
 
     @ViewBuilder
@@ -900,22 +948,79 @@ struct BrowserView: View {
         .padding(.horizontal, 12)
     }
 
+    /// Unfolded iPhone Duo: always uses Top Bar + Horizontal Tab Strip, full-bleed edge-to-edge page underneath.
+    private func duoTopTabBarLayout(_ proxy: GeometryProxy) -> some View {
+        let top = max(topChromeHeight, effectiveTopInset(proxy))
+        return ZStack(alignment: .top) {
+            sideSafeAreaClear(webViews(topInset: top, leadingInset: 16, bottomInset: 0, trailingInset: 16),
+                              proxy, topInset: top, bottomInset: 0)
+                .ignoresSafeArea()
+            privateLockOverlay.ignoresSafeArea().zIndex(20)
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    safariBar(.duoTopBar, trailingSafeInset: proxy.safeAreaInsets.trailing)
+                        .padding(.top, max(proxy.safeAreaInsets.top, 8))
+                        .simultaneousGesture(toolbarSwipeGesture)
+                    if showFindInPage { findBar }
+                    TranslateBarView(tab: tabManager.activeTab, floating: true)
+                    AppLinkOfferBarView(tab: tabManager.activeTab, floating: true)
+                    BlockedRedirectBarView(tab: tabManager.activeTab, floating: true)
+                    MediaDownloadBarView(tab: tabManager.activeTab, floating: true)
+                    HideDistractionsBar(tab: tabManager.activeTab, floating: true)
+                }
+                .background(
+                    PageSideFills(
+                        primary: tabManager.splitPrimaryTab ?? tabManager.activeTab,
+                        secondary: tabManager.splitSecondaryTab,
+                        ratio: tabManager.splitRatio,
+                        topInset: top,
+                        bottomInset: 0,
+                        leadingInset: 16,
+                        trailingInset: 16,
+                        forceSideBySide: isWideLayout
+                    )
+                    .ignoresSafeArea(edges: [.top, .horizontal])
+                )
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: TopChromeHeightKey.self, value: g.size.height)
+                    }
+                )
+                Spacer(minLength: 0)
+                agentLayer
+            }
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .environment(\.colorScheme, effectiveChromeColorScheme)
+        .onPreferenceChange(TopChromeHeightKey.self) { h in
+            guard !isAddressBarFocused else { return }
+            if h > 0, abs(h - topChromeHeight) > 0.5 { topChromeHeight = h }
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             if chrome.isFullscreen {
                 fullscreenLayout(proxy)
+            } else if isDuoInnerDisplay(proxy) {
+                duoTopTabBarLayout(proxy)
             } else if bottomBarEnabled {
                 // Safari "Tab Bar" layout: page runs edge-to-edge, address + toolbar float at the bottom.
                 // `proxy.safeAreaInsets.bottom` includes the keyboard while it's up; `bottomHomeInset` never does.
                 let keyboardUp = proxy.safeAreaInsets.bottom > bottomHomeInset + 40
                 let barRaised = bottomBarRidesKeyboard && keyboardUp
                 let top = effectiveTopInset(proxy)
+                let duoInner = isDuoInnerDisplay(proxy)
+                let leading: CGFloat = duoInner ? 16 : 0
+                let trailing: CGFloat = duoInner ? 16 : 0
                 ZStack {
                     // Behind the sliding pages during a tab swipe.
                     Color.black.opacity(isTabSwiping ? 0.92 : 0).ignoresSafeArea()
                     tabSwipeNeighbor.ignoresSafeArea()
                     sideSafeAreaClear(webViews(topInset: top,
-                                               bottomInset: bottomChromeHeight),
+                                               leadingInset: leading,
+                                               bottomInset: bottomChromeHeight,
+                                               trailingInset: trailing),
                                       proxy, topInset: top, bottomInset: bottomChromeHeight)
                         .clipShape(RoundedRectangle(cornerRadius: isTabSwiping ? Self.tabSwipeCornerRadius : 0,
                                                     style: .continuous))
@@ -1012,7 +1117,6 @@ struct BrowserView: View {
         // Each alert sits on its own host view so it can't collide with the HTTPS-Only alert below.
         .background { jsDialogPresenter }
         .background { externalAppPresenter }
-        .background { onDeviceTranslationHost }
         // Website Dark Mode updates, scroll-to-hide tracking, offline auto-retry and the geolocation pre-prompt.
         .background { BrowserFeatureHost(tabManager: tabManager, contentBlocker: contentBlocker) }
         .onReceive(tabManager.activeTab.$pendingDialog) { dialog in
@@ -1471,10 +1575,25 @@ struct BrowserView: View {
             updateStatusBarStyle(showsFavoritesPage: showsFavorites)
         }
         // Stacked Split View: the status bar sits over the first pane, whichever pane has focus.
-        .onChange(of: tabManager.splitPrimaryTabID) { _ in updateStatusBarStyle() }
+        .onChange(of: tabManager.splitPrimaryTabID) { _ in
+            updateStatusBarStyle()
+            tabManager.splitPrimaryTab?.refreshPageBackgroundColor()
+            tabManager.splitSecondaryTab?.refreshPageBackgroundColor()
+        }
+        .onChange(of: tabManager.splitSecondaryTabID) { _ in
+            updateStatusBarStyle()
+            tabManager.splitPrimaryTab?.refreshPageBackgroundColor()
+            tabManager.splitSecondaryTab?.refreshPageBackgroundColor()
+        }
         .onChange(of: isWideLayout) { _ in updateStatusBarStyle() }
         .onChange(of: bottomBarEnabled) { _ in
             isAddressBarFocused = false
+            updateStatusBarStyle()
+            tabManager.splitPrimaryTab?.refreshPageBackgroundColor()
+            tabManager.splitSecondaryTab?.refreshPageBackgroundColor()
+            tabManager.activeTab.refreshPageBackgroundColor()
+        }
+        .onChange(of: appAppearanceRaw) { _ in
             updateStatusBarStyle()
         }
         .onChange(of: bridgeMode) { _ in
@@ -1524,14 +1643,6 @@ struct BrowserView: View {
         }
     }
     #endif
-
-    /// Hosts Apple's `.translationTask` for the visible tab (iOS 18+); nothing on older systems.
-    @ViewBuilder
-    private var onDeviceTranslationHost: some View {
-        if #available(iOS 18.0, *) {
-            OnDeviceTranslationHost(tab: tabManager.activeTab)
-        }
-    }
 
     /// Native presentation of page dialogs (`alert`, `confirm`, `prompt`).
     private var jsDialogPresenter: some View {
@@ -1617,9 +1728,13 @@ struct BrowserView: View {
         showBrowserSettings = true
     }
 
-    /// The tab whose page is under the status bar: the first (top) pane in stacked Split View, else the active tab.
+    /// The tab whose page is under the status bar: in side-by-side Split View it's the right (secondary) pane
+    /// (top-right clock/Wi-Fi); in stacked Split View it's the top (primary) pane; otherwise the active tab.
     private var statusBarTab: BrowserTab {
-        if !isWideLayout, tabManager.isSplitViewActive, let top = tabManager.splitPrimaryTab { return top }
+        if tabManager.isSplitViewActive {
+            if isWideLayout, let right = tabManager.splitSecondaryTab { return right }
+            if !isWideLayout, let top = tabManager.splitPrimaryTab { return top }
+        }
         return tabManager.activeTab
     }
 
@@ -1631,14 +1746,17 @@ struct BrowserView: View {
         // Like Safari: in the bottom-bar layout the status bar sits over the page, so match the page colour.
         // Otherwise follow the system appearance.
         // The tab overview is a full-screen cover over the root controller, so fall back to the system style there.
-        if bottomBarEnabled && !showTabSwitcher && showsFavorites {
-            // The Start Page follows the appearance (Private is always dark).
-            StatusBarStyleStore.shared.style = tab.isPrivate ? .lightContent : .default
-        } else if bottomBarEnabled && !showTabSwitcher {
+        if !showTabSwitcher && showsFavorites {
+            StatusBarStyleStore.shared.style = effectiveChromeColorScheme == .dark ? .lightContent : .default
+        } else if !showTabSwitcher && (bottomBarEnabled || BrowsingPrefs.isIPhoneDuo) {
             let isLight = isLightPage ?? tab.isLightPageBackground
-            StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
+            if effectiveChromeColorScheme == .dark && tab.pageBackgroundColor == nil {
+                StatusBarStyleStore.shared.style = .lightContent
+            } else {
+                StatusBarStyleStore.shared.style = isLight ? .darkContent : .lightContent
+            }
         } else {
-            StatusBarStyleStore.shared.style = .default
+            StatusBarStyleStore.shared.style = effectiveChromeColorScheme == .dark ? .lightContent : .default
         }
     }
 
@@ -1836,80 +1954,98 @@ private struct ChromeBannerStyle: ViewModifier {
 private struct TranslateBarView: View {
     @ObservedObject var tab: BrowserTab
     var floating: Bool = false
+    @AppStorage(PageTranslationBridge.targetLanguageKey) private var translateTargetLanguage = PageTranslationBridge.defaultTargetLanguageCode
 
     var body: some View {
-        if tab.isTranslating || tab.translatedLanguage != nil || tab.translateError != nil {
+        if !tab.isTranslationBannerDismissed && (tab.translationState != .idle || tab.isTranslating || tab.translatedLanguage != nil || tab.translateError != nil) {
             HStack(spacing: 10) {
-                if tab.isTranslating {
+                switch tab.translationState {
+                case .translating:
                     ProgressView()
                         .controlSize(.small)
-                        
-                    Text("Translating page in-place...")
+                    Text("Translating page…")
                         .font(.caption.weight(.medium))
-                    } else if let lang = tab.translatedLanguage {
+                    Spacer()
+                    Button("Cancel") {
+                        tab.showOriginalPage()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                case .translated(_, let targetLang):
                     Image(systemName: "translate")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.accentColor)
-                    Text("Translated to \(lang)")
+                    Text(tab.isShowingOriginalTranslation ? "Original (\(targetLang) ready)" : "Translated to \(targetLang)")
                         .font(.caption.weight(.medium))
-                        Spacer()
-                    Button("Show Original") {
-                        tab.showOriginalPage()
+                        .lineLimit(1)
+                    Spacer()
+                    Button(tab.isShowingOriginalTranslation ? "Show Translation" : "Show Original") {
+                        tab.toggleOriginalTranslation()
                     }
                     .font(.caption.weight(.bold))
                     .foregroundColor(.accentColor)
-                } else if let err = tab.translateError {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                    Text(err)
-                        .font(.caption)
-                            .lineLimit(1)
-                    Spacer()
+                    Menu {
+                        ForEach(PageTranslationBridge.targetLanguages, id: \.code) { lang in
+                            Button {
+                                tab.selectPersistentTargetLanguage(code: lang.code, name: lang.name)
+                            } label: {
+                                if translateTargetLanguage.caseInsensitiveCompare(lang.code) == .orderedSame {
+                                    Label(lang.name, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down.circle")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                     Button {
-                        tab.translateError = nil
+                        tab.isTranslationBannerDismissed = true
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                }
-                if tab.isTranslating {
+                case .error(let err):
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    Text(err)
+                        .font(.caption)
+                        .lineLimit(1)
                     Spacer()
+                    Button {
+                        tab.resetTranslationState(keepDetectedLanguage: true)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                case .idle:
+                    if let err = tab.translateError {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                        Text(err)
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            tab.translateError = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .modifier(ChromeBannerStyle(floating: floating))
         }
-    }
-}
-
-/// Hands the visible tab an on-device `TranslationSession` whenever it collects a page to translate
-/// (ported from Z-Browser's `PageTranslationSessionHost`). Apple's framework shows its own prompt to
-/// download a language if needed.
-@available(iOS 18.0, *)
-private struct OnDeviceTranslationHost: View {
-    @ObservedObject var tab: BrowserTab
-    @State private var configuration: TranslationSession.Configuration?
-
-    var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .translationTask(configuration) { session in
-                await tab.runOnDeviceTranslation(session)
-            }
-            .onChange(of: tab.onDeviceTranslationJob?.id) { _, _ in
-                guard let job = tab.onDeviceTranslationJob else { return }
-                let source = Locale.Language(identifier: job.source)
-                let target = Locale.Language(identifier: job.target)
-                if configuration?.source == source, configuration?.target == target {
-                    // Same languages: run the session again for this job.
-                    configuration?.invalidate()
-                } else {
-                    configuration = TranslationSession.Configuration(source: source, target: target)
-                }
-            }
     }
 }
 
@@ -2050,14 +2186,24 @@ private struct PageSideFills: View {
     let ratio: CGFloat
     let topInset: CGFloat
     let bottomInset: CGFloat
+    var leadingInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
+    var forceSideBySide: Bool? = nil
 
     var body: some View {
         GeometryReader { geometry in
             if let secondary {
-                if geometry.size.width > geometry.size.height {
+                if forceSideBySide ?? (geometry.size.width > geometry.size.height) {
+                    let divider = SplitDuoView<EmptyView>.dividerThickness
+                    let usable = max(1, geometry.size.width - leadingInset - trailingInset - divider)
+                    let primaryWidth = (leadingInset + usable * ratio).rounded()
                     HStack(spacing: 0) {
                         PageSideFill(tab: primary)
+                            .frame(width: primaryWidth)
+                        Color(.secondarySystemBackground)
+                            .frame(width: divider)
                         PageSideFill(tab: secondary)
+                            .frame(maxWidth: .infinity)
                     }
                 } else {
                     let divider = SplitDuoView<EmptyView>.dividerThickness
@@ -2092,6 +2238,13 @@ private struct PageSideFill: View {
 }
 
 private struct ChromeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct TopChromeHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())

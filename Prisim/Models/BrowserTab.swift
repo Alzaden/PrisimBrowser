@@ -331,6 +331,19 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isTranslating: Bool = false
     @Published var translatedLanguage: String?
     @Published var translateError: String?
+    @Published var translationState: PageTranslationState = .idle
+    @Published var isShowingOriginalTranslation: Bool = false
+    @Published var isTranslationBannerDismissed: Bool = false
+    @Published var detectedForeignLanguage: DetectedPageLanguage?
+    private var translationSessionID: String?
+    private var translationTargetCode: String?
+    private var translationTargetName: String?
+    private var translationSourceCode: String?
+    private var translationTasks: [Task<Void, Never>] = []
+    private var jsCompletedTranslationBatches = false
+    private var inFlightTranslationBatches = 0
+    private var translationPageHost: String?
+    private var userOptedOutOfAutoTranslateURL: String?
     @Published var isLightPageBackground: Bool = false
     /// The page's sampled background; fills side safe-area strips (status column, landscape notch) beside the page.
     @Published var pageBackgroundColor: UIColor?
@@ -407,8 +420,6 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var showsFavoritesPage = false
     /// CSS page zoom for this tab (1.0 = 100%). Kept across navigations in the tab, never saved.
     @Published private(set) var pageZoom: Double = 1.0
-    /// Text collected for Apple's on-device Translation session; `BrowserView` hands one over (iOS 18+).
-    @Published var onDeviceTranslationJob: OnDeviceTranslationJob?
     /// Ad & Tracker Blocker: ads/trackers blocked on the current page (see `BlockedResourceReport`). Reset per document.
     @Published var blockedCount: Int = 0
     /// Hosts of the ads/trackers blocked on the current page, in the order they were first seen.
@@ -423,14 +434,29 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var pageFinishedAt: CFTimeInterval = 0
     /// When the app itself (address bar, bookmarks, fallbacks) last started a load.
     private var appLoadAt: CFTimeInterval = 0
+    private var loadGeneration: UInt64 = 0
     /// Whether this is the tab currently shown on screen (maintained by `BrowserTabManager`).
     var isFrontmost: Bool = false {
         didSet {
-            if isFrontmost && !oldValue && needsReloadAfterCrash { reloadAfterCrash() }
+            guard isFrontmost, !oldValue else { return }
+            if needsReloadAfterCrash {
+                reloadAfterCrash()
+            } else if let webView = loadedWebView, webView.url != nil {
+                if needsPageBackgroundSampling { syncPageBackgroundColor(webView) }
+                if translationState == .idle { detectPageLanguageIfNeeded(webView) }
+            }
         }
     }
     /// Set when the web content process died while the tab was in the background; reloaded once it's shown.
     private var needsReloadAfterCrash = false
+
+    /// Page-color sampling is used for bottom-bar status styling, visible Split View pane fills and Duo safe areas.
+    private var needsPageBackgroundSampling: Bool {
+        let bottomBar = UserDefaults.standard.object(forKey: AppDefaults.bottomBarEnabledKey) as? Bool
+            ?? AppDefaults.bottomBarEnabled
+        return bottomBar || BrowsingPrefs.isIPhoneDuo || tabManager?.isSplitViewActive == true
+            || BrowserChromeState.shared.isFullscreen
+    }
     /// Recent web content process crashes, used to stop auto-reloading a page that keeps crashing.
     private var recentCrashes: [Date] = []
     /// When the visible tab last reloaded itself after a web content process crash (`CACurrentMediaTime`).
@@ -521,6 +547,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Called when Private Browsing ends (no Private tab left).
     static func dropSharedPrivateDataStore() {
+        if let store = privateDataStore {
+            GoogleDarkTheme.clearCache(for: store)
+        }
         privateDataStore = nil
     }
 
@@ -613,10 +642,32 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     guard let self else { return }
                     // A URL that turned out to be a download never becomes the tab's address (or saved session).
                     if let current = wv.url, !self.isDownloadOnly(current), current.absoluteString != self.urlString {
-                        self.urlString = current.absoluteString
-                        if self.translatedLanguage != nil { self.translatedLanguage = nil }
-                        if self.translateError != nil { self.translateError = nil }
-                        if self.onDeviceTranslationJob != nil { self.onDeviceTranslationJob = nil }
+                        let newURLString = current.absoluteString
+                        self.urlString = newURLString
+                        if self.navigationInFlight {
+                            if self.translatedLanguage != nil { self.translatedLanguage = nil }
+                            if self.translateError != nil { self.translateError = nil }
+                        } else {
+                            if self.userOptedOutOfAutoTranslateURL != newURLString {
+                                self.userOptedOutOfAutoTranslateURL = nil
+                            }
+                            Task { @MainActor [weak self, weak wv] in
+                                try? await Task.sleep(nanoseconds: 350_000_000)
+                                guard let self, let wv,
+                                      self.loadedWebView === wv,
+                                      wv.url?.absoluteString == newURLString,
+                                      !self.navigationInFlight else { return }
+                                if self.translationSessionID != nil, !self.isShowingOriginalTranslation {
+                                    wv.evaluateJavaScript(
+                                        "window.__prisimTranslator && window.__prisimTranslator.rescan();",
+                                        in: nil,
+                                        in: PageTranslationBridge.world
+                                    )
+                                } else if self.translationState == .idle {
+                                    self.detectPageLanguageIfNeeded(wv)
+                                }
+                            }
+                        }
                         // YouTube changes videos in-page (no new document): pick up the new video's segments.
                         if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
                     }
@@ -701,11 +752,18 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         loadPage(url)
     }
 
-    /// Loads `url` right away: `webView.load` fires synchronously, with no cookie-store round trip first (Google is
-    /// no longer forced into its dark theme; sites keep their own look unless Website Dark Mode says otherwise).
+    /// Loads `url` right away when possible, or seeds Google's `PREF=f6=400` dark-theme cookie once per session/store first.
     private func loadPage(_ url: URL) {
         if showsFavoritesPage { showsFavoritesPage = false }
-        webView.load(URLRequest(url: url))
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let store = webViewConfiguration.websiteDataStore
+        if GoogleDarkTheme.prepareIfNeeded(for: url, store: store, isPrivate: isPrivate, completion: { [weak self] in
+            guard let self, self.loadGeneration == generation, !self.isSleeping else { return }
+            self.webView.load(URLRequest(url: url))
+        }) {
+            webView.load(URLRequest(url: url))
+        }
     }
 
     /// HTTPS-Only fallback: load the page over plain HTTP after the user confirmed it.
@@ -753,6 +811,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if webView.isLoading {
             webView.stopLoading()
         } else {
+            userOptedOutOfAutoTranslateURL = nil
+            isTranslationBannerDismissed = false
+            resetTranslationState()
             webView.reload()
         }
     }
@@ -836,14 +897,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     ) {
         isTranslating = true
         translateError = nil
-        onDeviceTranslationJob = nil
 
         Task {
             defer { isTranslating = false }
 
             do {
                 // Undo an on-device translation first, so the AI never translates a translation.
-                await restoreOnDeviceTranslation()
+                resetTranslationState(keepDetectedLanguage: true)
                 let raw = try await webView.evaluateJavaScript(WebViewScripts.extractTextNodesScript)
                 guard let jsonStr = raw as? String,
                       let data = jsonStr.data(using: .utf8),
@@ -949,140 +1009,261 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func showOriginalPage() {
-        onDeviceTranslationJob = nil
+        userOptedOutOfAutoTranslateURL = loadedWebView?.url?.absoluteString
+        resetTranslationState(keepDetectedLanguage: true)
+    }
+
+    func toggleOriginalTranslation() {
+        guard case .translated = translationState else { return }
+        isShowingOriginalTranslation.toggle()
+        if isShowingOriginalTranslation {
+            userOptedOutOfAutoTranslateURL = loadedWebView?.url?.absoluteString
+        } else {
+            userOptedOutOfAutoTranslateURL = nil
+        }
+        let flag = isShowingOriginalTranslation
+        webView.evaluateJavaScript(
+            "window.__prisimTranslator && window.__prisimTranslator.setShowingOriginal(\(flag ? "true" : "false"));",
+            in: nil,
+            in: PageTranslationBridge.world
+        )
+    }
+
+    func translateToPreferredLanguage() {
+        let target = PageTranslationBridge.preferredTargetLanguage()
+        translatePage(targetCode: target.code, targetName: target.name)
+    }
+
+    func selectPersistentTargetLanguage(code: String, name: String) {
+        UserDefaults.standard.set(code, forKey: PageTranslationBridge.targetLanguageKey)
+        UserDefaults.standard.set(true, forKey: PageTranslationBridge.autoTranslateKey)
+        userOptedOutOfAutoTranslateURL = nil
+        translatePage(targetCode: code, targetName: name)
+    }
+
+    func resetTranslationState(keepDetectedLanguage: Bool = false) {
+        for task in translationTasks { task.cancel() }
+        translationTasks.removeAll()
+        translationSessionID = nil
+        translationTargetCode = nil
+        translationTargetName = nil
+        translationSourceCode = nil
+        jsCompletedTranslationBatches = false
+        inFlightTranslationBatches = 0
         isTranslating = false
-        Task {
-            _ = try? await webView.evaluateJavaScript(WebViewScripts.restoreOriginalScript)
-            await restoreOnDeviceTranslation()
-            translatedLanguage = nil
-            translateError = nil
+        translatedLanguage = nil
+        translateError = nil
+        isShowingOriginalTranslation = false
+        isTranslationBannerDismissed = false
+        translationState = .idle
+        if !keepDetectedLanguage {
+            detectedForeignLanguage = nil
+            translationPageHost = nil
+        }
+        if let loadedWebView {
+            loadedWebView.evaluateJavaScript(
+                "window.__prisimTranslator && window.__prisimTranslator.restore();",
+                in: nil,
+                in: PageTranslationBridge.world
+            )
         }
     }
 
-    // MARK: On-device translation (Apple Translation, iOS 18+; ported from Z-Browser's PageTranslation.swift)
+    // MARK: Instant Webpage Translation (`PageTranslationService`)
 
-    /// Apple's on-device translation session needs iOS 18.
-    static var canTranslateOnDevice: Bool {
-        if #available(iOS 18.0, *) { return true }
-        return false
+    /// Starts full-page instant translation using the isolated `PageTranslator` content world.
+    func translatePage(targetCode: String, targetName: String) {
+        userOptedOutOfAutoTranslateURL = nil
+        isTranslationBannerDismissed = false
+        resetTranslationState(keepDetectedLanguage: true)
+        let sessionID = UUID().uuidString
+        translationSessionID = sessionID
+        translationTargetCode = targetCode
+        translationTargetName = targetName
+        translationSourceCode = detectedForeignLanguage?.code
+        translationPageHost = webView.url?.host?.lowercased()
+        translationState = .translating
+        isTranslating = true
+
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.translationSessionID == sessionID else { return }
+
+            let escapedID = (try? JSONSerialization.data(withJSONObject: [sessionID]))
+                .flatMap { String(data: $0, encoding: .utf8) }
+                .map { String($0.dropFirst().dropLast()) } ?? "\"\(sessionID)\""
+            let escapedTarget = (try? JSONSerialization.data(withJSONObject: [targetCode]))
+                .flatMap { String(data: $0, encoding: .utf8) }
+                .map { String($0.dropFirst().dropLast()) } ?? "\"\(targetCode)\""
+            _ = try? await self.webView.evaluateJavaScript(
+                "window.__prisimTranslator && window.__prisimTranslator.start(\(escapedID), \(escapedTarget));",
+                in: nil,
+                in: PageTranslationBridge.world
+            )
+        }
+        translationTasks.append(task)
     }
 
-    /// Collects the page's text and detects its language on the device. The translation itself runs in
-    /// `runOnDeviceTranslation(_:)` once `BrowserView` hands over a `TranslationSession`. No page text ever
-    /// leaves the device, so this is allowed in Private tabs.
-    /// - Parameter targetCode: BCP-47 identifier of the language to translate into (e.g. `de`, `zh-Hans`).
-    func startOnDeviceTranslation(targetCode: String, targetName: String) {
-        guard Self.canTranslateOnDevice else {
-            translateError = "On-device translation needs iOS 18 or later."
+    private func failTranslation(_ message: String) {
+        for task in translationTasks { task.cancel() }
+        translationTasks.removeAll()
+        translationSessionID = nil
+        isTranslating = false
+        translatedLanguage = nil
+        translateError = message
+        translationState = .error(message)
+        if let loadedWebView {
+            loadedWebView.evaluateJavaScript(
+                "window.__prisimTranslator && window.__prisimTranslator.restore();",
+                in: nil,
+                in: PageTranslationBridge.world
+            )
+        }
+    }
+
+    private func processTranslationBatch(_ items: [(id: String, text: String)], sessionID: String) {
+        guard translationSessionID == sessionID, !items.isEmpty else { return }
+        inFlightTranslationBatches += 1
+        let targetCode = translationTargetCode ?? "en"
+        let targetName = translationTargetName ?? "English"
+        let sourceCode = translationSourceCode
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.translationSessionID == sessionID {
+                    self.inFlightTranslationBatches = max(0, self.inFlightTranslationBatches - 1)
+                    self.checkTranslationCompletionIfReady(sessionID: sessionID)
+                }
+            }
+
+            do {
+                let translated = try await NetworkPageTranslator().translate(batch: items, from: sourceCode, to: targetCode)
+                guard !Task.isCancelled, self.translationSessionID == sessionID else { return }
+                self.applyTranslatedItems(translated, sessionID: sessionID)
+                self.markBatchTranslated(sourceCode: sourceCode, targetName: targetName, sessionID: sessionID)
+            } catch {
+                guard !Task.isCancelled, self.translationSessionID == sessionID else { return }
+                self.failTranslation(error.localizedDescription)
+            }
+        }
+        translationTasks.append(task)
+    }
+
+    private func applyTranslatedItems(_ items: [(id: String, text: String)], sessionID: String) {
+        guard translationSessionID == sessionID, !items.isEmpty else { return }
+        let payload = items.map { ["id": $0.id, "text": $0.text] }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8),
+              let idJSON = try? JSONSerialization.data(withJSONObject: [sessionID]),
+              let idQuoted = String(data: idJSON, encoding: .utf8).map({ String($0.dropFirst().dropLast()) }) else { return }
+        webView.evaluateJavaScript(
+            "window.__prisimTranslator && window.__prisimTranslator.apply(\(idQuoted), \(json));",
+            in: nil,
+            in: PageTranslationBridge.world
+        )
+    }
+
+    private func markBatchTranslated(sourceCode: String?, targetName: String, sessionID: String) {
+        guard translationSessionID == sessionID else { return }
+        translatedLanguage = targetName
+        let sourceDisplay = sourceCode.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? (sourceCode ?? "Auto")
+        translationState = .translated(sourceLang: sourceDisplay, targetLang: targetName)
+    }
+
+    private func checkTranslationCompletionIfReady(sessionID: String) {
+        guard translationSessionID == sessionID,
+              jsCompletedTranslationBatches,
+              inFlightTranslationBatches == 0 else { return }
+        isTranslating = false
+        if case .translating = translationState {
+            let targetName = translationTargetName ?? "English"
+            let sourceDisplay = translationSourceCode.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? "Auto"
+            translatedLanguage = targetName
+            translationState = .translated(sourceLang: sourceDisplay, targetLang: targetName)
+        }
+    }
+
+    fileprivate func handleTranslationScriptMessage(_ body: Any) {
+        guard let dict = body as? [String: Any],
+              let type = dict["type"] as? String,
+              let sessionID = dict["sessionId"] as? String,
+              sessionID == translationSessionID else { return }
+        switch type {
+        case "batch":
+            guard let rawItems = dict["items"] as? [[String: Any]] else { return }
+            let items: [(id: String, text: String)] = rawItems.compactMap { entry in
+                guard let id = entry["id"] as? String, let text = entry["text"] as? String else { return nil }
+                return (id: id, text: text)
+            }
+            guard !items.isEmpty else { return }
+            processTranslationBatch(items, sessionID: sessionID)
+        case "complete":
+            jsCompletedTranslationBatches = true
+            checkTranslationCompletionIfReady(sessionID: sessionID)
+        default:
+            break
+        }
+    }
+
+    private func detectPageLanguageIfNeeded(_ webView: WKWebView, allowRetry: Bool = true) {
+        guard isFrontmost,
+              !showsFavoritesPage,
+              let url = webView.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            detectedForeignLanguage = nil
             return
         }
-        isTranslating = true
-        translateError = nil
-        onDeviceTranslationJob = nil
-        Task { @MainActor in
-            // Start from the original text (undo an AI or earlier on-device translation).
-            _ = try? await webView.evaluateJavaScript(WebViewScripts.restoreOriginalScript)
-            translatedLanguage = nil
-            do {
-                let result = try await webView.callAsyncJavaScript(
-                    OnDeviceTranslationScript.collect,
-                    arguments: [:],
-                    in: nil,
-                    contentWorld: OnDeviceTranslationScript.world
-                )
-                let texts = (result as? [String]) ?? []
-                guard !texts.isEmpty else {
-                    failOnDeviceTranslation("No translatable text found on this page.")
-                    return
-                }
-                let sample = String(texts.prefix(300).joined(separator: " ").prefix(6000))
-                let recognizer = NLLanguageRecognizer()
-                recognizer.processString(sample)
-                guard let language = recognizer.dominantLanguage else {
-                    failOnDeviceTranslation("Couldn't tell what language this page is in.")
-                    return
-                }
-                let pageCode = compatLanguageCode(language.rawValue)
-                let targetLanguageCode = compatLanguageCode(targetCode)
-                if let pageCode, pageCode == targetLanguageCode {
-                    failOnDeviceTranslation("This page is already in \(targetName).")
-                    return
-                }
-                onDeviceTranslationJob = OnDeviceTranslationJob(
-                    source: language.rawValue,
-                    target: targetCode,
-                    targetName: targetName,
-                    texts: texts
-                )
-            } catch {
-                failOnDeviceTranslation("This page can't be translated.")
-            }
-        }
-    }
-
-    private func failOnDeviceTranslation(_ message: String) {
-        onDeviceTranslationJob = nil
-        isTranslating = false
-        translateError = message
-        Task { await restoreOnDeviceTranslation() }
-    }
-
-    /// Translates the collected texts in chunks of 60 (each distinct text once) and writes each chunk back as
-    /// soon as it's done, so the top of the page changes first.
-    @available(iOS 18.0, *)
-    func runOnDeviceTranslation(_ session: TranslationSession) async {
-        guard let job = onDeviceTranslationJob else { return }
-        var waiting: [String: [Int]] = [:]
-        var order: [String] = []
-        for (index, text) in job.texts.enumerated() {
-            if waiting[text] == nil { order.append(text) }
-            waiting[text, default: []].append(index)
-        }
-        do {
-            let size = 60
-            for start in stride(from: 0, to: order.count, by: size) {
-                let chunk = Array(order[start..<min(start + size, order.count)])
-                let requests = chunk.enumerated().map {
-                    TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
-                }
-                let responses = try await session.translations(from: requests)
-                guard onDeviceTranslationJob?.id == job.id else { return }
-                var ids: [Int] = []
-                var translated: [String] = []
-                for response in responses {
-                    guard let offset = response.clientIdentifier.flatMap(Int.init), offset < chunk.count else { continue }
-                    for id in waiting[chunk[offset]] ?? [] {
-                        ids.append(id)
-                        translated.append(response.targetText)
-                    }
-                }
-                if !ids.isEmpty {
-                    _ = try await webView.callAsyncJavaScript(
-                        OnDeviceTranslationScript.apply,
-                        arguments: ["ids": ids, "texts": translated],
-                        in: nil,
-                        contentWorld: OnDeviceTranslationScript.world
-                    )
-                }
-                translatedLanguage = job.targetName
-            }
-            guard onDeviceTranslationJob?.id == job.id else { return }
-            translatedLanguage = job.targetName
-            isTranslating = false
-        } catch {
-            guard onDeviceTranslationJob?.id == job.id else { return }
-            translatedLanguage = nil
-            failOnDeviceTranslation("On-device translation failed: the language may not be supported or downloaded.")
-        }
-    }
-
-    private func restoreOnDeviceTranslation() async {
-        _ = try? await webView.callAsyncJavaScript(
-            OnDeviceTranslationScript.restore,
-            arguments: [:],
+        let pageURLString = url.absoluteString
+        webView.evaluateJavaScript(
+            "window.__prisimTranslator ? window.__prisimTranslator.sampleText() : null",
             in: nil,
-            contentWorld: OnDeviceTranslationScript.world
-        )
+            in: PageTranslationBridge.world
+        ) { [weak self, weak webView] result in
+            guard let self, let webView, self.loadedWebView === webView,
+                  case .success(let value) = result else { return }
+
+            let htmlLang: String?
+            let sample: String
+            if let dict = value as? [String: Any] {
+                htmlLang = dict["lang"] as? String
+                sample = (dict["text"] as? String) ?? ""
+            } else if let str = value as? String {
+                htmlLang = nil
+                sample = str
+            } else {
+                htmlLang = nil
+                sample = ""
+            }
+
+            if PageTranslationBridge.matchesPreferredTargetLanguage(htmlLang) {
+                self.detectedForeignLanguage = nil
+                return
+            }
+
+            let nonWhitespaceCount = sample.unicodeScalars.filter {
+                !CharacterSet.whitespacesAndNewlines.contains($0)
+            }.count
+            if !PageTranslationBridge.hasExplicitHTMLLang(htmlLang), nonWhitespaceCount < 35, allowRetry {
+                Task { @MainActor [weak self, weak webView] in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard let self, let webView,
+                          self.loadedWebView === webView,
+                          webView.url?.absoluteString == pageURLString,
+                          self.translationState == .idle else { return }
+                    self.detectPageLanguageIfNeeded(webView, allowRetry: false)
+                }
+                return
+            }
+            let detected = PageTranslationBridge.detectLanguage(from: sample, htmlLang: htmlLang)
+            self.detectedForeignLanguage = detected
+            if detected != nil,
+               PageTranslationBridge.isAutoTranslateEnabled,
+               self.translationState == .idle,
+               self.userOptedOutOfAutoTranslateURL != pageURLString {
+                self.translateToPreferredLanguage()
+            }
+        }
     }
 }
 
@@ -1131,81 +1312,24 @@ struct MediaDownloadOffer: Identifiable, Equatable {
     var isStarted = false
 }
 
-struct OnDeviceTranslationJob: Equatable {
-    let id = UUID()
-    /// BCP-47 code of the page's language, as detected on the device.
-    let source: String
-    let target: String
-    let targetName: String
-    let texts: [String]
-}
-
-/// Page scripts for on-device translation (Z-Browser's `PageTranslationScript`). They run in Prisim's isolated helper
-/// world (state under `window.__prisim.translate`) through `callAsyncJavaScript`, so page scripts can't see or tamper with the collected text.
-enum OnDeviceTranslationScript {
-    static var world: WKContentWorld { PrisimContentWorld.helpers }
-
-    /// Returns the texts, in document order. A second run starts from the originals, so it never translates a
-    /// translation.
-    static let collect = #"""
-    var P = window.__prisim = window.__prisim || {};
-    var Z = P.translate;
-    if (!Z) { Z = P.translate = { nodes: [], originals: [] }; }
-    for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
-    Z.nodes = []; Z.originals = [];
-    var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, TEXTAREA: 1, INPUT: 1,
-                 SELECT: 1, OPTION: 1, SVG: 1, MATH: 1, KBD: 1, SAMP: 1, VAR: 1 };
-    var letter = /\p{L}/u;
-    var accept = function (node) {
-      if (!letter.test(node.nodeValue || '')) { return NodeFilter.FILTER_REJECT; }
-      for (var e = node.parentElement; e; e = e.parentElement) {
-        if (skip[e.tagName.toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
-        if (e.getAttribute('translate') === 'no' || e.classList.contains('notranslate')) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        if (e.isContentEditable) { return NodeFilter.FILTER_REJECT; }
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    };
-    var root = document.body || document.documentElement;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: accept });
-    var out = [];
-    var node;
-    while ((node = walker.nextNode()) && Z.nodes.length < 5000) {
-      Z.nodes.push(node);
-      Z.originals.push(node.nodeValue);
-      out.push(node.nodeValue.trim());
+extension BrowserTab: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == PageTranslationBridge.handlerName else { return }
+        handleTranslationScriptMessage(message.body)
     }
-    return out;
-    """#
-
-    /// Arguments: `ids` and `texts`, the same length. Keeps each node's own leading and trailing spaces.
-    static let apply = #"""
-    var Z = window.__prisim && window.__prisim.translate;
-    if (!Z) { return 0; }
-    for (var i = 0; i < ids.length; i++) {
-      var node = Z.nodes[ids[i]];
-      if (!node) { continue; }
-      var original = Z.originals[ids[i]];
-      var lead = original.match(/^\s*/)[0];
-      var trail = original.match(/\s*$/)[0];
-      node.nodeValue = lead + texts[i] + trail;
-    }
-    return ids.length;
-    """#
-
-    static let restore = #"""
-    var Z = window.__prisim && window.__prisim.translate;
-    if (!Z) { return 0; }
-    for (var k = 0; k < Z.nodes.length; k++) { Z.nodes[k].nodeValue = Z.originals[k]; }
-    Z.nodes = []; Z.originals = [];
-    return 0;
-    """#
 }
 
 extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         navigationInFlight = true
+        let newHost = webView.url?.host?.lowercased()
+        let newURL = webView.url?.absoluteString
+        if newHost != translationPageHost || newURL != userOptedOutOfAutoTranslateURL {
+            userOptedOutOfAutoTranslateURL = nil
+        }
+        if translationSessionID != nil || translationState != .idle || newHost != translationPageHost {
+            resetTranslationState()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1222,14 +1346,15 @@ extension BrowserTab: WKNavigationDelegate {
         #if DEBUG || PRISIM_BENCH
         PerfBench.mark("first-page-finished")
         #endif
-        syncPageBackgroundColor(webView)
+        if isFrontmost, needsPageBackgroundSampling { syncPageBackgroundColor(webView) }
+        detectPageLanguageIfNeeded(webView)
         if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
         // No preview here: one is taken when the tab is left, goes to sleep, or the Tab Switcher opens.
     }
 
     /// Re-samples the page's background after something restyled it in place (Website Dark Mode toggled live).
     func refreshPageBackgroundColor() {
-        guard let webView = loadedWebView else { return }
+        guard isFrontmost, needsPageBackgroundSampling, let webView = loadedWebView else { return }
         syncPageBackgroundColor(webView)
     }
 
@@ -1261,6 +1386,7 @@ extension BrowserTab: WKNavigationDelegate {
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
             Task { @MainActor in
                 guard let webView else { return }
+                webView.backgroundColor = color
                 webView.scrollView.backgroundColor = color
                 webView.underPageBackgroundColor = color
                 let isLight = luminance > 0.55
@@ -1538,6 +1664,11 @@ extension BrowserTab: WKNavigationDelegate {
             downloadOnlyURLs.remove(url)
             lastCommittedURL = url
             if urlString != url.absoluteString { urlString = url.absoluteString }
+        }
+        userOptedOutOfAutoTranslateURL = nil
+        isTranslationBannerDismissed = false
+        if translationSessionID != nil || translationState != .idle {
+            resetTranslationState()
         }
         // A standalone PDF / media document gets its Download offer; any other page drops the previous one.
         // Each `@Published` write notifies every observer even when nothing changes (nil -> nil on almost every
@@ -1961,11 +2092,16 @@ extension BrowserTab {
         wv.isOpaque = true
         // Follow the system light/dark appearance until the page reports its own background colour.
         wv.backgroundColor = .systemBackground
+        wv.underPageBackgroundColor = .systemBackground
         wv.scrollView.backgroundColor = .systemBackground
+        if isPrivate { wv.overrideUserInterfaceStyle = .dark }
         if isDesktopMode { wv.customUserAgent = Self.desktopUserAgent }
         loadedWebView = wv
         wv.navigationDelegate = self
         wv.uiDelegate = self
+        let ucc = wv.configuration.userContentController
+        ucc.removeScriptMessageHandler(forName: PageTranslationBridge.handlerName, contentWorld: PageTranslationBridge.world)
+        ucc.add(PageTranslationBridge.WeakScriptMessageHandler(target: self), contentWorld: PageTranslationBridge.world, name: PageTranslationBridge.handlerName)
         setupObservations()
         return wv
     }
@@ -1973,6 +2109,12 @@ extension BrowserTab {
     private func releaseWebView() {
         // The tab may have been selected (or slept) while the preview was being taken.
         guard !isSleeping, !isFrontmost, tabManager?.isInSplitPair(id) != true, let old = loadedWebView else { return }
+        loadGeneration &+= 1
+        resetTranslationState()
+        old.configuration.userContentController.removeScriptMessageHandler(
+            forName: PageTranslationBridge.handlerName,
+            contentWorld: PageTranslationBridge.world
+        )
         appLinkOffer = nil
         let savedURL = restorableURL
         // Back/forward history + scroll offset, so `wake()` restores the page without starting over.
@@ -1998,7 +2140,6 @@ extension BrowserTab {
         isTranslating = false
         translatedLanguage = nil
         translateError = nil
-        onDeviceTranslationJob = nil
         isHidingDistractions = false
         hiddenDistractionCount = 0
         pendingInitialURL = savedURL
@@ -2617,6 +2758,7 @@ final class BrowserTabManager: ObservableObject {
             return
         }
         rememberClosedTab(tab, at: idx)
+        tab.resetTranslationState()
         tab.dismissPendingDialog()
         tab.liveWebView?.stopLoading()
         guard tabs.count > 1 else {

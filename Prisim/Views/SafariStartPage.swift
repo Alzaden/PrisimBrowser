@@ -14,7 +14,9 @@ struct FavoritesStartView: View {
     @ObservedObject var historyManager: HistoryManager
     var trackerBlockingOn: Bool = true
     var topInset: CGFloat = 0
+    var leadingInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
 
     @ObservedObject private var report = PrivacyReportStore.shared
     @ObservedObject private var background = StartPageBackgroundStore.shared
@@ -75,7 +77,8 @@ struct FavoritesStartView: View {
                         if showPrivacy { privacyReportSection }
                         editButton
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.leading, leadingInset + 20)
+                    .padding(.trailing, trailingInset + 20)
                     .padding(.top, topInset + 28)
                     .padding(.bottom, bottomInset + 28)
                     .frame(maxWidth: 640)

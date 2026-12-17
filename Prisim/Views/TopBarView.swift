@@ -6,6 +6,7 @@ enum SafariBarPart {
     case full          // address pill + toolbar (bottom layout)
     case addressOnly   // address pill only (top layout)
     case toolbarOnly   // toolbar only (top layout, bottom of screen)
+    case duoTopBar     // iPhone Duo unfolded: top toolbar + horizontal tab strip
 }
 
 /// Safari-style browser chrome: rounded address pill (gear page menu, centered domain, Spark, reload) and, in the
@@ -36,13 +37,13 @@ struct TopBarView: View {
     var onNewTab: () -> Void = {}
     var onNewPrivateTab: () -> Void = {}
     var onCloseTab: () -> Void = {}
-    /// On-device (Apple Translation, iOS 18+) translation: (BCP-47 code, display name).
-    var onTranslateOnDevice: (String, String) -> Void = { _, _ in }
     /// Opens the WebExtensions manager (Site & Privacy menu).
     var onOpenExtensions: () -> Void = {}
     var onOpenTaskManager: () -> Void = {}
     /// Bottom glass bar only: Hide Toolbar on Scroll shrank it to Safari's compact domain pill.
     var isCollapsed: Bool = false
+    /// Unfolded iPhone Duo: right-side status column safe area so trailing controls clear the clock/Wi-Fi.
+    var trailingSafeInset: CGFloat = 0
     /// Bottom glass bar only: tap on the compact pill brings the full bar back.
     var onExpand: () -> Void = {}
     /// Bottom glass bar only: live horizontal drag on the address capsule (translation in points).
@@ -75,6 +76,8 @@ struct TopBarView: View {
     @AppStorage(AutocompletePrefs.searchSuggestionsKey) private var autocompleteSearchSuggestions = AutocompletePrefs.searchSuggestionsDefault
     @AppStorage(AutocompletePrefs.bookmarksHistoryKey) private var autocompleteBookmarksHistory = AutocompletePrefs.bookmarksHistoryDefault
     @AppStorage(AutocompletePrefs.openTabsKey) private var autocompleteOpenTabs = AutocompletePrefs.openTabsDefault
+    @AppStorage(PageTranslationBridge.autoTranslateKey) private var autoTranslatePages = PageTranslationBridge.autoTranslateDefault
+    @AppStorage(PageTranslationBridge.targetLanguageKey) private var translateTargetLanguage = PageTranslationBridge.defaultTargetLanguageCode
     @ObservedObject private var readingList = ReadingListManager.shared
     /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
     @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
@@ -99,6 +102,15 @@ struct TopBarView: View {
     /// Owned by `BrowserView`, whose bottom layout decides from it whether the bar rides the keyboard.
     @Binding var isURLFocused: Bool
     @Environment(\.colorScheme) private var systemColorScheme
+    @AppStorage(AppDefaults.appearanceKey) private var appAppearanceRaw = AppDefaults.appearance.rawValue
+
+    private var effectiveColorScheme: ColorScheme {
+        switch AppAppearance(rawValue: appAppearanceRaw) ?? AppDefaults.appearance {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return systemColorScheme
+        }
+    }
     /// Morphs the floating glass pieces (back / address / more ↔ compact pill ↔ editing field) on iOS 26.
     @Namespace private var glassNamespace
 
@@ -207,7 +219,9 @@ struct TopBarView: View {
 
     var body: some View {
         Group {
-            if part == .full && isBottomBar {
+            if part == .duoTopBar {
+                duoTopBarView
+            } else if part == .full && isBottomBar {
                 glassBottomBar
             } else {
                 classicBar
@@ -288,7 +302,7 @@ struct TopBarView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: isURLFocused)
         // Like Safari, Private Browsing tints the chrome dark regardless of the system appearance.
-        .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
+        .environment(\.colorScheme, tab.isPrivate ? .dark : effectiveColorScheme)
     }
 
     // MARK: - iOS 26 Safari floating glass bar (bottom layout)
@@ -365,7 +379,7 @@ struct TopBarView: View {
             urlInput = shown.tab.urlString
         }
         // Like Safari, Private Browsing darkens the glass regardless of the system appearance.
-        .environment(\.colorScheme, tab.isPrivate ? .dark : systemColorScheme)
+        .environment(\.colorScheme, tab.isPrivate ? .dark : effectiveColorScheme)
     }
 
     /// A 48pt circular glass control (Back, Cancel).
@@ -455,12 +469,17 @@ struct TopBarView: View {
             .allowsHitTesting(!isCapsuleDragging)
             .accessibilityLabel(tab.urlString.isEmpty ? "Search or enter website name" : "Address, \(displayHost)")
 
-            if aiEnabled && !(hasCustomToolbar && toolbarActions.contains(.spark)) {
+            if part != .duoTopBar && !tab.urlString.isEmpty && !tab.showsFavoritesPage && (tab.translatedLanguage != nil || tab.detectedForeignLanguage != nil) {
+                translateIndicatorButton
+                    .allowsHitTesting(!isCapsuleDragging)
+            }
+
+            if aiEnabled && (part == .duoTopBar || !(hasCustomToolbar && toolbarActions.contains(.spark))) {
                 sparkleButton
                     .allowsHitTesting(!isCapsuleDragging)
             }
 
-            if !tab.urlString.isEmpty && !hasCustomToolbar && toolbarActions.contains(.reload) {
+            if !tab.urlString.isEmpty && (part == .duoTopBar || (!hasCustomToolbar && toolbarActions.contains(.reload))) {
                 Button { capsuleTap { tab.reloadOrStop() } } label: {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
@@ -555,6 +574,223 @@ struct TopBarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Spark AI")
         .accessibilityIdentifier("SparkleButton")
+    }
+
+    /// Subtle translate indicator shown in the address capsule whenever a webpage is loaded.
+    private var translateIndicatorButton: some View {
+        Button {
+            capsuleTap {
+                if tab.translatedLanguage != nil {
+                    tab.toggleOriginalTranslation()
+                } else {
+                    tab.translateToPreferredLanguage()
+                }
+            }
+        } label: {
+            Image(systemName: "translate")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor((tab.translatedLanguage != nil || tab.detectedForeignLanguage != nil) ? .accentColor : .secondary)
+                .frame(width: 28, height: Self.glassHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.translatedLanguage != nil ? "Toggle Original Translation" : "Translate Page")
+    }
+
+    /// Safari-style Top Bar + Horizontal Tab Strip for unfolded iPhone Duo.
+    private var duoTopBarView: some View {
+        VStack(spacing: 8) {
+            if isCollapsed {
+                HStack {
+                    compactDomainPill
+                        .liquidGlassID("address", in: glassNamespace)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+            } else {
+                GlassContainer(spacing: 10) {
+                    if isURLFocused {
+                        HStack(spacing: 10) {
+                            editingCapsule
+                                .liquidGlassID("address", in: glassNamespace)
+                            glassCircleButton("xmark", label: "Cancel") {
+                                urlInput = tab.urlString
+                                isURLFocused = false
+                            }
+                            .liquidGlassID("trailing", in: glassNamespace)
+                        }
+                        .frame(maxWidth: .infinity)
+                    } else {
+                        HStack(spacing: 10) {
+                            backCircle
+                            glassCircleButton("book", label: "Bookmarks") {
+                                onOpenBookmarks()
+                            }
+                            .contextMenu {
+                                Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
+                                Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
+                                Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
+                                Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+                            }
+
+                            addressCapsule
+                                .liquidGlassID("address", in: glassNamespace)
+
+                            HStack(spacing: 2) {
+                                Button(action: onNewTab) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundColor(.primary)
+                                        .frame(width: 38, height: Self.glassHeight)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square") }
+                                    Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
+                                }
+                                .accessibilityLabel("New Tab")
+
+                                Divider().frame(height: 18).opacity(0.4)
+
+                                Button(action: onOpenTabSwitcher) {
+                                    ZStack {
+                                        Image(systemName: "square")
+                                            .font(.system(size: 18, weight: .medium))
+                                        if tabCount > 0 {
+                                            Text("\(min(tabCount, 99))")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        }
+                                    }
+                                    .foregroundColor(.primary)
+                                    .frame(width: 40, height: Self.glassHeight)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu { tabsMenuContent }
+                                .accessibilityLabel("Tabs")
+                            }
+                            .padding(.horizontal, 4)
+                            .liquidGlass(.capsule)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, max(14, trailingSafeInset + 10))
+
+                if !isURLFocused {
+                    duoTabStrip
+                        .padding(.horizontal, 14)
+                }
+
+                if isURLFocused && !displayedSuggestions.isEmpty {
+                    suggestionsList
+                        .padding(.vertical, 6)
+                        .liquidGlass(.rounded(24), interactive: false)
+                        .padding(.horizontal, 14)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .animation(Self.morph, value: isCollapsed)
+        .animation(Self.morph, value: isURLFocused)
+        .animation(.easeInOut(duration: 0.2), value: displayedSuggestions)
+        .onAppear { urlInput = tab.urlString }
+        .onChange(of: tab.urlString) { newValue in
+            if !isURLFocused { urlInput = newValue }
+        }
+        .onChange(of: ShownTab(tab)) { shown in
+            isURLFocused = false
+            urlInput = shown.tab.urlString
+        }
+        .environment(\.colorScheme, tab.isPrivate ? .dark : effectiveColorScheme)
+    }
+
+    private var duoTabStrip: some View {
+        let stripTabs = tabManager.tabs(in: tab.space)
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(stripTabs.enumerated()), id: \.element.id) { index, item in
+                        let isActive = item.id == tab.id
+                        HStack(spacing: 6) {
+                            if isActive && stripTabs.count > 1 {
+                                Button {
+                                    tabManager.closeTab(item)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 18, height: 18)
+                                        .background(Color.primary.opacity(0.08), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Close Tab")
+                            }
+                            duoTabFavicon(for: item)
+                            Text(duoTabTitle(for: item))
+                                .font(.system(size: 13, weight: isActive ? .semibold : .medium))
+                                .foregroundColor(isActive ? .primary : .primary.opacity(0.75))
+                                .lineLimit(1)
+                                .frame(maxWidth: 160, alignment: .leading)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background {
+                            if isActive {
+                                Capsule().fill(Color.primary.opacity(0.14))
+                            }
+                        }
+                        .contentShape(Capsule())
+                        .onTapGesture {
+                            if !isActive { tabManager.selectTab(item) }
+                        }
+                        .id(item.id)
+
+                        if !isActive && index + 1 < stripTabs.count && stripTabs[index + 1].id != tab.id {
+                            Divider().frame(height: 14).opacity(0.45)
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+            }
+            .onAppear { proxy.scrollTo(tab.id, anchor: .center) }
+            .onChange(of: tab.id) { newID in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(newID, anchor: .center)
+                }
+            }
+        }
+        .liquidGlass(.capsule, interactive: false)
+    }
+
+    private func duoTabTitle(for item: BrowserTab) -> String {
+        if item.showsFavoritesPage || item.urlString.isEmpty { return "Start Page" }
+        let t = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? (URL(string: item.urlString)?.host ?? "Tab") : t
+    }
+
+    @ViewBuilder
+    private func duoTabFavicon(for item: BrowserTab) -> some View {
+        if item.showsFavoritesPage || item.urlString.isEmpty {
+            Image(systemName: "square.grid.2x2")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+        } else if let icon = FaviconStore.shared.icon(for: item.urlString) {
+            Image(uiImage: icon)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 14, height: 14)
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+        } else {
+            Image(systemName: item.isPrivate ? "hand.raised.fill" : "globe")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+        }
     }
 
     /// The minimised bar: a small centred glass pill with the site's name. Tapping it expands the bar again.
@@ -844,34 +1080,52 @@ struct TopBarView: View {
         }
     }
 
-    /// Translate sub-menu (on-device or AI, plus View Original after a translation).
+    /// Translate sub-menu powered by `PageTranslator`, plus Show Original / With AI options.
     private var translateMenu: some View {
         Menu {
             if tab.isTranslatedPage {
+                Button(action: { tab.toggleOriginalTranslation() }) {
+                    Label(tab.isShowingOriginalTranslation ? "Show Translation" : "Show Original",
+                          systemImage: "arrow.uturn.backward")
+                }
                 Button(action: { tab.showOriginalPage() }) {
-                    Label("View Original", systemImage: "arrow.uturn.backward")
+                    Label("Close Translation", systemImage: "xmark")
                 }
                 Divider()
             }
-            if #available(iOS 18.0, *) {
-                Menu {
-                    ForEach(Self.translateLanguages, id: \.code) { lang in
-                        Button(lang.name) { onTranslateOnDevice(lang.onDeviceCode, lang.name) }
+            Button(action: { tab.translateToPreferredLanguage() }) {
+                Label("Translate Page", systemImage: "translate")
+            }
+            Menu {
+                ForEach(PageTranslationBridge.targetLanguages, id: \.code) { lang in
+                    Button {
+                        tab.selectPersistentTargetLanguage(code: lang.code, name: lang.name)
+                    } label: {
+                        if translateTargetLanguage.caseInsensitiveCompare(lang.code) == .orderedSame {
+                            Label(lang.name, systemImage: "checkmark")
+                        } else {
+                            Text(lang.name)
+                        }
                     }
-                } label: {
-                    Label("On-Device (Private)", systemImage: "lock.iphone")
                 }
-                Menu {
-                    ForEach(Self.translateLanguages, id: \.code) { lang in
-                        Button(lang.name) { onTranslate(lang.name) }
-                    }
-                } label: {
-                    Label("With AI", systemImage: "sparkles")
-                }
-            } else {
+            } label: {
+                Label("Target Language", systemImage: "globe")
+            }
+            Menu {
                 ForEach(Self.translateLanguages, id: \.code) { lang in
                     Button(lang.name) { onTranslate(lang.name) }
                 }
+            } label: {
+                Label("With AI", systemImage: "sparkles")
+            }
+            Divider()
+            Button {
+                autoTranslatePages.toggle()
+            } label: {
+                Label(
+                    autoTranslatePages ? "Auto-Translate Pages: On" : "Auto-Translate Pages: Off",
+                    systemImage: autoTranslatePages ? "checkmark.circle.fill" : "circle"
+                )
             }
         } label: {
             Label("Translate", systemImage: "translate")
