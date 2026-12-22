@@ -29,12 +29,12 @@
       "versions": [
         {
           "version": "1.0.5",
-          "buildVersion": "7",
-          "date": "2026-12-22T02:15:00Z",
-          "localizedDescription": "Prisim v1.0.5 (Build 7 — iOS 15.0+, iOS 15 is Beta)\n\nWhat's New in v1.0.5:\n• Disappearing Tabs & Spark Chat Retention: Ephemeral tabs that auto-close on switch/background with zero history/disk persistence, plus Clear Chats, Auto-Clear Chats (24h / 1m / forever), and Don't Save Chats.\n• Backup & Restore: Single-file JSON export/import for Bookmarks, Tab Groups, Userscripts, and Settings (Settings → Privacy → Backup & Restore).\n• Spark AI & Browser Use Overhaul: Pure-JS DOM engine (Shadow DOM, aria-modal, MathQuill, CodeMirror/Monaco), cross-origin iframe support, JS dialog capture, Unlimited/Custom Max Steps, one-tap Continue, and Translate with AI routing.\n• Tab Switcher & Safari Polish: Swipe-left-to-close + 5s Undo toast, + long-press Recently Closed, Duplicate & Close Duplicates, Start Page Mini Preview, Editable Favorites, pure optical top blur, Open Copied Link banner, and Home Screen Quick Actions.\n\n⚠️ How to Update Without Losing Data:\nDo NOT delete Prisim before updating! Keep the app installed and sideload the new IPA right over it — iOS updates it in place so you won't lose your tabs, cookies, bookmarks, history, extensions, or settings.",
+          "buildVersion": "8",
+          "date": "2026-12-22T02:13:24Z",
+          "localizedDescription": "# Prisim v1.0.5 (Build 7)\n> iOS 15.0+ Supported *(iOS 15 support is Beta — iOS 16+ is stable)*\n>\n> Unsigned IPA attached below (install via Feather, ESign, Scarlet, AltStore, or SideStore):\n> - Prisim-v1.0.5-Liquid-Glass.ipa — Native iOS 26 Safari Liquid Glass UI + customizable Frosted Glass fallback on iOS 15–25\n---\n### What's New Since v1.0.4.1\n#### 🫧 Disappearing Tabs & Privacy Isolation\n• Disappearing Tabs: Open ephemeral tabs with per-tab non-persistent storage that automatically close when you switch tabs, switch spaces, or background Prisim—never saved to history, snapshots, or persistent downloads.\n• Stronger Private-Tab AI Gate: Unified AIPrivacyGate blocks auto-translate, manual translation, and page-translation scripts in Private tabs when Disable AI in Private Tabs is on.\n• Spark Chat Retention: Added Clear Chats, Auto-Clear Chats (24h / 1m / forever), and Don't Save Chats under Settings → Spark AI → Chat History.\n#### 💾 Backup & Restore\n• Full Import / Export (Settings → Privacy → Backup & Restore): Export a single .json backup of your Bookmarks/Favorites, Tab Groups, Userscripts, and ~90 non-secret settings (automatically excludes Keychain API keys, tokens, proxy settings, App Lock, Private/Disappearing tabs, history, and cookies).\n#### ✨ Spark AI & Browser Use Overhaul\n• Upgraded DOM & Editor Support: Pure-JS DOM engine with Shadow DOM, aria-modal scoping, opacity: 0 custom controls, plus verified typing for MathQuill (DeltaMath, IXL, Desmos), CodeMirror, and Monaco.\n• Cross-Origin Iframes & Dialogs: Added AgentFrameBridge for cross-origin iframe interaction ([f1_e3]) and automatic JS alert/confirm/prompt capture during Browser Use.\n• Unlimited Steps, Continue & Quick Macros: Set Unlimited or custom Max Steps (1–10,000), tap Continue after a run stops, use the 30 pt quick macro chips row, and route Translate with AI through your active Spark provider.\n#### 🪟 Safari Edge Behavior, Tab Switcher & Convenience\n• Per-Page Safari Edge Behavior & Pure Top Blur: Smart 3-point fixed/sticky bar detection (iOS 26+) with PageEdgeStrips, pure optical StatusBarVariableBlur, untinted native Glass.regular, and .system default appearance.\n• Tab Switcher Upgrades: Horizontal swipe-left-to-close with a 5-second Undo Close Tab toast, + long-press Reopen & Recently Closed, Duplicate & Close Duplicates, Start Page Mini Preview, Editable Start Page Favorites, and a 3-column grid on unfolded iPhone Duo.\n• Copied Link Banner & Quick Actions: Non-intrusive Open Copied Link banner (no auto-paste prompt until tapped) plus Home Screen Quick Actions (New Tab, Private, Disappearing, Open Copied Link), and cached Haptics across the app.\n---\n### ⚠️ How to Update Without Losing Your Data\nDo NOT delete Prisim before updating! Keep your existing Prisim app installed and simply sideload the new .ipa right over it in Feather, AltStore, SideStore, or ESign. iOS will update the app in place—keeping all your open tabs, bookmarks, cookies, history, extensions, userscripts, and settings completely intact.\n---\n### Checksum (SHA-256)\n• Prisim-v1.0.5-Liquid-Glass.ipa: 8c2e1a3ef0b8f751b4d652d63a33d635e716a5940b9fb4ebbcdd0020496365b4 (7,426,078 bytes)",
           "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5/Prisim-v1.0.5-Liquid-Glass.ipa",
           "size": 7426078,
-          "minOSVersion": "15.0"
+          "minOSVersion": "16.0"
         },
         {
           "version": "1.0.4.1",
@@ -108,10 +108,10 @@
     {
       "title": "Prisim v1.0.5 Released",
       "identifier": "prisim-v1-0-5",
-      "caption": "Disappearing Tabs, Backup & Restore, Spark AI Browser Use overhaul (iframes, MathQuill, Unlimited Steps), Undo Close Tab, and Editable Favorites.",
-      "date": "2026-12-22T02:15:00Z",
+      "caption": "# Prisim v1.0.5 (Build 7)",
+      "date": "2026-12-22T02:13:24Z",
       "tintColor": "#0A84FF",
-      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/lg-browser.png",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/browser-dark-google.png",
       "appID": "com.alzaden.prisim",
       "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.5",
       "notify": true
