@@ -93,15 +93,31 @@ final class WebExtensionManager: ObservableObject {
         return base.appendingPathComponent("Prisim/Extensions", isDirectory: true)
     }
 
-    private static var indexURL: URL {
+    private nonisolated static var indexURL: URL {
         extensionsDirectory.appendingPathComponent("extensions.json", isDirectory: false)
     }
 
     private init() {
+        guard #available(iOS 18.4, *) else {
+            // WebExtensions can't run here, so nothing at launch needs the index (no tab gets a controller and
+            // installs are refused). Read it off the launch path purely so the list stays informative; never
+            // replaces a list that changed in the meantime.
+            Task.detached(priority: .utility) {
+                let loaded = Self.loadIndex()
+                guard !loaded.isEmpty else { return }
+                await MainActor.run {
+                    let manager = WebExtensionManager.shared
+                    if manager.extensions.isEmpty { manager.extensions = loaded }
+                }
+            }
+            return
+        }
+        // iOS 18.4+: read synchronously, because the first tab's configuration (`hasEnabledExtensions` → shared
+        // controller) is built right after this.
         extensions = Self.loadIndex()
         // The extension controller (and its web view configuration) is only built once an extension is switched on:
         // with none enabled, launch and every tab skip it entirely.
-        if #available(iOS 18.4, *), hasEnabledExtensions {
+        if hasEnabledExtensions {
             _ = runtime
             Task { await self.loadEnabledExtensions() }
         }
@@ -272,7 +288,10 @@ final class WebExtensionManager: ObservableObject {
         guard let index = extensions.firstIndex(where: { $0.id == id }) else { return }
         let item = extensions.remove(at: index)
         if #available(iOS 18.4, *) { existingRuntime?.unload(id: id) }
-        try? FileManager.default.removeItem(at: folderURL(for: item))
+        // An unpacked extension can hold thousands of files: delete off the main thread (the folder is a unique
+        // UUID, never reused, and the index below no longer references it).
+        let folder = folderURL(for: item)
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
         loadErrors[id] = nil
         saveIndex()
         notifyChange()
@@ -339,8 +358,13 @@ final class WebExtensionManager: ObservableObject {
         let folder = fm.temporaryDirectory.appendingPathComponent("ext-download-\(UUID().uuidString)", isDirectory: true)
         do {
             try Self.validate(response)
+            if let http = response as? HTTPURLResponse,
+               http.expectedContentLength > Int64(WebExtensionInstaller.maxArchiveBytes) {
+                throw WebExtensionInstallError.archiveTooLarge
+            }
             let size = (try? tempFile.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             guard size > 0 else { throw WebExtensionInstallError.extensionNotFound }
+            guard size <= WebExtensionInstaller.maxArchiveBytes else { throw WebExtensionInstallError.archiveTooLarge }
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             let destination = folder.appendingPathComponent(fileName, isDirectory: false)
             try fm.moveItem(at: tempFile, to: destination)
@@ -441,7 +465,7 @@ final class WebExtensionManager: ObservableObject {
         NotificationCenter.default.post(name: .webExtensionsDidChange, object: self)
     }
 
-    private static func loadIndex() -> [InstalledWebExtension] {
+    private nonisolated static func loadIndex() -> [InstalledWebExtension] {
         guard let data = try? Data(contentsOf: indexURL),
               let items = try? JSONDecoder().decode([InstalledWebExtension].self, from: data) else { return [] }
         // Drop entries whose folder disappeared.
@@ -578,6 +602,9 @@ struct WebExtensionManifestInfo: Sendable {
 }
 
 enum WebExtensionInstaller {
+    /// Downloads and imported archives are capped at 64 MB, so a huge (or hostile) package can't exhaust memory.
+    static let maxArchiveBytes = 64 * 1024 * 1024
+
     /// Copies / extracts `source` into a staging folder, locates the folder holding `manifest.json` (archives often
     /// wrap everything in one top-level folder) and moves it to `destination`.
     static func install(from source: URL, to destination: URL) throws -> WebExtensionManifestInfo {
@@ -601,12 +628,16 @@ enum WebExtensionInstaller {
                 throw WebExtensionInstallError.unreadable(error.localizedDescription)
             }
         } else {
+            // Check the file size before mapping / reading it into memory (and again before extracting entries).
+            let fileSize = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard fileSize <= maxArchiveBytes else { throw WebExtensionInstallError.archiveTooLarge }
             let data: Data
             do {
                 data = try Data(contentsOf: source, options: .mappedIfSafe)
             } catch {
                 throw WebExtensionInstallError.unreadable(error.localizedDescription)
             }
+            guard data.count <= maxArchiveBytes else { throw WebExtensionInstallError.archiveTooLarge }
             try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
             try ZipExtractor.extractArchive(data, to: unpacked)
         }
@@ -676,11 +707,14 @@ enum WebExtensionInstaller {
 // MARK: - ZIP / CRX extraction (pure Swift + Compression)
 
 enum ZipExtractor {
-    private static let maxEntrySize = 256 * 1024 * 1024
-    private static let maxTotalSize = 512 * 1024 * 1024
+    /// Lowered caps: a browser extension has no business unpacking hundreds of megabytes, and every entry is
+    /// rejected against these limits before it is inflated or allocated.
+    private static let maxEntrySize = 32 * 1024 * 1024
+    private static let maxTotalSize = 64 * 1024 * 1024
 
     /// Extracts a ZIP (or XPI, which is a ZIP) or a CRX2/CRX3 package into `destination`.
     static func extractArchive(_ data: Data, to destination: URL) throws {
+        guard data.count <= WebExtensionInstaller.maxArchiveBytes else { throw WebExtensionInstallError.archiveTooLarge }
         let bytes = [UInt8](data)
         let start = try zipStartOffset(bytes)
         try extractZip(bytes, payloadStart: start, to: destination)
@@ -800,10 +834,11 @@ enum ZipExtractor {
                 continue
             }
 
-            totalSize += uncompressedSize
-            guard uncompressedSize <= maxEntrySize, totalSize <= maxTotalSize else {
+            // Reject oversized entries (and totals) before reading, inflating or allocating their contents.
+            guard uncompressedSize <= maxEntrySize, totalSize <= maxTotalSize - uncompressedSize else {
                 throw WebExtensionInstallError.archiveTooLarge
             }
+            totalSize += uncompressedSize
 
             let local = base + localOffset
             guard local + 30 <= b.count, hasSignature(b, at: local, localHeaderSig) else {
@@ -824,8 +859,7 @@ enum ZipExtractor {
                 contents = Data(compressed)
             case 8:
                 // DEFLATE can't expand more than ~1032:1. A larger claimed size is a forged header (zip bomb): refuse it
-                // before allocating an output buffer of that size (up to 256 MB, enough to get the app killed on
-                // a 3 GB device).
+                // before allocating the output buffer (already capped by `maxEntrySize` above).
                 guard uncompressedSize <= compressedSize * 1032 + 1024 else {
                     throw WebExtensionInstallError.corruptArchive("size mismatch for \(name)")
                 }
@@ -983,10 +1017,11 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         allowsPrivate = allowed
         for context in contexts.values { context.hasAccessToPrivateData = allowed }
         guard let tabManager else { return }
-        let privateTabs = tabManager.tabs.filter(\.isPrivate)
+        // Disappearing tabs are ephemeral and gated by the same switch (listed in the regular window when allowed).
+        let privateTabs = tabManager.tabs.filter { $0.isPrivate || $0.isDisappearing }
         if allowed {
             for tab in privateTabs { openInController(tab) }
-            if let active = activeAdapter(), active.tab?.isPrivate == true {
+            if let active = activeAdapter(), active.tab?.isPrivate == true || active.tab?.isDisappearing == true {
                 controller.didActivateTab(active, previousActiveTab: nil)
             }
         } else {
@@ -1001,7 +1036,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
 
     /// True when the tab is visible to extensions.
     fileprivate func includes(_ tab: BrowserTab) -> Bool {
-        !tab.isPrivate || allowsPrivate
+        !(tab.isPrivate || tab.isDisappearing) || allowsPrivate
     }
 
     private func openInController(_ tab: BrowserTab) {
@@ -1129,7 +1164,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
 
     fileprivate func extensionTabs(isPrivate: Bool) -> [BrowserTab] {
         guard !isPrivate || allowsPrivate else { return [] }
-        return tabManager?.tabs.filter { $0.isPrivate == isPrivate } ?? []
+        return tabManager?.tabs.filter { $0.isPrivate == isPrivate && includes($0) } ?? []
     }
 
     fileprivate func activeAdapter() -> ExtensionTabAdapter? {

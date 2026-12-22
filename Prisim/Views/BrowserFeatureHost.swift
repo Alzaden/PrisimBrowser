@@ -58,9 +58,11 @@ struct BrowserFeatureHost: View {
                 }
                 // A Website Dark Mode change made while this tab was in the background reaches it now.
                 if let tab = tabManager.tabs.first(where: { $0.id == newID }) {
-                    WebsiteDarkMode.shared.applyPendingLiveUpdate(to: tab)
+                    WebsiteDarkMode.shared.applyPendingLiveUpdate(to: tab, isPrivate: tab.isPrivate)
                 }
                 BrowserChromeState.shared.expandBars()
+                // Follow the new tab's scroll view; attach invalidates the previous tab's KVO observation.
+                reattachScrollObserver()
             }
             // Re-subscribed for whichever tab is active. A sleeping tab swaps its web view on wake, so the scroll
             // observer follows the tab's *current* web view (attach is a no-op when nothing changed).
@@ -94,7 +96,12 @@ struct BrowserFeatureHost: View {
         contentBlocker.invalidateAll()
         contentBlocker.onSettingsChanged?()
         let active = tabManager.activeTab
-        WebsiteDarkMode.shared.applyLive(to: active)
-        WebsiteDarkMode.shared.markNeedsLiveUpdate(tabManager.tabs.filter { $0.id != active.id }.map(\.id))
+        // Split View: the other pane is on screen too, so it changes now instead of when it gets focus.
+        let visible = tabManager.tabs.filter { $0.id == active.id || tabManager.isInSplitPair($0.id) }
+        for tab in visible {
+            WebsiteDarkMode.shared.applyLive(to: tab, isPrivate: tab.isPrivate)
+        }
+        let visibleIDs = Set(visible.map(\.id))
+        WebsiteDarkMode.shared.markNeedsLiveUpdate(tabManager.tabs.filter { !visibleIDs.contains($0.id) }.map(\.id))
     }
 }

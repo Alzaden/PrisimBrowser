@@ -209,6 +209,7 @@ enum TabSessionStore {
 }
 @MainActor final class BrowserTab {
     var isPrivate = false
+    var isDisappearing = false
     var showsFavoritesPage = false
     var liveWebView: WKWebView?
 }

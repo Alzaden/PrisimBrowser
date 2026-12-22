@@ -292,6 +292,7 @@ def fetch_usage() -> Dict[str, Any]:
 
 def build_prompt(payload: Dict[str, Any]) -> str:
     goal = str(payload.get("goal", "")).strip()
+    conversation = str(payload.get("conversation", "")).strip()
     url = str(payload.get("url", "")).strip()
     title = str(payload.get("title", "")).strip()
     text = str(payload.get("text", ""))[:4000]
@@ -305,8 +306,10 @@ def build_prompt(payload: Dict[str, Any]) -> str:
         history_lines = "\n".join(f"- {item}" for item in history[-6:])
         history_block = f"Previous Steps:\n{history_lines}\n\n"
 
+    conversation_block = f"Earlier conversation (context only):\n{conversation}\n\n" if conversation else ""
     return (
         f"{SYSTEM_PROMPT}\n"
+        f"{conversation_block}"
         f"--- CURRENT STATE (Step {step}) ---\n"
         f"Goal: {goal}\n"
         f"URL: {url}\n"

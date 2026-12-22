@@ -277,6 +277,9 @@ enum OfflinePageSaver {
         let name = filename(title: webView.title, url: webView.url, ext: format.fileExtension)
         let source = webView.url
         let isPrivate = tab.isPrivate
+        // Disappearing Tabs are created with `isPrivate == false`: their saves must still go to the temporary
+        // Private folder and be purged with the tab, never land in persistent Downloads.
+        let isDisappearing = tab.isDisappearing
         Task { @MainActor in
             do {
                 let data: Data
@@ -287,7 +290,7 @@ enum OfflinePageSaver {
                 let bytes = data.count
                 guard bytes <= maxSavedPageBytes else { throw PageTooLargeError(bytes: bytes) }
                 // Written off the main thread; `data` is the only copy and is released once the write is done.
-                let saved = try await manager.saveGeneratedFile(data, suggestedFilename: name, sourceURL: source, isPrivate: isPrivate)
+                let saved = try await manager.saveGeneratedFile(data, suggestedFilename: name, sourceURL: source, isPrivate: isPrivate, isDisappearing: isDisappearing)
                 DiagnosticsManager.shared.record("Saved page offline (\(format.fileExtension), \(bytes / 1024) KB)", category: "Downloads")
                 presentShareSheet(for: saved)
             } catch {
@@ -471,15 +474,14 @@ extension BrowserTab {
 extension DownloadManager {
     /// Writes app-generated data (an offline page) into Downloads and lists it as a finished download.
     /// The directory work and the (possibly tens of MB) write run off the main thread; only the list update is on it.
-    func saveGeneratedFile(_ data: Data, suggestedFilename: String, sourceURL: URL?, isPrivate: Bool) async throws -> URL {
-        let dir = isPrivate ? Self.privateDownloadsDirectory : downloadsDirectory
+    func saveGeneratedFile(
+        _ data: Data, suggestedFilename: String, sourceURL: URL?, isPrivate: Bool, isDisappearing: Bool = false
+    ) async throws -> URL {
         let filename = Self.sanitizedFilename(suggestedFilename)
+        let ephemeral = isPrivate || isDisappearing
         let destination = try await Task.detached(priority: .userInitiated) { () throws -> URL in
-            if isPrivate {
-                try FileManager.default.createDirectory(
-                    at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete]
-                )
-            }
+            // Private saves use the serialized creator, so the delayed launch cleanup can never delete the folder.
+            let dir = ephemeral ? Self.ensuredPrivateDirectory : Self.regularDownloadsDirectory
             let destination = DownloadFileNamer.shared.reserve(filename, in: dir)
             defer { DownloadFileNamer.shared.release(destination.path) }
             try data.write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen])
@@ -492,7 +494,8 @@ extension DownloadManager {
             progress: 1,
             isCompleted: true,
             errorMessage: nil,
-            isPrivate: isPrivate
+            isPrivate: isPrivate,
+            isDisappearing: isDisappearing
         ), at: 0)
         return destination
     }

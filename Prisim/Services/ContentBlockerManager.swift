@@ -253,9 +253,6 @@ final class ContentBlockerManager: ObservableObject {
         }
     }
 
-    private var autoconsentEnabled: Bool { cookieBannerMode == .autoconsent }
-    private var consentOMaticEnabled: Bool { cookieBannerMode == .consentOMatic }
-
     /// Blocks pop-ups and redirects that weren't triggered by a recent tap, and keeps installed apps from
     /// hijacking web links (external app URLs need confirmation). On by default. Read live by `BrowserTab`.
     @Published var blockPopups: Bool {
@@ -373,6 +370,8 @@ final class ContentBlockerManager: ObservableObject {
     private var configuredControllers = Set<ObjectIdentifier>()
     /// Controllers whose rule lists are detached by the per-site switch (see `setRuleListsEnabled`).
     private var rulesDisabledControllers = Set<ObjectIdentifier>()
+    /// Controllers that belong to Private tabs, so their Website Dark Mode script uses the in-memory Private overrides.
+    private var privateControllers = Set<ObjectIdentifier>()
     /// The scriptlet user script currently attached to each controller (only for sites that have scriptlets).
     private var scriptletScripts: [ObjectIdentifier: (source: String, script: WKUserScript)] = [:]
     let scriptletEngine = ScriptletEngine()
@@ -399,24 +398,56 @@ final class ContentBlockerManager: ObservableObject {
         )
     }()
 
-    /// Cookie-banner auto-reject, wired like Z-Browser's `consentScriptSource`: the bundled build initialises
-    /// itself with `isMainWorld: true`, so it runs in the `.page` world (its eval rules need page globals such
-    /// as `__tcfapi`). The ~480 KB bundle is injected at document start in the main frame only; frames get the
-    /// tiny `AutoconsentFrames.stubScript`, which asks for the bundle only when the frame comes from a known
-    /// consent-manager host, and `AutoconsentFrames.Handler` then evaluates it in that frame's `.page` world.
-    /// The bundle is wrapped with the sites whose Ad & Tracker Blocker is off (`SiteContentBlocking`), so it does
-    /// nothing there; the cached script is rebuilt whenever that list changes.
-    /// Only the wrapped source is kept (it is evaluated on demand by the lazy loader; no main-frame `WKUserScript` is
-    /// ever attached, so none is built). Built on first use, i.e. when a page actually shows a consent banner.
-    private var autoconsentCache: (skip: Set<String>, source: String)?
+    /// Wrapped consent engine source for the selected mode and per-site exceptions. The ~480–520 KB bundle is
+    /// read and wrapped off the main actor (the old synchronous read blocked the UI on the first banner), then
+    /// cached until the mode or the skip list changes. Autoconsent runs in the `.page` world; Consent-O-Matic in
+    /// `ConsentOMatic.world`. Only the wrapped source is kept (no main-frame `WKUserScript` is built); it is
+    /// evaluated on demand by the lazy loader when a page shows a consent banner. Dropped on a memory warning and
+    /// when the mode changes.
+    private var consentEngineCache: (mode: CookieBannerMode, skip: Set<String>, source: String)?
+    /// In-flight off-main bundle read / wrap, coalesced per mode + skip list.
+    private var consentEngineTask: Task<String?, Never>?
+    private var consentEngineTaskKey: (mode: CookieBannerMode, skip: Set<String>)?
+    /// Bumped by `dropConsentCaches()`, so a load started before a mode change never fills the new cache.
+    private var consentEngineGeneration = 0
 
-    /// The wrapped autoconsent source for the current per-site exceptions.
-    private func autoconsentSource() -> String? {
-        guard let bundle = Self.loadAutoconsentBundle() else { return nil }
-        let skip = SiteContentBlocking.shared.disabledSites
-        if let cache = autoconsentCache, cache.skip == skip { return cache.source }
-        let source = Self.consentScriptSource(bundle: bundle, skip: skip)
-        autoconsentCache = (skip, source)
+    /// Starts loading / wrapping the selected engine off the main thread ahead of the first consent banner.
+    private func preloadConsentEngine() {
+        guard hasConsentEngine else { return }
+        Task { [weak self] in _ = await self?.activeConsentEngine() }
+    }
+
+    /// The wrapped consent engine source for `mode` and `skip`, read and wrapped off the main actor and cached.
+    private func consentEngineSource(mode: CookieBannerMode, skip: Set<String>) async -> String? {
+        guard mode != .off else { return nil }
+        if let cache = consentEngineCache, cache.mode == mode, cache.skip == skip { return cache.source }
+        if let task = consentEngineTask, let key = consentEngineTaskKey, key.mode == mode, key.skip == skip {
+            return await task.value
+        }
+        let generation = consentEngineGeneration
+        let task = Task.detached(priority: .userInitiated) { () -> String? in
+            let bundle: String?
+            switch mode {
+            case .autoconsent: bundle = Self.loadAutoconsentBundle()
+            case .consentOMatic: bundle = Self.loadConsentOMaticBundle()
+            case .off: bundle = nil
+            }
+            guard let bundle else { return nil }
+            return Self.consentScriptSource(bundle: bundle, skip: skip)
+        }
+        consentEngineTask = task
+        consentEngineTaskKey = (mode, skip)
+        let source = await task.value
+        if generation == consentEngineGeneration {
+            if let key = consentEngineTaskKey, key.mode == mode, key.skip == skip {
+                consentEngineTask = nil
+                consentEngineTaskKey = nil
+            }
+            // Don't cache a stale skip set when per-site exceptions changed while the bundle loaded.
+            if let source, mode == cookieBannerMode, skip == SiteContentBlocking.shared.disabledSites {
+                consentEngineCache = (mode, skip, source)
+            }
+        }
         return source
     }
 
@@ -433,28 +464,22 @@ final class ContentBlockerManager: ObservableObject {
     private lazy var autoconsentFrameHandler = AutoconsentFrames.Handler(manager: self)
     private lazy var consentProbeHandler = ConsentProbe.Handler(manager: self)
 
-    /// Consent-O-Matic, like autoconsent above: the ~520 KB bundle runs at document start in the main frame, frames
-    /// get it on request from the consent-host stub. It runs in its own isolated world (`ConsentOMatic.world`),
-    /// as the extension's content script does: its rules only click, toggle and hide DOM elements.
-    private var consentOMaticCache: (skip: Set<String>, source: String)?
-
-    private func consentOMaticSource() -> String? {
-        guard let bundle = Self.loadConsentOMaticBundle() else { return nil }
+    /// The wrapped consent engine (and its content world) for the selected cookie-banner mode, if any. The bundle
+    /// read and wrapping run off the main actor; call only when the engine is about to be evaluated.
+    private func activeConsentEngine() async -> (source: String, world: WKContentWorld)? {
+        let mode = cookieBannerMode
+        guard mode != .off else { return nil }
         let skip = SiteContentBlocking.shared.disabledSites
-        if let cache = consentOMaticCache, cache.skip == skip { return cache.source }
-        let source = Self.consentScriptSource(bundle: bundle, skip: skip)
-        consentOMaticCache = (skip, source)
-        return source
-    }
-
-    /// The wrapped consent engine (and its content world) for the selected cookie-banner mode, if any. Builds the
-    /// ~500 KB wrapped copy on first use: call only when the engine is about to be evaluated.
-    private func activeConsentEngine() -> (source: String, world: WKContentWorld)? {
-        switch cookieBannerMode {
+        guard let source = await consentEngineSource(mode: mode, skip: skip) else { return nil }
+        // The mode or per-site exceptions may have changed while the bundle loaded: use the current ones.
+        if mode != cookieBannerMode || skip != SiteContentBlocking.shared.disabledSites {
+            return await activeConsentEngine()
+        }
+        switch mode {
         case .autoconsent:
-            return autoconsentSource().map { ($0, WKContentWorld.page) }
+            return (source, WKContentWorld.page)
         case .consentOMatic:
-            return consentOMaticSource().map { ($0, ConsentOMatic.world) }
+            return (source, ConsentOMatic.world)
         case .off:
             return nil
         }
@@ -477,8 +502,11 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Wrapped consent sources are rebuilt on demand; dropped on a memory warning and when the mode changes.
     private func dropConsentCaches() {
-        autoconsentCache = nil
-        consentOMaticCache = nil
+        consentEngineGeneration += 1
+        consentEngineTask?.cancel()
+        consentEngineTask = nil
+        consentEngineTaskKey = nil
+        consentEngineCache = nil
     }
 
     /// Anti-Anti-Adblock (per site, Page Tools): content controllers whose current site has it switched on.
@@ -599,9 +627,15 @@ final class ContentBlockerManager: ObservableObject {
         self.blockThirdPartyFonts = defaults.object(forKey: Self.blockThirdPartyFontsKey) as? Bool ?? false
         self.blockPingBeacons = defaults.object(forKey: Self.blockPingBeaconsKey) as? Bool ?? true
         self.dataSaverEnabled = defaults.bool(forKey: Self.dataSaverEnabledKey)
-        if let raw = defaults.string(forKey: Self.ubolModeKey),
-           let mode = UBOLFilteringMode(rawValue: raw) {
-            self.ubolMode = mode
+        if let raw = defaults.string(forKey: Self.ubolModeKey) {
+            if let mode = UBOLFilteringMode(rawValue: raw) {
+                self.ubolMode = mode
+            } else if raw == "advanced" {
+                self.ubolMode = .complete
+                defaults.set(UBOLFilteringMode.complete.rawValue, forKey: Self.ubolModeKey)
+            } else {
+                self.ubolMode = .optimal
+            }
         } else {
             self.ubolMode = .optimal
         }
@@ -742,6 +776,7 @@ final class ContentBlockerManager: ObservableObject {
         let liveKeys = Set(prepared.map { ObjectIdentifier($0.webViewConfiguration.userContentController) })
         configuredControllers.formIntersection(liveKeys)
         rulesDisabledControllers.formIntersection(liveKeys)
+        privateControllers.formIntersection(liveKeys)
         antiAdblockControllers.formIntersection(liveKeys)
         scriptletScripts = scriptletScripts.filter { liveKeys.contains($0.key) }
 
@@ -769,6 +804,7 @@ final class ContentBlockerManager: ObservableObject {
         tab.contentBlocker = self
         SiteContentBlocking.shared.register(tab)
         liveControllers.add(controller)
+        if tab.isPrivate { privateControllers.insert(key) } else { privateControllers.remove(key) }
         guard !configuredControllers.contains(key) else { return }
         // Scriptlets for the page the tab shows (or is about to load), so they're in place for its first document.
         updateScriptletEntry(forHost: tab.currentPageHost, isPrivate: tab.isPrivate, key: key)
@@ -966,6 +1002,7 @@ final class ContentBlockerManager: ObservableObject {
     /// A list finished loading: attach it to every live controller that should have it, and once the network lists
     /// are in, reload the tabs that loaded a page before them (first launch only, at most once per tab).
     private func ruleListDidLoad(_ list: FilterRuleList, _ ruleList: WKContentRuleList?) {
+        listTasks.removeValue(forKey: list)
         guard let ruleList else {
             failedLists.insert(list)
             Self.logger.error("Filter list \(list.rawValue, privacy: .public) is unavailable")
@@ -1104,6 +1141,7 @@ final class ContentBlockerManager: ObservableObject {
             controller.add(consentProbeHandler, contentWorld: .defaultClient, name: ConsentProbe.handlerName)
             controller.addUserScript(autoconsentFrameStubScript)
             controller.add(autoconsentFrameHandler, contentWorld: AutoconsentFrames.world, name: AutoconsentFrames.handlerName)
+            preloadConsentEngine()
         }
         // Before any page script: these only matter if they run first.
         if antiAdblockControllers.contains(ObjectIdentifier(controller)) {
@@ -1132,7 +1170,7 @@ final class ContentBlockerManager: ObservableObject {
         if ubolEnabled {
             controller.addUserScript(BlockedResourceReport.userScript)
             controller.addUserScript(BlockedResourceReport.networkHookScript)
-            if ubolMode == .optimal || ubolMode == .complete {
+            if ubolMode != .basic {
                 controller.addUserScript(privacyUserScript)
             }
         }
@@ -1149,10 +1187,16 @@ final class ContentBlockerManager: ObservableObject {
             controller.addUserScript(script)
         }
         // Website Dark Mode (Dark Reader, only when some page would get the dark look), translation bridge, and geolocation pre-prompt.
-        if let darkMode = WebsiteDarkMode.shared.userScript() {
+        let isPrivate = privateControllers.contains(ObjectIdentifier(controller))
+        if let darkMode = WebsiteDarkMode.shared.userScript(isPrivate: isPrivate) {
             controller.addUserScript(darkMode)
         }
-        controller.addUserScript(PageTranslationBridge.userScript)
+        // Private tabs with AI disabled never get the translation bridge script; regular and allowed Private tabs do.
+        if !AIPrivacyGate.blocksAI(isPrivate: isPrivate) {
+            controller.addUserScript(PageTranslationBridge.userScript)
+            // Spark's cross-origin subframe reporter (`.defaultClient`, never the page world).
+            controller.addUserScript(AgentFrameBridge.userScript)
+        }
         GeolocationPrePrompt.install(on: controller)
     }
 
@@ -1160,6 +1204,17 @@ final class ContentBlockerManager: ObservableObject {
     func diagnosticsSettingDidChange() {
         configuredControllers.removeAll()
         onSettingsChanged?()
+    }
+
+    /// "Allow AI in Private Tabs" changed: Private tabs gain or lose the translation bridge script. Re-attach
+    /// scripts first, then reload open Private tabs so their current documents match the new gate.
+    func privateAIGateDidChange(tabs: [BrowserTab]) async {
+        guard tabs.contains(where: \.isPrivate) else { return }
+        invalidateAll()
+        await prepareAndApply(to: tabs, userscripts: lastUserscripts)
+        for tab in tabs where tab.isPrivate {
+            if let webView = tab.liveWebView, webView.url != nil { webView.reload() }
+        }
     }
 
     /// The per-site exceptions (`SiteContentBlocking.disabledSites`) changed. Their list is baked into the autoconsent
@@ -1170,6 +1225,7 @@ final class ContentBlockerManager: ObservableObject {
         configuredControllers.removeAll()
         let userscripts = lastUserscripts
         for tab in tabs { configure(tab, userscripts: userscripts) }
+        preloadConsentEngine()
         onSettingsChanged?()
     }
 
@@ -1180,8 +1236,11 @@ final class ContentBlockerManager: ObservableObject {
               SiteContentBlocking.shared.isBlockingEnabled(
                   forHost: webView.url?.host, isPrivate: BrowserTabRegistry.tab(for: webView)?.isPrivate ?? false
               ),
-              let consent = activeConsentEngine() else { return }
-        webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
+              hasConsentEngine else { return }
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, let consent = await self.activeConsentEngine() else { return }
+            webView.evaluateJavaScript(consent.source, in: frame, in: consent.world, completionHandler: nil)
+        }
     }
 
     /// Stage 2 of the lazy consent loader: the main-frame probe (`ConsentProbe`) saw a consent banner / CMP
@@ -1205,15 +1264,17 @@ final class ContentBlockerManager: ObservableObject {
     }
 
     private func injectConsentEngine(reason: String, into webView: WKWebView) {
-        guard let consent = activeConsentEngine() else { return }
-        // Marks the document in the probe's world first, so the probe stops and nothing is evaluated twice.
-        webView.evaluateJavaScript(ConsentProbe.markDone, in: nil, in: .defaultClient) { [weak webView] result in
-            guard let webView, case .success(let value) = result, value as? Bool == true else { return }
-            let started = Date()
-            webView.evaluateJavaScript(consent.source, in: nil, in: consent.world) { _ in
-                let ms = Int(Date().timeIntervalSince(started) * 1000)
-                Self.logger.info("Consent banner detected (\(reason, privacy: .public)): loaded \(self.cookieBannerMode.rawValue, privacy: .public) in \(ms) ms")
-                DiagnosticsManager.shared.record("Consent banner detected: loaded \(self.cookieBannerMode.rawValue) engine", category: "ContentBlocker")
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, let consent = await self.activeConsentEngine() else { return }
+            // Marks the document in the probe's world first, so the probe stops and nothing is evaluated twice.
+            webView.evaluateJavaScript(ConsentProbe.markDone, in: nil, in: .defaultClient) { [weak self, weak webView] result in
+                guard let self, let webView, case .success(let value) = result, value as? Bool == true else { return }
+                let started = Date()
+                webView.evaluateJavaScript(consent.source, in: nil, in: consent.world) { _ in
+                    let ms = Int(Date().timeIntervalSince(started) * 1000)
+                    Self.logger.info("Consent banner detected (\(reason, privacy: .public)): loaded \(self.cookieBannerMode.rawValue, privacy: .public) in \(ms) ms")
+                    DiagnosticsManager.shared.record("Consent banner detected: loaded \(self.cookieBannerMode.rawValue) engine", category: "ContentBlocker")
+                }
             }
         }
     }
@@ -1446,15 +1507,18 @@ final class ContentBlockerManager: ObservableObject {
     /// Ad & Tracker Blocker runtime privacy protections: tracking query parameter stripping and 3rd-party beacon blocking.
     /// Deliberately adds no `navigator.doNotTrack` / `globalPrivacyControl` values and no global ad stubs
     /// (`adsbygoogle`, `googletag`, `ga`, ...): Safari exposes none of them, so they would make Prisim stand out.
-    private static let ubolPrivacyScript: String = #"""
+    private static let ubolPrivacyScript: String = {
+        // Single source of truth: the same `NavigationPrivacy.trackingParameters` set Swift strips from
+        // top-level navigations, so the page-side script can never drift from it.
+        let trackingParams = NavigationPrivacy.trackingParameters
+            .map { "'" + $0.replacingOccurrences(of: "'", with: "\\'") + "'" }
+            .sorted()
+            .joined(separator: ", ")
+        return #"""
     (function() {
         try {
             if (window === window.top && window.location.search) {
-                const trackingParams = new Set([
-                    'fbclid', 'gclid', 'dclid', 'gbraid', 'wbraid', 'msclkid', 'yclid',
-                    'igshid', 'mc_cid', 'mc_eid', 'utm_source', 'utm_medium', 'utm_campaign',
-                    'utm_term', 'utm_content', '_hsenc', '_hsmi', 'mkt_tok', 'vero_id', 'ref_src'
-                ]);
+                const trackingParams = new Set([\#(trackingParams)]);
                 const url = new URL(window.location.href);
                 let changed = false;
                 for (const key of Array.from(url.searchParams.keys())) {
@@ -1485,11 +1549,12 @@ final class ContentBlockerManager: ObservableObject {
         } catch (e) {}
     })();
     """#
+    }()
 
     /// The bundled DuckDuckGo autoconsent build (Z-Browser's `autoconsent-entry.js`). It constructs and
     /// initialises AutoConsent itself (`autoAction: 'optOut'`, `isMainWorld: true`, heuristic detection on) and
     /// sends no messages anywhere, so nothing leaves the device.
-    /// The raw bundle; `autoconsentSource()` wraps it with the current per-site exceptions.
+    /// The raw bundle; `activeConsentEngine()` wraps it with the current per-site exceptions.
     nonisolated private static func loadAutoconsentBundle() -> String? {
         guard let url = Bundle.main.url(forResource: "autoconsent", withExtension: "js"),
               let bundle = try? String(contentsOf: url, encoding: .utf8) else {
@@ -2305,7 +2370,8 @@ enum YouTubeAdInterceptor {
       }
       var XP = XMLHttpRequest.prototype, open = XP.open;
       XP.open = function (method, url) {
-        try { this.__prisimYT = RE.test(String(url)); } catch (e) {}
+        // A reused XHR must not hand back the previous response's cached rewrite.
+        try { this.__prisimYT = RE.test(String(url)); this.__prisimYTText = undefined; this.__prisimYTObj = 0; } catch (e) {}
         return open.apply(this, arguments);
       };
       function hook(name) {
@@ -3254,7 +3320,13 @@ enum CustomBlocklistConverter {
             default: break
             }
             if lower.hasPrefix("domain=") || lower.hasPrefix("from=") {
-                guard let parsed = domainScope(String(option.split(separator: "=", maxSplits: 1)[1]), separator: "|") else { return nil }
+                // Malformed values (`$domain=`, `$domain=|`, whitespace) must be rejected: accepting them would
+                // drop the site scope and turn the filter into a site-wide rule.
+                let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2 else { return nil }
+                let spec = String(parts[1])
+                guard !spec.trimmingCharacters(in: .whitespaces).isEmpty,
+                      let parsed = domainScope(spec, separator: "|"), parsed.field != nil else { return nil }
                 scope = parsed
             } else if isException, bare == "document" || bare == "doc" {
                 documentException = true
@@ -3435,7 +3507,7 @@ final class CustomBlocklistManager: ObservableObject {
     /// A failed automatic update isn't retried for this long (the 48 h clock only restarts on success).
     private static var autoUpdateRetryInterval: TimeInterval { min(6 * 3600, autoUpdateInterval) }
     /// Downloads larger than this are refused (the biggest public lists are ~10 MB).
-    private static let maxDownloadBytes = 40 * 1024 * 1024
+    nonisolated private static let maxDownloadBytes = 40 * 1024 * 1024
     private static let logger = Logger(subsystem: "com.alzaden.prisim", category: "CustomBlocklists")
 
     struct Status: Codable, Equatable {
@@ -3481,6 +3553,8 @@ final class CustomBlocklistManager: ObservableObject {
     private(set) var loadTask: Task<Void, Never>?
     private var compileTask: Task<Void, Never>?
     private var compileGeneration = 0
+    private var customRulesWriteTask: Task<Void, Never>?
+    private var customRulesWriteGeneration = 0
     private var autoUpdateTask: Task<Void, Never>?
     private var lastAutoUpdateAttempt: [UUID: Date] = [:]
     private var foregroundObserver: NSObjectProtocol?
@@ -3495,7 +3569,8 @@ final class CustomBlocklistManager: ObservableObject {
         }
         customRulesEnabled = defaults.object(forKey: Self.customRulesEnabledKey) as? Bool ?? true
         autoUpdateEnabled = defaults.object(forKey: Self.autoUpdateKey) as? Bool ?? true
-        customRulesText = (try? String(contentsOf: Self.customRulesURL, encoding: .utf8)) ?? ""
+        // Read by `loadSavedCustomRulesAndCachedList()` off the main thread (large rule sets used to block launch).
+        customRulesText = ""
         if let data = defaults.data(forKey: Self.statusKey), let saved = try? JSONDecoder().decode(Status.self, from: data) {
             status = saved
         } else {
@@ -3525,7 +3600,7 @@ final class CustomBlocklistManager: ObservableObject {
             }
         }
         #endif
-        loadTask = Task { [weak self] in await self?.loadCachedList() }
+        loadTask = Task { [weak self] in await self?.loadSavedCustomRulesAndCachedList() }
         // Auto-update: on launch (after the launch work settles) and every time the app returns to the foreground.
         foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
@@ -3651,7 +3726,8 @@ final class CustomBlocklistManager: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .invalidURL: return String(localized: "Enter a valid http:// or https:// list URL.")
+            case .invalidURL:
+                return String(localized: "Enter an https:// list URL. Plain http:// is allowed only for localhost or a private LAN address.")
             case .duplicate: return String(localized: "You're already subscribed to this list.")
             case .httpStatus(let code): return String(localized: "The server responded with HTTP \(code).")
             case .tooLarge: return String(localized: "The list is larger than 40 MB.")
@@ -3661,11 +3737,44 @@ final class CustomBlocklistManager: ObservableObject {
         }
     }
 
+    /// `https://` is required (App Transport Security), except plain `http://` to localhost or a private-LAN
+    /// host, which ATS allows through `NSAllowsLocalNetworking`.
+    static func isAllowedSubscriptionURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if scheme == "https" { return true }
+        guard scheme == "http" else { return false }
+        return isLocalOrPrivateHost(host)
+    }
+
+    private static func isLocalOrPrivateHost(_ host: String) -> Bool {
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".local") { return true }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, let a = UInt8(parts[0]), let b = UInt8(parts[1]),
+           UInt8(parts[2]) != nil, UInt8(parts[3]) != nil {
+            return a == 127 || a == 10
+                || (a == 172 && (16...31).contains(b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+        }
+        let ipv6 = name.hasPrefix("[") && name.hasSuffix("]") ? String(name.dropFirst().dropLast()) : name
+        guard ipv6.contains(":") else { return false }
+        let lower = ipv6.lowercased()
+        if lower == "::1" || lower == "0:0:0:0:0:0:0:1" { return true }
+        let firstHextet = lower.split(separator: ":", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        guard let first = UInt16(firstHextet, radix: 16) else { return false }
+        // Unique-local (fc00::/7) and link-local (fe80::/10).
+        return first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+    }
+
     /// Adds a subscription and downloads it right away.
     func subscribe(to urlString: String, title: String? = nil) async throws {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", url.host != nil else { throw SubscriptionError.invalidURL }
+        guard let url = URL(string: trimmed), Self.isAllowedSubscriptionURL(url) else {
+            throw SubscriptionError.invalidURL
+        }
         guard !subscriptions.contains(where: { $0.url == url.absoluteString }) else { throw SubscriptionError.duplicate }
         let subscription = CustomBlocklistSubscription(url: url.absoluteString, title: title ?? url.host ?? url.absoluteString)
         subscriptions.append(subscription)
@@ -3680,33 +3789,49 @@ final class CustomBlocklistManager: ObservableObject {
     @discardableResult
     func update(_ id: UUID, recompile: Bool = true) async -> Error? {
         guard let subscription = subscriptions.first(where: { $0.id == id }),
-              let url = URL(string: subscription.url), !updatingIDs.contains(id) else { return nil }
+              !updatingIDs.contains(id) else { return nil }
+        guard let url = URL(string: subscription.url), Self.isAllowedSubscriptionURL(url) else {
+            let error = SubscriptionError.invalidURL
+            mutate(id) { $0.lastError = error.localizedDescription }
+            DiagnosticsManager.shared.recordError(
+                "Custom list update failed: \(error.localizedDescription)", category: "CustomBlocklists"
+            )
+            return error
+        }
         updatingIDs.insert(id)
         defer { updatingIDs.remove(id) }
         do {
             var request = URLRequest(url: url, timeoutInterval: 60)
             request.setValue("text/plain, */*", forHTTPHeaderField: "Accept")
-            let (data, response) = try await PrivacyNetwork.session.data(for: request)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw SubscriptionError.httpStatus(http.statusCode)
+            // Download to a temporary file first: the server's Content-Length and the real file size are checked
+            // against the 40 MB cap before the list is read into memory.
+            let (tempURL, response) = try await PrivacyNetwork.session.download(for: request)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            if let http = response as? HTTPURLResponse {
+                if !(200..<300).contains(http.statusCode) { throw SubscriptionError.httpStatus(http.statusCode) }
+                if http.expectedContentLength > Int64(Self.maxDownloadBytes) { throw SubscriptionError.tooLarge }
             }
-            guard data.count <= Self.maxDownloadBytes else { throw SubscriptionError.tooLarge }
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
-                  !text.contains("\0") else { throw SubscriptionError.notText }
-            let converted = await Task.detached(priority: .userInitiated) { () -> (count: Int, title: String?) in
+            let fileURL = Self.fileURL(for: id)
+            let maxBytes = Self.maxDownloadBytes
+            let converted = try await Task.detached(priority: .userInitiated) { () -> (count: Int, title: String?) in
+                let size = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size <= maxBytes else { throw SubscriptionError.tooLarge }
+                let data = try Data(contentsOf: tempURL)
+                guard data.count <= maxBytes else { throw SubscriptionError.tooLarge }
+                guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+                      !text.contains("\0") else { throw SubscriptionError.notText }
                 let output = CustomBlocklistConverter.convert(text)
+                guard output.count > 0 else { throw SubscriptionError.empty }
+                try Self.write(text, to: fileURL)
                 return (output.count, Self.listTitle(in: text))
             }.value
-            guard converted.count > 0 else { throw SubscriptionError.empty }
-            let fileURL = Self.fileURL(for: id)
-            try await Task.detached { try Self.write(text, to: fileURL) }.value
             mutate(id) {
                 $0.ruleCount = converted.count
                 $0.lastUpdated = Date()
                 $0.lastError = nil
                 if let title = converted.title, !RecommendedBlocklist.urls.contains($0.url) { $0.title = title }
             }
-            if recompile { scheduleCompile(immediately: true) }
+            if recompile { scheduleCompile() }
             Self.logger.info("Updated custom list \(url.host ?? "", privacy: .private): \(converted.count) rules")
             DiagnosticsManager.shared.record(
                 "Custom list updated: \(converted.count) rules", category: "CustomBlocklists"
@@ -3764,35 +3889,57 @@ final class CustomBlocklistManager: ObservableObject {
     func setCustomRules(_ text: String) {
         guard text != customRulesText else { return }
         customRulesText = text
-        try? Self.write(text, to: Self.customRulesURL)
+        customRulesWriteGeneration += 1
+        let generation = customRulesWriteGeneration
+        let url = Self.customRulesURL
+        let previous = customRulesWriteTask
+        previous?.cancel()
+        // Serialize writes off the main thread; the generation check stops a superseded write from landing.
+        customRulesWriteTask = Task { @MainActor [weak self] in
+            if let previous { await previous.value }
+            guard !Task.isCancelled, let self, generation == self.customRulesWriteGeneration else { return }
+            await Task.detached(priority: .utility) { try? Self.write(text, to: url) }.value
+            if generation == self.customRulesWriteGeneration { self.customRulesWriteTask = nil }
+        }
         scheduleCompile(immediately: true)
     }
 
     /// Imports a `.txt` / `.json` file: filter-list text is appended to the custom rules; a raw WebKit content-blocker
     /// JSON array is kept as an imported list of its own (shown with the subscriptions) and passed through unchanged.
-    func importRules(from url: URL) throws {
+    func importRules(from url: URL) async throws {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        guard data.count <= Self.maxDownloadBytes else { throw SubscriptionError.tooLarge }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            throw SubscriptionError.notText
-        }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("["), CustomBlocklistConverter.rawWebKitRules(trimmed) != nil {
-            // Raw WebKit JSON: keep it as an imported list of its own so it's passed through unchanged.
+        let maxBytes = Self.maxDownloadBytes
+        let imported = try await Task.detached(priority: .userInitiated) { () -> (text: String, isRawWebKit: Bool, ruleCount: Int) in
+            // Check the file size before reading it, so an oversized import is refused without buffering it.
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size <= maxBytes else { throw SubscriptionError.tooLarge }
+            let data = try Data(contentsOf: url)
+            guard data.count <= maxBytes else { throw SubscriptionError.tooLarge }
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                throw SubscriptionError.notText
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("["), CustomBlocklistConverter.rawWebKitRules(trimmed) != nil {
+                // Raw WebKit JSON: keep it as an imported list of its own so it's passed through unchanged.
+                return (trimmed, true, CustomBlocklistConverter.convert(trimmed).count)
+            }
+            return (text, false, 0)
+        }.value
+        if imported.isRawWebKit {
             let subscriptionID = UUID()
-            try Self.write(trimmed, to: Self.fileURL(for: subscriptionID))
+            let fileURL = Self.fileURL(for: subscriptionID)
+            try await Task.detached(priority: .utility) { try Self.write(imported.text, to: fileURL) }.value
             subscriptions.append(CustomBlocklistSubscription(
                 id: subscriptionID, url: "file://" + url.lastPathComponent, title: url.lastPathComponent,
-                isEnabled: true, lastUpdated: Date(), ruleCount: CustomBlocklistConverter.convert(trimmed).count
+                isEnabled: true, lastUpdated: Date(), ruleCount: imported.ruleCount
             ))
             saveSubscriptions()
             scheduleCompile(immediately: true)
             return
         }
         let joined = customRulesText.isEmpty || customRulesText.hasSuffix("\n") ? customRulesText : customRulesText + "\n"
-        setCustomRules(joined + "! Imported from \(url.lastPathComponent)\n" + text)
+        setCustomRules(joined + "! Imported from \(url.lastPathComponent)\n" + imported.text)
     }
 
     /// Imported JSON lists are stored like subscriptions but have no remote URL to update from.
@@ -3802,7 +3949,21 @@ final class CustomBlocklistManager: ObservableObject {
 
     // MARK: Compile
 
-    /// Launch: reuse the compiled list from the store (compiling only if it's missing).
+    /// Launch: read the saved custom rules off the main thread, then reuse the compiled list (compiling only if
+    /// it's missing).
+    private func loadSavedCustomRulesAndCachedList() async {
+        let url = Self.customRulesURL
+        let maxBytes = Self.maxDownloadBytes
+        let loaded = await Task.detached(priority: .utility) { () -> String in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size <= maxBytes else { return "" }
+            return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        }.value
+        if !loaded.isEmpty, customRulesText.isEmpty { customRulesText = loaded }
+        await loadCachedList()
+    }
+
+    /// Reuses the compiled list from the store (compiling only if it's missing).
     private func loadCachedList() async {
         guard hasEnabledSources else {
             try? await WKContentRuleListStore.default().removeContentRuleList(forIdentifier: Self.identifier)
@@ -3820,11 +3981,20 @@ final class CustomBlocklistManager: ObservableObject {
         }
     }
 
-    /// Recompiles after a short pause, so a run of toggles compiles once.
+    /// Recompiles after a short debounce pause, so a burst of subscription updates or toggles compiles once.
     func scheduleCompile(immediately: Bool = false) {
         compileTask?.cancel()
         compileTask = Task { [weak self] in
-            if !immediately { try? await Task.sleep(nanoseconds: 600_000_000) }
+            if !immediately {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                // Wait for any other in-flight subscription downloads to finish so we compile the full set once.
+                var extraWaits = 0
+                while let self, !self.updatingIDs.isEmpty, extraWaits < 20 {
+                    guard !Task.isCancelled else { return }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    extraWaits += 1
+                }
+            }
             guard !Task.isCancelled else { return }
             await self?.compileNow()
         }
@@ -3839,7 +4009,7 @@ final class CustomBlocklistManager: ObservableObject {
         let sources = subscriptions.filter(\.isEnabled).map { Self.fileURL(for: $0.id) }
         let customText = customRulesEnabled ? customRulesText : ""
         let started = Date()
-        let encoded = await Task.detached(priority: .userInitiated) { () -> (full: CustomBlocklistConverter.Encoded?, networkOnly: CustomBlocklistConverter.Encoded?, customCount: Int, skipped: Int) in
+        let encoded = await Task.detached(priority: .userInitiated) { () -> (full: CustomBlocklistConverter.Encoded?, customCount: Int, skipped: Int) in
             // The user's own rules go first: `encode` keeps the first rules up to the 145,000 cap, so a huge
             // subscription used to push every hand-written rule (and exception) out of the compiled list. Blocking
             // rules don't depend on their order, and exceptions are emitted after all of them anyway.
@@ -3850,9 +4020,7 @@ final class CustomBlocklistManager: ObservableObject {
                     outputs.append(CustomBlocklistConverter.convert(text))
                 }
             }
-            return (CustomBlocklistConverter.encode(outputs),
-                    CustomBlocklistConverter.encode(outputs, includeCosmeticAndRaw: false),
-                    custom.count, outputs.reduce(0) { $0 + $1.skipped })
+            return (CustomBlocklistConverter.encode(outputs), custom.count, outputs.reduce(0) { $0 + $1.skipped })
         }.value
         guard generation == compileGeneration else { return }
 
@@ -3866,14 +4034,28 @@ final class CustomBlocklistManager: ObservableObject {
         }
         var (list, error) = await Self.compile(full.json)
         var used = full
-        if list == nil, let networkOnly = encoded.networkOnly, networkOnly.ruleCount > 0 {
-            // A selector or raw JSON rule WebKit rejected: keep the network rules working.
-            Self.logger.error("Custom list failed to compile; retrying without cosmetic / raw JSON rules")
-            let retry = await Self.compile(networkOnly.json)
-            if retry.list != nil {
-                list = retry.list
-                used = networkOnly
-                error = String(localized: "Some element-hiding or JSON rules were invalid and were left out: ") + (error ?? "")
+        if list == nil {
+            // A selector or raw JSON rule WebKit rejected: keep the network rules working. The network-only
+            // encoding is built only now, on failure, off the main thread, instead of always encoding twice.
+            let networkOnly = await Task.detached(priority: .userInitiated) { () -> CustomBlocklistConverter.Encoded? in
+                let custom = CustomBlocklistConverter.convert(customText)
+                var outputs: [CustomBlocklistConverter.Output] = [custom]
+                for url in sources {
+                    if let text = try? String(contentsOf: url, encoding: .utf8) {
+                        outputs.append(CustomBlocklistConverter.convert(text))
+                    }
+                }
+                return CustomBlocklistConverter.encode(outputs, includeCosmeticAndRaw: false)
+            }.value
+            guard generation == compileGeneration else { return }
+            if let networkOnly, networkOnly.ruleCount > 0 {
+                Self.logger.error("Custom list failed to compile; retrying without cosmetic / raw JSON rules")
+                let retry = await Self.compile(networkOnly.json)
+                if retry.list != nil {
+                    list = retry.list
+                    used = networkOnly
+                    error = String(localized: "Some element-hiding or JSON rules were invalid and were left out: ") + (error ?? "")
+                }
             }
         }
         guard generation == compileGeneration else { return }

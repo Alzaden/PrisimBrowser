@@ -76,16 +76,24 @@ final class SecretStore: ObservableObject {
         }
     }
 
-    /// In-memory copy for the session. May be empty while the user is editing a field.
-    @Published private var values: [Key: String] = [:]
+    /// In-memory copy for the session, filled lazily: each key hits the Keychain (and migrates any legacy
+    /// UserDefaults value) only on its first read, so launch no longer blocks main on 7 Keychain queries.
+    /// May hold an empty string while the user is editing a field. Guarded by `lock`; not `@Published`, because
+    /// a lazy fill happens inside view-body reads — writes call `objectWillChange.send()` explicitly instead.
+    private var values: [Key: String] = [:]
+    private let lock = NSLock()
 
-    private init() {
-        var loaded: [Key: String] = [:]
-        for key in Key.allCases {
-            let stored = Self.loadMigrating(key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            loaded[key] = stored.isEmpty ? key.defaultValue : stored
-        }
-        values = loaded
+    private init() {}
+
+    /// Cached value, or the Keychain-backed value loaded (once) on first access.
+    private func cachedValue(_ key: Key) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = values[key] { return cached }
+        let stored = Self.loadMigrating(key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolved = stored.isEmpty ? key.defaultValue : stored
+        values[key] = resolved
+        return resolved
     }
 
     /// Reads the Keychain item, migrating (and removing) any legacy plaintext UserDefaults value.
@@ -106,12 +114,17 @@ final class SecretStore: ObservableObject {
     }
 
     func value(_ key: Key) -> String {
-        values[key] ?? key.defaultValue
+        cachedValue(key)
     }
 
     func set(_ newValue: String, for key: Key) {
-        guard values[key] != newValue else { return }
+        // Loading first also runs the one-time legacy migration, so a stale UserDefaults copy can't linger.
+        guard cachedValue(key) != newValue else { return }
+        objectWillChange.send()
+        lock.lock()
         values[key] = newValue
+        lock.unlock()
+        // An empty (trimmed) value deletes the Keychain item; the next launch then falls back to `defaultValue`.
         KeychainHelper.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: key.rawValue)
     }
 
@@ -189,6 +202,128 @@ enum SecurePasteboard {
             options[.expirationDate] = Date().addingTimeInterval(expiration)
         }
         UIPasteboard.general.setItems([[UTType.plainText.identifier: string]], options: options)
+    }
+}
+
+// MARK: - Open Copied Link
+
+/// "Open Copied Link" offer: notices a newly copied web link (copied in Prisim or in another app) without ever reading
+/// the pasteboard's contents, so iOS 16+ never shows its "Allow Paste" banner just because Prisim became active.
+///
+/// Only `changeCount`, `hasURLs`, `hasStrings` and `detectPatterns(for: [\\.probableWebURL])` are used to decide whether
+/// to offer; none of them read the copied data. The link itself is read only in `takeURL()`, from the user's tap on Open.
+/// Each pasteboard change (`changeCount`) is offered at most once, and the last seen count is kept across launches.
+@MainActor
+final class CopiedLinkOffer: ObservableObject {
+    static let shared = CopiedLinkOffer()
+
+    /// Changes on every new offer; nil while nothing is offered.
+    @Published private(set) var offerID: Int?
+
+    private static let lastSeenKey = "ag_copiedLinkLastChangeCount"
+    private var lastSeenChangeCount: Int
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.lastSeenKey) != nil {
+            lastSeenChangeCount = defaults.integer(forKey: Self.lastSeenKey)
+        } else {
+            // First run: whatever is already on the pasteboard isn't "newly copied".
+            lastSeenChangeCount = UIPasteboard.general.changeCount
+            defaults.set(lastSeenChangeCount, forKey: Self.lastSeenKey)
+        }
+    }
+
+    /// Starts watching app activation (returning from another app) and pasteboard changes (copies inside Prisim).
+    /// Idempotent; checks right away when the app is already active.
+    func start() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        for name in [UIApplication.didBecomeActiveNotification, UIPasteboard.changedNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in CopiedLinkOffer.shared.check() }
+            })
+        }
+        if UIApplication.shared.applicationState == .active { check() }
+    }
+
+    /// Offers the pasteboard once per change when it probably holds a web link. Never reads the copied data.
+    func check() {
+        let pasteboard = UIPasteboard.general
+        let count = pasteboard.changeCount
+        guard count != lastSeenChangeCount else { return }
+        lastSeenChangeCount = count
+        UserDefaults.standard.set(count, forKey: Self.lastSeenKey)
+        if pasteboard.hasURLs {
+            offer(count)
+        } else if pasteboard.hasStrings {
+            // Pattern detection (iOS 15 key-path API) reports only whether a web URL is likely present: no paste prompt.
+            let webURL: PartialKeyPath<UIPasteboard.DetectedValues> = \.probableWebURL
+            pasteboard.detectPatterns(for: [webURL]) { result in
+                let hasWebURL: Bool
+                if case .success(let patterns) = result, patterns.contains(webURL) {
+                    hasWebURL = true
+                } else {
+                    hasWebURL = false
+                }
+                Task { @MainActor in
+                    // Ignore a result that arrives after the pasteboard changed again.
+                    guard UIPasteboard.general.changeCount == count else { return }
+                    if hasWebURL {
+                        CopiedLinkOffer.shared.offer(count)
+                    } else if CopiedLinkOffer.shared.offerID != nil {
+                        // The user copied something that isn't a URL: clear the previous offer.
+                        CopiedLinkOffer.shared.dismiss()
+                    }
+                }
+            }
+        } else if offerID != nil {
+            dismiss()
+        }
+    }
+
+    func dismiss() {
+        offerID = nil
+    }
+
+    /// Reads the copied link (call only from the user's tap on Open) and clears the offer. Returns nil unless the
+    /// pasteboard holds an http(s) link with a host.
+    func takeURL() -> URL? {
+        dismiss()
+        let pasteboard = UIPasteboard.general
+        if let url = pasteboard.url, let valid = Self.webURL(url) { return valid }
+        guard let string = pasteboard.string else { return nil }
+        return Self.webURL(from: string)
+    }
+
+    private func offer(_ changeCount: Int) {
+        withAnimation(.easeInOut(duration: 0.2)) { offerID = changeCount }
+    }
+
+    /// The copied text as a web link: the whole (trimmed) text, `example.com` style text, or the first link in it.
+    nonisolated static func webURL(from string: String) -> URL? {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 8192 else { return nil }
+        if !trimmed.contains(where: \.isWhitespace) {
+            if let url = URL(string: trimmed), url.scheme != nil { return webURL(url) }
+            if trimmed.contains("."), let url = URL(string: "https://" + trimmed) { return webURL(url) }
+        }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        for match in detector.matches(in: trimmed, options: [], range: range) {
+            if let url = match.url, let valid = webURL(url) { return valid }
+        }
+        return nil
+    }
+
+    /// `url` if it's an http(s) link with a host (scheme lowercased), else nil.
+    nonisolated static func webURL(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.scheme = scheme
+        return components.url
     }
 }
 

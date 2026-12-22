@@ -46,6 +46,12 @@ enum ProxyRelayScope: String, CaseIterable, Identifiable {
     }
 }
 
+/// Weak reference to a per-tab dedicated data store, so proxy changes can reach Disappearing Tabs while they live.
+private final class WeakWebsiteDataStore {
+    weak var store: WKWebsiteDataStore?
+    init(_ store: WKWebsiteDataStore) { self.store = store }
+}
+
 // MARK: - Manager
 
 /// Optional SOCKS5 / HTTP CONNECT relay (e.g. Orbot's Tor port) for web content, using
@@ -77,30 +83,55 @@ final class ProxyRelayManager: ObservableObject {
     }
     /// Custom host / port (ignored by presets with a fixed endpoint).
     @Published var host: String {
-        didSet { persistAndApply { $0.set(host, forKey: Self.hostKey) } }
+        didSet {
+            guard !isUpdatingEndpoint else { return }
+            persistAndApply { $0.set(host, forKey: Self.hostKey) }
+        }
     }
     @Published var port: String {
-        didSet { persistAndApply { $0.set(port, forKey: Self.portKey) } }
+        didSet {
+            guard !isUpdatingEndpoint else { return }
+            persistAndApply { $0.set(port, forKey: Self.portKey) }
+        }
     }
+    /// Set while `updateEndpoint(host:port:)` writes both fields, so their `didSet`s don't persist twice.
+    private var isUpdatingEndpoint = false
     @Published var scope: ProxyRelayScope {
         didSet { persistAndApply { $0.set(scope.rawValue, forKey: Self.scopeKey) } }
     }
-    @Published var username: String {
-        didSet {
-            guard username != oldValue else { return }
-            KeychainHelper.set(username.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.usernameKeychainKey)
-            apply()
+    @Published private(set) var username: String
+    @Published private(set) var password: String
+
+    /// Saves the relay credentials to the Keychain and re-applies the relay once. The settings screen edits local
+    /// draft fields and calls this on submit / leave, instead of writing the Keychain on every keystroke.
+    func updateCredentials(username newUsername: String, password newPassword: String) {
+        let trimmed = newUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != username || newPassword != password else { return }
+        if trimmed != username {
+            username = trimmed
+            KeychainHelper.set(trimmed, forKey: Self.usernameKeychainKey)
         }
+        if newPassword != password {
+            password = newPassword
+            KeychainHelper.set(newPassword, forKey: Self.passwordKeychainKey)
+        }
+        apply()
     }
-    @Published var password: String {
-        didSet {
-            guard password != oldValue else { return }
-            KeychainHelper.set(password, forKey: Self.passwordKeychainKey)
-            apply()
+
+    /// Updates the custom host and port together, saving and re-applying the relay once.
+    func updateEndpoint(host newHost: String, port newPort: String) {
+        guard newHost != host || newPort != port else { return }
+        isUpdatingEndpoint = true
+        if newHost != host { host = newHost }
+        if newPort != port { port = newPort }
+        isUpdatingEndpoint = false
+        persistAndApply {
+            $0.set(host, forKey: Self.hostKey)
+            $0.set(port, forKey: Self.portKey)
         }
     }
 
-    private var didApplyOnce = false
+    private var dedicatedStores: [WeakWebsiteDataStore] = []
 
     private init() {
         let defaults = UserDefaults.standard
@@ -152,35 +183,51 @@ final class ProxyRelayManager: ObservableObject {
         Self.isSupported && isEnabled && validationError == nil
     }
 
-    // MARK: Applying
-
-    /// Applies the settings once, before the first page loads. Cheap to call repeatedly.
-    func ensureApplied() {
-        guard !didApplyOnce else { return }
-        didApplyOnce = true
-        apply()
+    /// True when a tab of this kind (Private / Disappearing, or regular) has its web traffic relayed, so native
+    /// fetches made on its behalf must not go out directly.
+    func covers(isPrivate: Bool) -> Bool {
+        isActive && (isPrivate || scope == .allTabs)
     }
 
-    /// Pushes the current settings to the default store and the shared Private store (if one exists).
+    // MARK: Applying
+
+    /// Pushes the current settings to the default store, the shared Private store and every live dedicated store
+    /// (Disappearing Tabs) if they exist.
     func apply() {
         guard #available(iOS 17.0, *) else { return }
-        didApplyOnce = true
         apply(to: .default(), isPrivate: false)
         if let privateStore = BrowserTab.existingSharedPrivateDataStore {
             apply(to: privateStore, isPrivate: true)
         }
+        dedicatedStores.removeAll { $0.store == nil }
+        for holder in dedicatedStores {
+            if let store = holder.store { apply(to: store, isPrivate: true) }
+        }
     }
 
-    /// Configures one store. Called by `BrowserTab` when it creates the shared Private store.
+    /// Configures one store. Called by `BrowserTab` when it creates a web view configuration.
     func configure(_ store: WKWebsiteDataStore, isPrivate: Bool) {
         guard #available(iOS 17.0, *) else { return }
         apply(to: store, isPrivate: isPrivate)
     }
 
+    /// Keeps a Disappearing Tab's dedicated store reachable for proxy changes while the tab lives.
+    func registerDedicatedStore(_ store: WKWebsiteDataStore) {
+        dedicatedStores.removeAll { $0.store == nil }
+        if !dedicatedStores.contains(where: { $0.store === store }) {
+            dedicatedStores.append(WeakWebsiteDataStore(store))
+        }
+        configure(store, isPrivate: true)
+    }
+
+    /// Drops a Disappearing Tab's store once its web view is released.
+    func unregisterDedicatedStore(_ store: WKWebsiteDataStore) {
+        dedicatedStores.removeAll { $0.store == nil || $0.store === store }
+    }
+
     @available(iOS 17.0, *)
     private func apply(to store: WKWebsiteDataStore, isPrivate: Bool) {
-        let covers = isPrivate || scope == .allTabs
-        guard isActive, covers, let config = makeConfiguration() else {
+        guard covers(isPrivate: isPrivate), let config = makeConfiguration() else {
             if !store.proxyConfigurations.isEmpty { store.proxyConfigurations = [] }
             return
         }
@@ -218,6 +265,13 @@ final class ProxyRelayManager: ObservableObject {
 /// Settings → Privacy → Proxy / Tor Relay.
 struct ProxyRelaySettingsView: View {
     @ObservedObject private var relay = ProxyRelayManager.shared
+    /// Local drafts: the TextFields edit these, and credentials/endpoint are written on submit or when leaving
+    /// the screen (binding straight to the manager wrote the Keychain/UserDefaults and re-applied on every keystroke).
+    @State private var hostDraft = ""
+    @State private var portDraft = ""
+    @State private var usernameDraft = ""
+    @State private var passwordDraft = ""
+    @State private var endpointCommitTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -232,6 +286,43 @@ struct ProxyRelaySettingsView: View {
             }
         }
         .navigationTitle("Proxy / Tor Relay")
+        .onAppear {
+            hostDraft = relay.host
+            portDraft = relay.port
+            usernameDraft = relay.username
+            passwordDraft = relay.password
+        }
+        .onDisappear {
+            endpointCommitTask?.cancel()
+            endpointCommitTask = nil
+            commitEndpoint()
+            saveCredentials()
+        }
+    }
+
+    private func saveCredentials() {
+        relay.updateCredentials(username: usernameDraft, password: passwordDraft)
+    }
+
+    /// Commits the host/port drafts after a short typing pause (each keystroke used to persist and re-apply).
+    private func scheduleEndpointCommit() {
+        endpointCommitTask?.cancel()
+        endpointCommitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            endpointCommitTask = nil
+            commitEndpoint()
+        }
+    }
+
+    private func flushEndpoint() {
+        endpointCommitTask?.cancel()
+        endpointCommitTask = nil
+        commitEndpoint()
+    }
+
+    private func commitEndpoint() {
+        relay.updateEndpoint(host: hostDraft, port: portDraft)
     }
 
     @ViewBuilder
@@ -256,18 +347,24 @@ struct ProxyRelaySettingsView: View {
                 LabeledValueRow(title: "Host", value: fixed.host)
                 LabeledValueRow(title: "Port", value: String(fixed.port))
             } else {
-                TextField("Host (e.g. 192.168.1.10)", text: $relay.host)
+                TextField("Host (e.g. 192.168.1.10)", text: $hostDraft)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
-                TextField("Port", text: $relay.port)
+                    .onChange(of: hostDraft) { _ in scheduleEndpointCommit() }
+                    .onSubmit { flushEndpoint() }
+                TextField("Port", text: $portDraft)
                     .keyboardType(.numberPad)
-                TextField("Username (optional)", text: $relay.username)
+                    .onChange(of: portDraft) { _ in scheduleEndpointCommit() }
+                    .onSubmit { flushEndpoint() }
+                TextField("Username (optional)", text: $usernameDraft)
                     .textContentType(.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
-                SecureField("Password (optional)", text: $relay.password)
+                    .onSubmit { saveCredentials() }
+                SecureField("Password (optional)", text: $passwordDraft)
                     .textContentType(.password)
+                    .onSubmit { saveCredentials() }
             }
         } header: {
             Text("Relay")

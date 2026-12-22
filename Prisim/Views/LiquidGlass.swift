@@ -186,6 +186,9 @@ private struct MaterialGlassFallback<S: InsettableShape>: ViewModifier {
                         shape.fill(tint.opacity(0.92))
                     } else if tintOpacity > 0 {
                         shape.fill(washColor.opacity(min(tintOpacity, 0.6)))
+                    } else {
+                        // Default: a light see-through tint matching the native Liquid Glass (dark / white).
+                        shape.fill(dark ? Color.black.opacity(0.18) : Color.white.opacity(0.22))
                     }
                 }
                 // No `.shadow` here: a blurred shadow behind a live material forces an extra offscreen render
@@ -291,6 +294,8 @@ final class FaviconStore: ObservableObject {
     private var inFlight = Set<String>()
     private var failed = Set<String>()
     private var memoryWarningObserver: NSObjectProtocol?
+    /// Bumped by Clear Browsing Data / Forget This Site, so a load already in flight doesn't store its icon back.
+    private var clearGeneration = 0
 
     /// ~130 KB per decoded 180px icon: 120 icons stay well under 16 MB. Evicted icons reload from the disk cache.
     private static let maxCachedIcons = 120
@@ -340,13 +345,14 @@ final class FaviconStore: ObservableObject {
               let host = url.host, let key = Self.key(for: urlString),
               icons[key] == nil, !inFlight.contains(key), !failed.contains(key) else { return }
         inFlight.insert(key)
-        let fileURL = Self.diskDirectory?.appendingPathComponent(key.replacingOccurrences(of: "/", with: "_") + ".png")
+        let fileURL = Self.diskDirectory?.appendingPathComponent(Self.fileName(for: key))
+        let generation = clearGeneration
         Task { @MainActor in
             defer { inFlight.remove(key) }
             // Disk read, decode, downscale and PNG encode all run off the main thread (a Start Page or tab overview
             // full of tiles used to read and decode every cached icon synchronously on the main actor).
             if let fileURL, let cached = await Self.offMain({ Self.readCached(fileURL) }) {
-                store(cached, for: key)
+                if generation == clearGeneration { store(cached, for: key) }
                 return
             }
             let candidates = ["https://\(host)/apple-touch-icon.png", "https://\(host)/favicon.ico"]
@@ -356,6 +362,8 @@ final class FaviconStore: ObservableObject {
                 guard let request = Self.iconRequest(candidate),
                       let data = try? await Self.downloadIcon(request),
                       let image = await Self.offMain({ Self.decoded(data) }) else { continue }
+                // Browsing data was cleared while this icon loaded: it isn't stored (or written) again.
+                guard generation == clearGeneration else { return }
                 store(image, for: key)
                 if persist, let fileURL {
                     Task.detached(priority: .utility) {
@@ -367,9 +375,77 @@ final class FaviconStore: ObservableObject {
                 }
                 return
             }
+            guard generation == clearGeneration else { return }
             if failed.count >= 256 { failed.removeAll() }
             failed.insert(key)
         }
+    }
+
+    private nonisolated static func fileName(for key: String) -> String {
+        key.replacingOccurrences(of: "/", with: "_") + ".png"
+    }
+
+    /// Clear Browsing Data (All Time): every icon in memory and on disk. Visible tiles show their monogram until
+    /// they reappear and load again.
+    func removeAll() {
+        clearGeneration += 1
+        icons = [:]
+        iconOrder = []
+        failed.removeAll()
+        guard let dir = Self.diskDirectory else { return }
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    /// Clear Browsing Data for a time range: icons cached on disk since `cutoff`, plus in-memory icons that have no
+    /// disk copy (Private / unsaved, so their age is unknown). Older cached icons are kept.
+    func removeAll(since cutoff: Date) {
+        clearGeneration += 1
+        failed.removeAll()
+        guard let dir = Self.diskDirectory else {
+            icons = [:]
+            iconOrder = []
+            return
+        }
+        Task { @MainActor in
+            let kept: Set<String> = await Self.offMain {
+                let fm = FileManager.default
+                guard let files = try? fm.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+                var kept = Set<String>()
+                for file in files {
+                    let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    if let modified, modified < cutoff {
+                        kept.insert(file.lastPathComponent)
+                    } else {
+                        try? fm.removeItem(at: file)
+                    }
+                }
+                return kept
+            }
+            dropIcons { !kept.contains(Self.fileName(for: $0)) }
+        }
+    }
+
+    /// Forget This Site: the icons of `site` and its subdomains, in memory and on disk.
+    func removeIcons(belongingTo site: String) {
+        clearGeneration += 1
+        failed = failed.filter { !SiteDataForgetter.domain($0, belongsTo: site) }
+        dropIcons { SiteDataForgetter.domain($0, belongsTo: site) }
+        guard let dir = Self.diskDirectory else { return }
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            for file in files where SiteDataForgetter.domain(file.deletingPathExtension().lastPathComponent, belongsTo: site) {
+                try? fm.removeItem(at: file)
+            }
+        }
+    }
+
+    private func dropIcons(where shouldDrop: (String) -> Bool) {
+        let dropped = Set(icons.keys.filter(shouldDrop))
+        guard !dropped.isEmpty else { return }
+        for key in dropped { icons.removeValue(forKey: key) }
+        iconOrder.removeAll { dropped.contains($0) }
     }
 
     /// Icons are drawn at most 62pt; anything bigger (512px touch icons are common) is redrawn at 180px so the
@@ -390,7 +466,7 @@ final class FaviconStore: ObservableObject {
 
     /// Decodes `data` (rejecting icons under 16px), downscaled to `maxPixelSize` and ready for display.
     private nonisolated static func decoded(_ data: Data) -> UIImage? {
-        guard data.count <= 2_097_152,
+        guard data.count <= maxIconBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -401,17 +477,88 @@ final class FaviconStore: ObservableObject {
         return UIImage(cgImage: image)
     }
 
+    private nonisolated static let maxIconBytes = 2_097_152
+
+    /// Collects the body in the chunks URLSession delivers (the old `AsyncBytes` loop appended one byte per
+    /// iteration). Refused as soon as the status isn't 200, the declared length or the bytes received pass the cap.
     private nonisolated static func downloadIcon(_ request: URLRequest) async throws -> Data? {
-        let (bytes, response) = try await PrivacyNetwork.session.bytes(for: request)
-        defer { bytes.task.cancel() }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              response.expectedContentLength <= 2_097_152 else { return nil }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < 2_097_152 else { return nil }
-            data.append(byte)
+        let loader = CappedDataLoader(cap: maxIconBytes)
+        let task = PrivacyNetwork.session.dataTask(with: request)
+        task.delegate = loader
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                loader.start(task, continuation: continuation)
+            }
+        } onCancel: {
+            task.cancel()
         }
-        return data
+    }
+
+    /// Per-task delegate for `downloadIcon` (callbacks arrive on the session's serial delegate queue).
+    private final class CappedDataLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let cap: Int
+        private let lock = NSLock()
+        private var data = Data()
+        private var refused = false
+        private var continuation: CheckedContinuation<Data?, Error>?
+
+        init(cap: Int) { self.cap = cap }
+
+        func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data?, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+            task.resume()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= Int64(cap) else {
+                refuse(dataTask)
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > 0 {
+                lock.lock()
+                data.reserveCapacity(Int(response.expectedContentLength))
+                lock.unlock()
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            lock.lock()
+            let overCap = data.count + chunk.count > cap
+            if !overCap { data.append(chunk) }
+            lock.unlock()
+            if overCap { refuse(dataTask) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            let continuation = self.continuation
+            self.continuation = nil
+            let wasRefused = refused
+            let result = wasRefused ? nil : data
+            lock.unlock()
+            if let error, !wasRefused {
+                continuation?.resume(throwing: error)
+            } else {
+                continuation?.resume(returning: result)
+            }
+        }
+
+        private func refuse(_ task: URLSessionTask) {
+            lock.lock()
+            refused = true
+            data = Data()
+            lock.unlock()
+            task.cancel()
+        }
     }
 
     private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
@@ -426,6 +573,7 @@ struct SiteIconView: View {
     var size: CGFloat = 16
     var cornerRadius: CGFloat? = nil
     var isPrivate: Bool = false
+    var isDisappearing: Bool = false
     /// This tile's own icon. The view subscribes to the store's `$icons` but only re-renders when *its* icon
     /// changes: observing the whole store re-rendered every visible tile for every icon that finished loading
     /// (O(tiles × loads) on a Start Page or tab overview full of sites).
@@ -487,8 +635,8 @@ struct SiteIconView: View {
         .onReceive(iconPublisher) { newIcon in
             if newIcon !== icon { icon = newIcon }
         }
-        .onAppear { store.load(for: urlString, persist: !isPrivate) }
-        .onChange(of: urlString) { store.load(for: $0, persist: !isPrivate) }
+        .onAppear { store.load(for: urlString, persist: !isPrivate && !isDisappearing) }
+        .onChange(of: urlString) { store.load(for: $0, persist: !isPrivate && !isDisappearing) }
         .accessibilityHidden(true)
     }
 }
@@ -501,7 +649,9 @@ struct SiteIconView: View {
 @MainActor
 final class PrivacyReportStore: ObservableObject {
     static let shared = PrivacyReportStore()
-    private static let storageKey = "ag_privacyReport_v1"
+    private nonisolated static let storageKey = "ag_privacyReport_v1"
+    /// Serial queue for loading and saving, so writes land in the order they were scheduled.
+    private nonisolated static let persistenceQueue = DispatchQueue(label: "com.alzaden.prisim.privacy-report", qos: .utility)
 
     struct Day: Codable {
         var count: Int = 0
@@ -510,6 +660,9 @@ final class PrivacyReportStore: ObservableObject {
 
     @Published private(set) var days: [String: Day] = [:]
     private var saveWork: DispatchWorkItem?
+    private var isLoaded = false
+    private var resetBeforeLoad = false
+    private var cutoffBeforeLoad: String?
 
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
@@ -520,11 +673,38 @@ final class PrivacyReportStore: ObservableObject {
     }()
 
     private init() {
-        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([String: Day].self, from: data) {
-            days = decoded
+        let cutoffKey = Self.cutoffKey(daysAgo: 30)
+        let storageKey = Self.storageKey
+        Self.persistenceQueue.async { [weak self] in
+            var loaded: [String: Day] = [:]
+            if let data = UserDefaults.standard.data(forKey: storageKey),
+               let decoded = try? JSONDecoder().decode([String: Day].self, from: data) {
+                loaded = decoded.filter { $0.key >= cutoffKey }
+            }
+            Task { @MainActor [weak self] in self?.mergeLoaded(loaded) }
         }
-        prune()
+    }
+
+    /// Publishes the disk copy, merging anything recorded while it was loading (never drops new counts or hosts).
+    private func mergeLoaded(_ loaded: [String: Day]) {
+        isLoaded = true
+        var merged = loaded
+        if resetBeforeLoad {
+            merged = [:]
+        } else if let cutoffKey = cutoffBeforeLoad {
+            merged = merged.filter { $0.key < cutoffKey }
+        }
+        let hadLocalChanges = !days.isEmpty || resetBeforeLoad || cutoffBeforeLoad != nil
+        for (key, local) in days {
+            var day = merged[key] ?? Day()
+            day.count += local.count
+            local.hosts.forEach { day.hosts[$0.key, default: 0] += $0.value }
+            merged[key] = day
+        }
+        days = merged
+        resetBeforeLoad = false
+        cutoffBeforeLoad = nil
+        if hadLocalChanges { scheduleSave() }
     }
 
     func record(count: Int, hosts: [String], isPrivate: Bool) {
@@ -557,6 +737,10 @@ final class PrivacyReportStore: ObservableObject {
     }
 
     func reset() {
+        if !isLoaded {
+            resetBeforeLoad = true
+            cutoffBeforeLoad = nil
+        }
         days = [:]
         scheduleSave()
     }
@@ -565,26 +749,79 @@ final class PrivacyReportStore: ObservableObject {
     /// The tracker hosts tallied per day hint at the sites visited, so they go with the history.
     func removeData(since cutoff: Date) {
         let cutoffKey = Self.formatter.string(from: cutoff)
+        if !isLoaded {
+            cutoffBeforeLoad = min(cutoffBeforeLoad ?? cutoffKey, cutoffKey)
+        }
         let kept = days.filter { $0.key < cutoffKey }
         guard kept.count != days.count else { return }
         days = kept
         scheduleSave()
     }
 
-    private func prune() {
+    private static func cutoffKey(daysAgo: Int) -> String {
         let cal = Calendar(identifier: .gregorian)
-        guard let cutoff = cal.date(byAdding: .day, value: -30, to: Date()) else { return }
-        let cutoffKey = Self.formatter.string(from: cutoff)
-        days = days.filter { $0.key >= cutoffKey }
+        guard let cutoff = cal.date(byAdding: .day, value: -daysAgo, to: Date()) else { return "" }
+        return formatter.string(from: cutoff)
     }
 
     private func scheduleSave() {
         saveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let data = try? JSONEncoder().encode(self.days) else { return }
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+            guard let self else { return }
+            // Snapshot on main; encode + write run in order on the serial queue so the newest snapshot wins.
+            let snapshot = self.days
+            Self.persistenceQueue.async {
+                guard let data = try? JSONEncoder().encode(snapshot) else { return }
+                UserDefaults.standard.set(data, forKey: Self.storageKey)
+            }
         }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+}
+
+// MARK: - Haptics
+
+/// Native, Safari-like haptic feedback with cached UIKit generators (iOS 15+; never `.sensoryFeedback`).
+/// Generators are built once on first use. They aren't re-`prepare()`d after each fire (that kept the Taptic Engine
+/// powered for seconds after every tap); a drag that is about to commit warms it with `prepareImpact()`. A short coalescing window drops a second haptic that lands within 50 ms of the
+/// previous one (e.g. a tap that both selects and dismisses), so nothing ever buzzes twice for one action.
+/// Call only on committed state changes / threshold crossings, never per drag or scroll frame. UIKit generators
+/// already honour Settings → Sounds & Haptics → System Haptics.
+@MainActor
+enum Haptics {
+    private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private static let rigidImpact = UIImpactFeedbackGenerator(style: .rigid)
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+    private static let notificationGenerator = UINotificationFeedbackGenerator()
+
+    private static var lastFire: CFTimeInterval = 0
+    private static let coalesceInterval: CFTimeInterval = 0.05
+
+    /// Light tap: navigation buttons, opening sheets/menus, selecting a tab or favorite, sending a prompt.
+    static func light() { fire { lightImpact.impactOccurred() } }
+    /// Medium thump: a gesture commits (pull-up to Tabs, new tab past the last one), stopping a run, a destructive confirm.
+    static func medium() { fire { mediumImpact.impactOccurred() } }
+    /// Crisp click: closing a tab (X or swipe past the close threshold).
+    static func rigid() { fire { rigidImpact.impactOccurred() } }
+    /// Detent tick: switching spaces/segments, toggles and picker chips.
+    static func selection() { fire { selectionGenerator.selectionChanged() } }
+    /// Outcome: success / warning / error.
+    static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        fire { notificationGenerator.notificationOccurred(type) }
+    }
+    static func success() { notify(.success) }
+    static func warning() { notify(.warning) }
+    static func error() { notify(.error) }
+
+    /// Warm the engine ahead of a likely haptic (e.g. as a drag begins) so the commit fires with zero latency.
+    static func prepareImpact() { mediumImpact.prepare(); selectionGenerator.prepare() }
+
+    private static func fire(_ body: () -> Void) {
+        let now = CACurrentMediaTime()
+        guard now - lastFire >= coalesceInterval else { return }
+        lastFire = now
+        body()
     }
 }

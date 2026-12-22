@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import UIKit
 
 /// Handles hands-free and push-to-talk voice input using Apple's SFSpeechRecognizer and AVAudioEngine.
 @MainActor
@@ -19,6 +20,21 @@ final class SpeechRecognizerManager: ObservableObject {
     /// and Background Keep-Alive found a category it had to replace.
     private var savedAudioSession: (category: AVAudioSession.Category, mode: AVAudioSession.Mode,
                                     options: AVAudioSession.CategoryOptions)?
+    /// Bumped by every start and stop. A start that finished its permission prompts after a stop (push-to-talk
+    /// released early) bails out, and a cancelled task's late error/final callback can't stop the newer session.
+    private var sessionGeneration = 0
+    /// Lives as long as the manager (owned by `BrowserView` for the app's lifetime); the block holds `self` weakly.
+    private var backgroundObserver: NSObjectProtocol?
+
+    init() {
+        // The app has the `audio` background mode, so the mic tap would keep recording after the app leaves the
+        // screen. Voice input never continues in the background.
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopRecording() }
+        }
+    }
 
     func toggleRecording(onTranscriptUpdate: @escaping (String) -> Void) {
         if isRecording {
@@ -32,14 +48,18 @@ final class SpeechRecognizerManager: ObservableObject {
 
     func startRecording(onTranscriptUpdate: @escaping (String) -> Void) async {
         errorMessage = nil
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
 
         let speechAuthorized = await requestSpeechPermission()
+        guard generation == sessionGeneration else { return }
         guard speechAuthorized else {
             errorMessage = "Speech recognition permission denied. Enable it in Settings."
             return
         }
 
         let micAuthorized = await requestMicrophonePermission()
+        guard generation == sessionGeneration else { return }
         guard micAuthorized else {
             errorMessage = "Microphone permission denied. Enable it in Settings."
             return
@@ -50,7 +70,7 @@ final class SpeechRecognizerManager: ObservableObject {
             return
         }
 
-        stopRecording()
+        tearDown()
         isStoppingIntentionally = false
 
         do {
@@ -89,7 +109,8 @@ final class SpeechRecognizerManager: ObservableObject {
 
             recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
-                    guard let self else { return }
+                    // A callback from a task this manager already cancelled (stop, or a newer start) is stale.
+                    guard let self, generation == self.sessionGeneration else { return }
                     if let result {
                         let text = result.bestTranscription.formattedString
                         self.transcript = text
@@ -118,9 +139,18 @@ final class SpeechRecognizerManager: ObservableObject {
     }
 
     func stopRecording() {
+        sessionGeneration &+= 1
+        tearDown()
+    }
+
+    /// Releases the mic, tap, request and task, and hands back the audio session (without invalidating a start).
+    private func tearDown() {
         isStoppingIntentionally = true
         if audioEngine.isRunning {
             audioEngine.stop()
+        }
+        // Also after a failed `audioEngine.start()`, whose tap was installed but never removed.
+        if recognitionRequest != nil {
             audioEngine.inputNode.removeTap(onBus: 0)
         }
         recognitionRequest?.endAudio()

@@ -12,6 +12,8 @@ struct UserscriptsView: View {
     @State private var installURLText = ""
     @State private var isInstalling = false
     @State private var installError: String?
+    /// The in-flight URL install; cancelled when the sheet goes away so a cancelled install never adds the script.
+    @State private var installTask: Task<Void, Never>?
 
     var body: some View {
         OptionalNavigationStack(embedded: embedded) {
@@ -41,7 +43,9 @@ struct UserscriptsView: View {
                             if let scriptBinding = binding(for: script.id) {
                                 HStack(spacing: 12) {
                                     NavigationLink {
-                                        UserscriptEditorView(script: scriptBinding)
+                                        UserscriptEditorView(script: scriptBinding) {
+                                            userscriptManager.flushPendingSave()
+                                        }
                                     } label: {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(script.name)
@@ -102,24 +106,36 @@ struct UserscriptsView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("Cancel") { showInstallURLSheet = false }
+                            Button("Cancel") {
+                                cancelInstall()
+                                showInstallURLSheet = false
+                            }
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             if isInstalling {
                                 ProgressView()
                             } else {
                                 Button("Install") {
-                                    Task {
-                                        isInstalling = true
-                                        installError = nil
+                                    guard installTask == nil else { return }
+                                    isInstalling = true
+                                    installError = nil
+                                    let rawURL = installURLText
+                                    installTask = Task {
                                         do {
-                                            _ = try await userscriptManager.installFromURL(installURLText)
+                                            _ = try await userscriptManager.installFromURL(rawURL)
                                             installURLText = ""
                                             showInstallURLSheet = false
+                                        } catch is CancellationError {
+                                            // Cancelled by the user: nothing to report.
                                         } catch {
-                                            installError = error.localizedDescription
+                                            if !Task.isCancelled { installError = error.localizedDescription }
                                         }
-                                        isInstalling = false
+                                        // A cancelled task's state was already reset by `cancelInstall()` (and a
+                                        // newer install may own it now).
+                                        if !Task.isCancelled {
+                                            isInstalling = false
+                                            installTask = nil
+                                        }
                                     }
                                 }
                                 .disabled(installURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -127,13 +143,22 @@ struct UserscriptsView: View {
                         }
                     }
                 }
+                // Swipe-to-dismiss skips the Cancel button.
+                .onDisappear { cancelInstall() }
             }
             .sheet(isPresented: $showNewScriptSheet) {
                 NewUserscriptSheet { name, match, runAt, code in
                     userscriptManager.addCustomScript(name: name, matchPattern: match, runAt: runAt, code: code)
                 }
             }
+            .onDisappear { userscriptManager.flushPendingSave() }
         }
+    }
+
+    private func cancelInstall() {
+        installTask?.cancel()
+        installTask = nil
+        isInstalling = false
     }
 
     private func binding(for id: UUID) -> Binding<UserscriptItem>? {
@@ -156,6 +181,7 @@ struct UserscriptsView: View {
 
 private struct UserscriptEditorView: View {
     @Binding var script: UserscriptItem
+    var onDismiss: () -> Void = {}
 
     var body: some View {
         Form {
@@ -179,6 +205,7 @@ private struct UserscriptEditorView: View {
         }
         .navigationTitle(script.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { onDismiss() }
     }
 }
 

@@ -15,8 +15,10 @@ struct TopBarView: View {
     @ObservedObject var tab: BrowserTab
     /// For the Tabs button's long-press menu (spaces, Tab Groups, close / move / new tab).
     let tabManager: BrowserTabManager
-    @ObservedObject var bookmarksManager: BookmarksManager
-    @ObservedObject var historyManager: HistoryManager
+    /// Non-observed: autocomplete reads them, and the menu subviews observe them themselves, so bookmark / history
+    /// changes no longer re-render the whole bar.
+    let bookmarksManager: BookmarksManager
+    let historyManager: HistoryManager
 
     let tabCount: Int
     let isAgentActive: Bool
@@ -36,8 +38,9 @@ struct TopBarView: View {
     let onTranslate: (String) -> Void
     var onNewTab: () -> Void = {}
     var onNewPrivateTab: () -> Void = {}
+    var onNewDisappearingTab: () -> Void = {}
     var onCloseTab: () -> Void = {}
-    /// Opens the WebExtensions manager (Site & Privacy menu).
+    /// Opens the WebExtensions manager (Page Tools → Tools & Extensions menu).
     var onOpenExtensions: () -> Void = {}
     var onOpenTaskManager: () -> Void = {}
     /// Bottom glass bar only: Hide Toolbar on Scroll shrank it to Safari's compact domain pill.
@@ -52,7 +55,7 @@ struct TopBarView: View {
     var onTabSwipeEnded: (CGFloat, CGFloat) -> Void = { _, _ in }
     /// Bottom glass bar only: the live tab-switch swipe the capsule follows (observed by the capsule's offset alone).
     var tabSwipeState: TabSwipeState? = nil
-    /// Page Tools → Hide Distracting Items.
+    /// Site & Security → Hide Distracting Items.
     var onHideDistractingItems: () -> Void = {}
     /// Toolbar / Bookmarks menu → Reading List.
     var onOpenReadingList: () -> Void = {}
@@ -67,6 +70,7 @@ struct TopBarView: View {
     var onToggleSplitView: (() -> Void)? = nil
 
     @AppStorage("ag_aiEnabled") private var aiEnabled = true
+    @AppStorage(AIPrivacyGate.disableAIInPrivateTabsKey) private var disableAIInPrivateTabs = true
     @AppStorage(BrowsingPrefs.showFullURLsKey) private var showFullURLs = false
     @AppStorage(BrowsingPrefs.splitViewEnabledKey) private var splitViewEnabled = BrowsingPrefs.defaultSplitViewEnabled
     @AppStorage(BrowsingPrefs.showUnicodeDomainsKey) private var showUnicodeDomains = false
@@ -78,9 +82,6 @@ struct TopBarView: View {
     @AppStorage(AutocompletePrefs.openTabsKey) private var autocompleteOpenTabs = AutocompletePrefs.openTabsDefault
     @AppStorage(PageTranslationBridge.autoTranslateKey) private var autoTranslatePages = PageTranslationBridge.autoTranslateDefault
     @AppStorage(PageTranslationBridge.targetLanguageKey) private var translateTargetLanguage = PageTranslationBridge.defaultTargetLanguageCode
-    @ObservedObject private var readingList = ReadingListManager.shared
-    /// Website Dark Mode per-site toggle in the page menu (re-renders the menu when a site's choice changes).
-    @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
 
     @State private var urlInput: String = ""
     /// "Forget This Site" (page menu) waiting for confirmation.
@@ -94,9 +95,19 @@ struct TopBarView: View {
     /// True while a drag on the address capsule is in progress (resets itself if the system cancels the gesture).
     /// The capsule's inner buttons stop hit-testing while it's set, so a tab swipe never opens the keyboard,
     /// the page menu or Spark.
+    /// Only set once the finger has really travelled (`capsuleDragSlop`), so a slightly sloppy tap on a capsule
+    /// button is never eaten now that the drag itself starts at 6 pt.
     @GestureState private var isCapsuleDragging = false
+    /// True for any capsule drag, however short; its reset (end *or* system cancel) cleans up lift / tab swipe.
+    @GestureState private var isCapsuleGestureActive = false
     /// Taps that land right after a capsule drag (the finger lifting inside a button that slid under it) are ignored.
     @State private var suppressCapsuleTapsUntil = Date.distantPast
+    /// Live pull-up feedback: the capsule rises with the finger until the tab overview opens.
+    @State private var capsuleLift: CGFloat = 0
+    /// Latched once the pull-up opened the tab overview, so it fires only once per drag.
+    @State private var didOpenSwitcherThisDrag = false
+    private static let capsuleDragSlop: CGFloat = 10
+    private static let pullUpOpenDistance: CGFloat = 28
     /// Drives both the editing UI and the text field's first-responder state. (Previously a `@FocusState`
     /// gated the field's own existence, so setting it from the pill never focused anything.)
     /// Owned by `BrowserView`, whose bottom layout decides from it whether the bar rides the keyboard.
@@ -131,10 +142,11 @@ struct TopBarView: View {
     @State private var remoteSuggestions: [AddressSuggestion] = []
     @State private var suggestionTask: Task<Void, Never>?
 
-    /// Local rows, then search suggestions (capped so the list never covers the whole page).
+    /// Local rows, then search suggestions, capped so the list never covers the whole page.
     private var displayedSuggestions: [AddressSuggestion] {
-        guard !remoteSuggestions.isEmpty else { return autocompleteSuggestions }
-        return autocompleteSuggestions + remoteSuggestions.prefix(max(3, 8 - autocompleteSuggestions.count))
+        guard !remoteSuggestions.isEmpty else { return Array(autocompleteSuggestions.prefix(8)) }
+        let remoteAllowance = max(0, 8 - autocompleteSuggestions.count)
+        return Array((autocompleteSuggestions + remoteSuggestions.prefix(remoteAllowance)).prefix(8))
     }
 
     private func refreshSuggestions() {
@@ -354,6 +366,11 @@ struct TopBarView: View {
                     HStack(spacing: 10) {
                         backCircle
                             .liquidGlassID("leading", in: glassNamespace)
+                        if tab.canGoForward {
+                            forwardCircle
+                                .liquidGlassID("forward", in: glassNamespace)
+                                .transition(.scale.combined(with: .opacity))
+                        }
                         addressCapsule
                             .liquidGlassID("address", in: glassNamespace)
                         tabsCircle
@@ -367,6 +384,7 @@ struct TopBarView: View {
         .animation(Self.morph, value: isCollapsed)
         .animation(Self.morph, value: isURLFocused)
         .animation(Self.morph, value: hasCustomToolbar)
+        .animation(Self.morph, value: tab.canGoForward)
         .animation(.easeInOut(duration: 0.2), value: displayedSuggestions)
         .onAppear { urlInput = tab.urlString }
         .onChange(of: tab.urlString) { newValue in
@@ -399,8 +417,13 @@ struct TopBarView: View {
     }
 
     private var backCircle: some View {
-        glassCircleButton("chevron.backward", label: "Back", enabled: tab.canGoBack) { tab.goBack() }
+        glassCircleButton("chevron.backward", label: "Back", enabled: tab.canGoBackOrToOpener) { Haptics.light(); tab.goBack() }
             .contextMenu { backHistoryMenu }
+    }
+
+    private var forwardCircle: some View {
+        glassCircleButton("chevron.forward", label: "Forward", enabled: tab.canGoForward) { Haptics.light(); tab.goForward() }
+            .contextMenu { forwardHistoryMenu }
     }
 
     /// Long-press on Back: recent pages in this tab, like Safari.
@@ -445,7 +468,18 @@ struct TopBarView: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    if tab.isPrivate {
+                    if tab.isDisappearing {
+                        HStack(spacing: 3) {
+                            Image(systemName: "flame.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Temp")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange))
+                    } else if tab.isPrivate {
                         Image(systemName: "hand.raised.fill")
                             .font(.system(size: 12, weight: .semibold))
                     } else if isSecure {
@@ -469,7 +503,7 @@ struct TopBarView: View {
             .allowsHitTesting(!isCapsuleDragging)
             .accessibilityLabel(tab.urlString.isEmpty ? "Search or enter website name" : "Address, \(displayHost)")
 
-            if part != .duoTopBar && !tab.urlString.isEmpty && !tab.showsFavoritesPage && (tab.translatedLanguage != nil || tab.detectedForeignLanguage != nil) {
+            if part != .duoTopBar && !tab.urlString.isEmpty && !tab.showsFavoritesPage && !isAITranslationBlocked && (tab.translatedLanguage != nil || tab.detectedForeignLanguage != nil) {
                 translateIndicatorButton
                     .allowsHitTesting(!isCapsuleDragging)
             }
@@ -480,7 +514,7 @@ struct TopBarView: View {
             }
 
             if !tab.urlString.isEmpty && (part == .duoTopBar || (!hasCustomToolbar && toolbarActions.contains(.reload))) {
-                Button { capsuleTap { tab.reloadOrStop() } } label: {
+                Button { capsuleTap { Haptics.light(); tab.reloadOrStop() } } label: {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.primary)
@@ -506,29 +540,71 @@ struct TopBarView: View {
                 .clipShape(Capsule())
         }
         .liquidGlass(.capsule)
-        // Follows a tab-switch swipe (the page slides with it in `BrowserView`).
-        .modifier(TabSwipeCapsuleOffset(state: tabSwipeState ?? .resting))
+        .overlay {
+            if tab.isDisappearing {
+                Capsule()
+                    .strokeBorder(Color.orange.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
         // Safari gestures on the address bar: drag sideways to slide between tabs (live, rubber-banded at the ends),
         // swipe up for the tab overview. Global space, since the capsule itself moves with the finger.
         .simultaneousGesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                .updating($isCapsuleDragging) { _, dragging, _ in dragging = true }
+            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .updating($isCapsuleGestureActive) { _, active, _ in active = true }
+                .updating($isCapsuleDragging) { value, dragging, _ in
+                    dragging = dragging || max(abs(value.translation.width), abs(value.translation.height)) >= Self.capsuleDragSlop
+                }
                 .onChanged { value in
-                    if capsuleDragIsHorizontal == nil {
-                        let dx = abs(value.translation.width), dy = abs(value.translation.height)
-                        capsuleDragIsHorizontal = dx > dy * 1.2
+                    let dx = value.translation.width, dy = value.translation.height
+                    // Decide the axis after a few points so a 6 pt wobble doesn't lock the wrong direction.
+                    if capsuleDragIsHorizontal == nil, max(abs(dx), abs(dy)) >= 8 {
+                        capsuleDragIsHorizontal = abs(dx) > abs(dy) * 1.2
+                        // Axis is latched once per drag: warm the Taptic Engine so the commit haptic has no lag.
+                        Haptics.prepareImpact()
+                        if capsuleDragIsHorizontal == true, capsuleLift != 0 { capsuleLift = 0 }
                     }
-                    if capsuleDragIsHorizontal == true { onTabSwipeChanged(value.translation.width) }
+                    if capsuleDragIsHorizontal == true {
+                        onTabSwipeChanged(dx)
+                        return
+                    }
+                    guard !didOpenSwitcherThisDrag else { return }
+                    // Pull up: open the tab overview the moment the threshold is crossed, not on finger lift.
+                    if dy < -Self.pullUpOpenDistance, abs(dy) > abs(dx) * 1.25 {
+                        didOpenSwitcherThisDrag = true
+                        // Fires once per drag (latched by `didOpenSwitcherThisDrag`), as the threshold is crossed.
+                        Haptics.medium()
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { capsuleLift = 0 }
+                        onOpenTabSwitcher()
+                        return
+                    }
+                    // Live lift: the capsule follows the finger up (half speed), never down.
+                    let lift = (dy < 0 && abs(dy) > abs(dx)) ? max(dy * 0.5, -Self.pullUpOpenDistance * 0.5) : 0
+                    if abs(lift - capsuleLift) >= 0.5 { capsuleLift = lift }
                 }
                 .onEnded { value in
-                    suppressCapsuleTapsUntil = Date().addingTimeInterval(0.35)
-                    let horizontal = capsuleDragIsHorizontal
-                    capsuleDragIsHorizontal = nil
                     let dx = value.translation.width, dy = value.translation.height
+                    // Only a real drag holds off taps, and only briefly.
+                    if max(abs(dx), abs(dy)) >= Self.capsuleDragSlop {
+                        suppressCapsuleTapsUntil = Date().addingTimeInterval(0.15)
+                    }
+                    let horizontal = capsuleDragIsHorizontal
+                    let alreadyOpened = didOpenSwitcherThisDrag
+                    capsuleDragIsHorizontal = nil
+                    didOpenSwitcherThisDrag = false
+                    if capsuleLift != 0 {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { capsuleLift = 0 }
+                    }
                     if horizontal == true {
                         onTabSwipeEnded(dx, value.predictedEndTranslation.width)
-                    } else if dy < -40, abs(dy) > abs(dx) * 1.5 {
-                        onOpenTabSwitcher()
+                    } else if !alreadyOpened {
+                        // A quick flick can lift off before `onChanged` sees the threshold.
+                        let pulled = dy < -Self.pullUpOpenDistance && abs(dy) > abs(dx) * 1.25
+                        let flicked = value.predictedEndTranslation.height < -140 && dy < -12 && abs(dy) > abs(dx) * 1.25
+                        if pulled || flicked {
+                            Haptics.medium()
+                            onOpenTabSwitcher()
+                        }
                     }
                 }
         )
@@ -538,9 +614,16 @@ struct TopBarView: View {
                 suppressCapsuleTapsUntil = .distantFuture
                 return
             }
-            suppressCapsuleTapsUntil = Date().addingTimeInterval(0.35)
+            suppressCapsuleTapsUntil = Date().addingTimeInterval(0.15)
+        }
+        .onChange(of: isCapsuleGestureActive) { active in
+            guard !active else { return }
             // The system cancelled the drag (no `onEnded`): snap the capsule and page back.
             DispatchQueue.main.async {
+                didOpenSwitcherThisDrag = false
+                if capsuleLift != 0 {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { capsuleLift = 0 }
+                }
                 if capsuleDragIsHorizontal != nil {
                     let wasHorizontal = capsuleDragIsHorizontal == true
                     capsuleDragIsHorizontal = nil
@@ -548,6 +631,9 @@ struct TopBarView: View {
                 }
             }
         }
+        // Pull-up feedback: rises with the finger and swells a touch.
+        .offset(y: capsuleLift)
+        .scaleEffect(1 + min(abs(capsuleLift), 14) * 0.0025)
     }
 
     /// Runs a capsule button's action only for a clean tap, never at the end of a swipe across the capsule.
@@ -574,6 +660,11 @@ struct TopBarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Spark AI")
         .accessibilityIdentifier("SparkleButton")
+    }
+
+    /// Translate actions obey "Allow AI in Private Tabs": hidden in Private tabs when AI is disabled there.
+    private var isAITranslationBlocked: Bool {
+        AIPrivacyGate.blocksAI(isPrivate: tab.isPrivate, aiDisabledInPrivateTabs: disableAIInPrivateTabs)
     }
 
     /// Subtle translate indicator shown in the address capsule whenever a webpage is loaded.
@@ -623,6 +714,10 @@ struct TopBarView: View {
                     } else {
                         HStack(spacing: 10) {
                             backCircle
+                            if tab.canGoForward {
+                                forwardCircle
+                                    .transition(.scale.combined(with: .opacity))
+                            }
                             glassCircleButton("book", label: "Bookmarks") {
                                 onOpenBookmarks()
                             }
@@ -648,6 +743,7 @@ struct TopBarView: View {
                                 .contextMenu {
                                     Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square") }
                                     Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
+                                    Button(action: onNewDisappearingTab) { Label("New Disappearing Tab", systemImage: "flame") }
                                 }
                                 .accessibilityLabel("New Tab")
 
@@ -713,7 +809,7 @@ struct TopBarView: View {
         let stripTabs = tabManager.tabs(in: tab.space)
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                LazyHStack(spacing: 4) {
                     ForEach(Array(stripTabs.enumerated()), id: \.element.id) { index, item in
                         let isActive = item.id == tab.id
                         HStack(spacing: 6) {
@@ -730,7 +826,8 @@ struct TopBarView: View {
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Close Tab")
                             }
-                            duoTabFavicon(for: item)
+                            SiteIconView(urlString: item.urlString, title: item.title, size: 14,
+                                         isPrivate: item.isPrivate, isDisappearing: item.isDisappearing)
                             Text(duoTabTitle(for: item))
                                 .font(.system(size: 13, weight: isActive ? .semibold : .medium))
                                 .foregroundColor(isActive ? .primary : .primary.opacity(0.75))
@@ -758,6 +855,7 @@ struct TopBarView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 3)
             }
+            .frame(height: 38)
             .onAppear { proxy.scrollTo(tab.id, anchor: .center) }
             .onChange(of: tab.id) { newID in
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -774,30 +872,14 @@ struct TopBarView: View {
         return t.isEmpty ? (URL(string: item.urlString)?.host ?? "Tab") : t
     }
 
-    @ViewBuilder
-    private func duoTabFavicon(for item: BrowserTab) -> some View {
-        if item.showsFavoritesPage || item.urlString.isEmpty {
-            Image(systemName: "square.grid.2x2")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.secondary)
-        } else if let icon = FaviconStore.shared.icon(for: item.urlString) {
-            Image(uiImage: icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 14, height: 14)
-                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-        } else {
-            Image(systemName: item.isPrivate ? "hand.raised.fill" : "globe")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.secondary)
-        }
-    }
-
     /// The minimised bar: a small centred glass pill with the site's name. Tapping it expands the bar again.
     private var compactDomainPill: some View {
         Button(action: onExpand) {
             HStack(spacing: 5) {
-                if tab.isPrivate {
+                if tab.isDisappearing {
+                    Image(systemName: "flame.fill").foregroundColor(.orange)
+                        .font(.system(size: 10, weight: .semibold))
+                } else if tab.isPrivate {
                     Image(systemName: "hand.raised.fill")
                         .font(.system(size: 10, weight: .semibold))
                 } else if isSecure {
@@ -825,6 +907,13 @@ struct TopBarView: View {
                 .clipShape(Capsule())
         }
         .liquidGlass(.capsule)
+        .overlay {
+            if tab.isDisappearing {
+                Capsule()
+                    .strokeBorder(Color.orange.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityLabel("Show Toolbar, \(displayHost)")
     }
 
@@ -908,7 +997,10 @@ struct TopBarView: View {
                             isURLFocused = true
                         } label: {
                             HStack(spacing: 5) {
-                                if tab.isPrivate {
+                                if tab.isDisappearing {
+                                    Image(systemName: "flame.fill").foregroundColor(.orange)
+                                        .font(.system(size: 12, weight: .semibold))
+                                } else if tab.isPrivate {
                                     Image(systemName: "hand.raised.fill")
                                         .font(.system(size: 12, weight: .semibold))
                                 } else if isSecure {
@@ -995,8 +1087,8 @@ struct TopBarView: View {
     // MARK: - Page Menu (gear)
 
     /// The gear menu holds every page, library and settings action: Share / Copy Link / Bookmark as a compact row,
-    /// Page Tools (Hide Distracting Items, Find, Reader, Translate, Zoom, Desktop Site, Website Settings, Userscripts,
-    /// Anti-Anti-Adblock…), Site & Privacy, the library (Bookmarks, History, Downloads), Task Manager and Settings.
+    /// Page Tools (Reading & Display, Tools & Extensions), Site & Security, the library (Bookmarks, History,
+    /// Downloads), Task Manager and Settings.
     private var pageMenu: some View {
         Menu {
             Section {
@@ -1012,22 +1104,17 @@ struct TopBarView: View {
                         Label("Copy Link", systemImage: "link")
                     }
                     .disabled(tab.urlString.isEmpty)
-                    Button {
-                        bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
-                    } label: {
-                        let saved = bookmarksManager.isBookmarked(tab.urlString)
-                        Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.fill" : "bookmark")
-                    }
+                    BookmarkToggleMenuItem(
+                        tab: tab, bookmarksManager: bookmarksManager,
+                        savedIcon: "bookmark.fill", unsavedIcon: "bookmark"
+                    )
                     .disabled(tab.urlString.isEmpty)
                 }
             }
 
             Section {
-                if tab.canGoForward {
-                    Button { tab.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
-                }
                 pageToolsMenu
-                sitePrivacyMenu
+                siteSecurityMenu
             }
 
             Section {
@@ -1065,7 +1152,9 @@ struct TopBarView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes this site's cookies, website data, history and site settings, including its subdomains. The tab goes to the start page.")
+            Text(tab.isPrivate
+                 ? "Removes this site's Private-tab cookies, website data and Private site settings. Regular tabs, history and saved settings are not changed. The tab goes to the start page."
+                 : "Removes this site's cookies, website data, history and site settings, including its subdomains. The tab goes to the start page.")
         }
     }
 
@@ -1132,25 +1221,17 @@ struct TopBarView: View {
         }
     }
 
-    /// Page Tools sub-menu: Hide Distracting Items, Find on Page, Reader, Translate, Zoom, Desktop / Mobile site,
-    /// Fullscreen, Website Settings, Userscripts and the per-site Anti-Anti-Adblock switch.
+    /// Page Tools sub-menu, organized into Reading & Display and Tools & Extensions.
     private var pageToolsMenu: some View {
         Menu {
             Section {
-                Button(action: onHideDistractingItems) {
-                    Label("Hide Distracting Items", systemImage: "eye.slash")
-                }
-                .disabled(tab.urlString.isEmpty || tab.showsFavoritesPage)
-                Button(action: onOpenFindInPage) {
-                    Label("Find on Page", systemImage: "doc.text.magnifyingglass")
-                }
                 Button(action: onOpenReaderMode) {
                     Label("Show Reader", systemImage: "doc.plaintext")
                 }
-                translateMenu
-                splitViewButton
-            }
-            Section {
+                if !isAITranslationBlocked {
+                    translateMenu
+                }
+                DarkModeSiteToggle(tab: tab)
                 Menu {
                     ForEach(PageZoomScript.levels, id: \.self) { level in
                         Button {
@@ -1175,34 +1256,25 @@ struct TopBarView: View {
                 } label: {
                     Label("Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
+                splitViewButton
+            } header: {
+                Text("Reading & Display")
             }
+
             Section {
-                Button(action: onOpenSiteSettings) {
-                    Label("Website Settings", systemImage: "gearshape.2")
+                Button(action: onOpenFindInPage) {
+                    Label("Find on Page", systemImage: "doc.text.magnifyingglass")
+                }
+                // WebExtensions need iOS 18.4 (Userscripts stay available everywhere).
+                if #available(iOS 18.4, *) {
+                    Button(action: onOpenExtensions) {
+                        Label("Extensions", systemImage: "puzzlepiece.extension.fill")
+                    }
                 }
                 Button(action: onOpenUserscripts) {
                     Label("Userscripts (Mods)", systemImage: "puzzlepiece.extension")
                 }
-                // Offline copies into Downloads (Private tabs: the temporary Private folder), then the Share Sheet.
-                Button {
-                    OfflinePageSaver.save(.webArchive, from: tab)
-                } label: {
-                    Label("Save Page (.webarchive)", systemImage: "archivebox")
-                }
-                .disabled(!OfflinePageSaver.canSave(tab))
-                Button {
-                    OfflinePageSaver.save(.pdf, from: tab)
-                } label: {
-                    Label("Save as PDF", systemImage: "doc.richtext")
-                }
-                .disabled(!OfflinePageSaver.canSave(tab))
-                Button {
-                    readingList.add(from: tab)
-                } label: {
-                    Label(readingList.contains(tab.urlString) ? "Update in Reading List" : "Add to Reading List",
-                          systemImage: "eyeglasses")
-                }
-                .disabled(!ReadingListManager.canAdd(tab))
+                ReadingListMenuItem(tab: tab, showsUpdateLabel: true)
                 Menu {
                     Button {
                         PageCapture.capture(.pdf, from: tab)
@@ -1218,12 +1290,45 @@ struct TopBarView: View {
                     Label("Capture Page", systemImage: "camera.viewfinder")
                 }
                 .disabled(!PageCapture.canCapture(tab))
+                // Offline copies into Downloads (Private tabs: the temporary Private folder), then the Share Sheet.
+                Button {
+                    OfflinePageSaver.save(.webArchive, from: tab)
+                } label: {
+                    Label("Save Page (.webarchive)", systemImage: "archivebox")
+                }
+                .disabled(!OfflinePageSaver.canSave(tab))
+                Button {
+                    OfflinePageSaver.save(.pdf, from: tab)
+                } label: {
+                    Label("Save as PDF", systemImage: "doc.richtext")
+                }
+                .disabled(!OfflinePageSaver.canSave(tab))
                 Button {
                     TimeMachine.open(for: tab)
                 } label: {
                     Label("Time Machine", systemImage: "clock.arrow.circlepath")
                 }
                 .disabled(TimeMachine.archiveURL(for: URL(string: tab.urlString)) == nil || tab.showsFavoritesPage)
+            } header: {
+                Text("Tools & Extensions")
+            }
+        } label: {
+            Label("Page Tools", systemImage: "wrench.and.screwdriver")
+        }
+    }
+
+    /// Site & Security sub-menu: Website Settings, Hide Distracting Items, Anti-Anti-Adblock, Forget in History,
+    /// and ad & tracker blocking.
+    private var siteSecurityMenu: some View {
+        Menu {
+            Section {
+                Button(action: onOpenSiteSettings) {
+                    Label("Website Settings", systemImage: "gearshape.2")
+                }
+                Button(action: onHideDistractingItems) {
+                    Label("Hide Distracting Items", systemImage: "eye.slash")
+                }
+                .disabled(tab.urlString.isEmpty || tab.showsFavoritesPage)
                 // Per site (this host only); reloads the tab so the script runs before the site's own code.
                 if tab.currentPageHost != nil, tab.siteSettingsManager != nil {
                     Toggle(isOn: Binding(
@@ -1233,44 +1338,13 @@ struct TopBarView: View {
                         Label("Anti-Anti-Adblock (Experimental)", systemImage: "shield.slash")
                     }
                 }
-            }
-        } label: {
-            Label("Page Tools", systemImage: "wrench.and.screwdriver")
-        }
-    }
-
-    /// Site & Privacy sub-menu: per-site dark mode, Forget in History, extensions, and ad & tracker blocking.
-    private var sitePrivacyMenu: some View {
-        Menu {
-            Section {
-                if WebsiteDarkMode.isAvailable, let darkHost = URL(string: tab.urlString)?.host, !darkHost.isEmpty {
-                    Toggle(isOn: Binding(
-                        get: { darkModeStore.applies(toHost: darkHost) },
-                        set: { darkModeStore.setEnabled($0, forHost: darkHost) }
-                    )) {
-                        Label("Dark Mode for This Site", systemImage: "moon")
-                    }
-                }
-                if !tab.isPrivate, let host = URL(string: tab.urlString)?.host, let site = HistoryManager.site(of: host) {
-                    Toggle(isOn: Binding(
-                        get: { historyManager.isForgotten(host: host) },
-                        set: { historyManager.setForgotten($0, host: host) }
-                    )) {
-                        Label("Forget \(site) in History", systemImage: "clock.badge.xmark")
-                    }
-                }
-                // WebExtensions need iOS 18.4 (Userscripts stay available everywhere).
-                if #available(iOS 18.4, *) {
-                    Button(action: onOpenExtensions) {
-                        Label("Extensions", systemImage: "puzzlepiece.extension.fill")
-                    }
-                }
+                ForgottenSiteToggle(tab: tab, historyManager: historyManager)
             }
 
             PageShieldMenuSection(tab: tab, onForgetSite: { showForgetSiteConfirmation = true })
         } label: {
             Label(
-                tab.blockedCount > 0 ? "Site & Privacy (\(tab.blockedCount) blocked)" : "Site & Privacy",
+                tab.blockedCount > 0 ? "Site & Security (\(tab.blockedCount) blocked)" : "Site & Security",
                 systemImage: "hand.raised"
             )
         }
@@ -1305,11 +1379,13 @@ struct TopBarView: View {
     private func glassToolbarItem(_ action: ToolbarAction) -> some View {
         switch action {
         case .back:
-            glassToolbarButton("chevron.backward", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
+            glassToolbarButton("chevron.backward", enabled: tab.canGoBackOrToOpener, label: "Back") { Haptics.light(); tab.goBack() }
                 .contextMenu { backHistoryMenu }
         case .forward:
-            glassToolbarButton("chevron.forward", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
-                .contextMenu { forwardHistoryMenu }
+            if tab.canGoForward {
+                glassToolbarButton("chevron.forward", enabled: true, label: "Forward") { Haptics.light(); tab.goForward() }
+                    .contextMenu { forwardHistoryMenu }
+            }
         case .spark:
             Button(action: onToggleAgentDrawer) {
                 Image(systemName: "sparkles")
@@ -1334,19 +1410,11 @@ struct TopBarView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
-                Button {
-                    bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
-                } label: {
-                    let saved = bookmarksManager.isBookmarked(tab.urlString)
-                    Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
-                }
-                if ReadingListManager.canAdd(tab) {
-                    Button {
-                        readingList.add(from: tab)
-                    } label: {
-                        Label("Add to Reading List", systemImage: "eyeglasses")
-                    }
-                }
+                BookmarkToggleMenuItem(
+                    tab: tab, bookmarksManager: bookmarksManager,
+                    savedIcon: "bookmark.slash", unsavedIcon: "bookmark"
+                )
+                ReadingListMenuItem(tab: tab, onlyWhenAvailable: true)
                 Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
                 Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
                 Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
@@ -1373,7 +1441,7 @@ struct TopBarView: View {
             glassToolbarButton("plus.square", enabled: true, label: "New Tab", action: onNewTab)
         case .reload:
             glassToolbarButton(tab.isLoading ? "xmark" : "arrow.clockwise", enabled: !tab.urlString.isEmpty,
-                               label: tab.isLoading ? "Stop" : "Reload") { tab.reloadOrStop() }
+                               label: tab.isLoading ? "Stop" : "Reload") { Haptics.light(); tab.reloadOrStop() }
         case .downloads:
             glassToolbarButton("arrow.down.circle", enabled: true, label: "Downloads", action: onOpenDownloads)
         case .history:
@@ -1415,9 +1483,12 @@ struct TopBarView: View {
     private func toolbarItem(_ action: ToolbarAction) -> some View {
         switch action {
         case .back:
-            toolbarButton("chevron.left", enabled: tab.canGoBack, label: "Back") { tab.goBack() }
+            toolbarButton("chevron.left", enabled: tab.canGoBackOrToOpener, label: "Back") { Haptics.light(); tab.goBack() }
         case .forward:
-            toolbarButton("chevron.right", enabled: tab.canGoForward, label: "Forward") { tab.goForward() }
+            if tab.canGoForward {
+                toolbarButton("chevron.right", enabled: true, label: "Forward") { Haptics.light(); tab.goForward() }
+                    .contextMenu { forwardHistoryMenu }
+            }
         case .spark:
             Button(action: onToggleAgentDrawer) {
                 Image(systemName: "sparkles")
@@ -1437,19 +1508,11 @@ struct TopBarView: View {
                     .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
             }
             .contextMenu {
-                Button {
-                    bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
-                } label: {
-                    let saved = bookmarksManager.isBookmarked(tab.urlString)
-                    Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
-                }
-                if ReadingListManager.canAdd(tab) {
-                    Button {
-                        readingList.add(from: tab)
-                    } label: {
-                        Label("Add to Reading List", systemImage: "eyeglasses")
-                    }
-                }
+                BookmarkToggleMenuItem(
+                    tab: tab, bookmarksManager: bookmarksManager,
+                    savedIcon: "bookmark.slash", unsavedIcon: "bookmark"
+                )
+                ReadingListMenuItem(tab: tab, onlyWhenAvailable: true)
                 Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
                 Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
                 Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
@@ -1470,7 +1533,7 @@ struct TopBarView: View {
             toolbarButton("plus.square", enabled: true, label: "New Tab", action: onNewTab)
         case .reload:
             toolbarButton(tab.isLoading ? "xmark" : "arrow.clockwise", enabled: !tab.urlString.isEmpty,
-                          label: tab.isLoading ? "Stop" : "Reload") { tab.reloadOrStop() }
+                          label: tab.isLoading ? "Stop" : "Reload") { Haptics.light(); tab.reloadOrStop() }
         case .downloads:
             toolbarButton("arrow.down.circle", enabled: true, label: "Downloads", action: onOpenDownloads)
         case .history:
@@ -1584,6 +1647,80 @@ struct TopBarView: View {
         ("Korean", "ko", "ko"), ("Portuguese", "pt", "pt"), ("Italian", "it", "it"), ("Russian", "ru", "ru"),
         ("Hindi", "hi", "hi")
     ]
+}
+
+// MARK: - Menu items (observe their managers themselves)
+
+/// "Add / Remove Bookmark" menu item. It observes `bookmarksManager` itself, so bookmark changes re-render this
+/// menu item only and not the whole browser bar.
+private struct BookmarkToggleMenuItem: View {
+    let tab: BrowserTab
+    @ObservedObject var bookmarksManager: BookmarksManager
+    let savedIcon: String
+    let unsavedIcon: String
+
+    var body: some View {
+        Button {
+            bookmarksManager.toggleBookmark(title: tab.title, urlString: tab.urlString)
+        } label: {
+            let saved = bookmarksManager.isBookmarked(tab.urlString)
+            Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? savedIcon : unsavedIcon)
+        }
+    }
+}
+
+/// "Add / Update in Reading List" menu item. Observes the Reading List itself.
+private struct ReadingListMenuItem: View {
+    let tab: BrowserTab
+    var showsUpdateLabel: Bool = false
+    var onlyWhenAvailable: Bool = false
+    @ObservedObject private var readingList = ReadingListManager.shared
+
+    var body: some View {
+        if !onlyWhenAvailable || ReadingListManager.canAdd(tab) {
+            Button {
+                readingList.add(from: tab)
+            } label: {
+                Label(showsUpdateLabel && readingList.contains(tab.urlString) ? "Update in Reading List" : "Add to Reading List",
+                      systemImage: "eyeglasses")
+            }
+            .disabled(!ReadingListManager.canAdd(tab))
+        }
+    }
+}
+
+/// Per-site Website Dark Mode toggle. Observes `WebsiteDarkMode` itself, so toggling it doesn't re-render the bar.
+private struct DarkModeSiteToggle: View {
+    let tab: BrowserTab
+    @ObservedObject private var darkModeStore = WebsiteDarkMode.shared
+
+    var body: some View {
+        if WebsiteDarkMode.isAvailable, let darkHost = URL(string: tab.urlString)?.host, !darkHost.isEmpty {
+            Toggle(isOn: Binding(
+                get: { darkModeStore.applies(toHost: darkHost, isPrivate: tab.isPrivate) },
+                set: { darkModeStore.setEnabled($0, forHost: darkHost, isPrivate: tab.isPrivate) }
+            )) {
+                Label("Force Dark Mode for This Site", systemImage: "moon")
+            }
+        }
+    }
+}
+
+/// "Forget <site> in History" toggle. Observes `HistoryManager` itself.
+private struct ForgottenSiteToggle: View {
+    let tab: BrowserTab
+    @ObservedObject var historyManager: HistoryManager
+
+    var body: some View {
+        if !tab.isPrivate, let host = URL(string: tab.urlString)?.host, let site = HistoryManager.site(of: host) {
+            Toggle(isOn: Binding(
+                get: { historyManager.isForgotten(host: host) },
+                set: { historyManager.setForgotten($0, host: host) }
+            )) {
+                Label("Forget \(site) in History", systemImage: "clock.badge.xmark")
+            }
+        }
+    }
 }
 
 /// One address-bar autocomplete row.

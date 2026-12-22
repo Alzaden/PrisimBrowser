@@ -106,7 +106,7 @@ struct StorageAppDataView: View {
                     guard let breakdown else { return }
                     UIPasteboard.general.string = StorageInspector.summary(breakdown)
                     copied = true
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Haptics.success()
                 } label: {
                     HStack {
                         Label(copied ? "Copied" : "Copy App Size Info", systemImage: "doc.on.doc")

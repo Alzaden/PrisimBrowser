@@ -448,15 +448,24 @@ final class SiteContentBlocking: ObservableObject {
         // The exceptions are baked into the autoconsent script: re-attach it before the reloads below.
         contentBlocker?.siteExceptionsDidChange(reloading: showing)
         for tab in showing {
-            tab.applySiteContentBlocking(for: tab.webView.url)
+            // `showing` only holds tabs with a live web view; never create one here.
+            guard let webView = tab.liveWebView else { continue }
+            tab.applySiteContentBlocking(for: webView.url)
             tab.resetBlockedResources()
-            if tab.webView.url != nil { tab.webView.reload() }
+            if webView.url != nil { webView.reload() }
         }
     }
 
-    /// Forget This Site: drops the exception without reloading anything.
-    func removeSite(forHost host: String?) {
+    /// Forget This Site: drops the exception without reloading anything. From a Private tab only the in-memory
+    /// Private exception is dropped; saved exceptions (used by regular tabs) are untouched.
+    func removeSite(forHost host: String?, isPrivate: Bool = false) {
         guard let site = Self.site(of: host) else { return }
+        if isPrivate {
+            if privateDisabledSites.remove(site) != nil {
+                contentBlocker?.siteExceptionsDidChange(reloading: [])
+            }
+            return
+        }
         privateDisabledSites.remove(site)
         guard disabledSites.contains(site) else { return }
         disabledSites.remove(site)
@@ -533,16 +542,18 @@ extension BrowserTab {
         // The full host list is read lazily (off the main thread) on the first report; reports that arrive
         // meanwhile are counted once it's ready, if the tab still shows the same page.
         guard TrackerHostList.isLoaded else {
-            let pageURL = webView.url
+            // `liveWebView`: never wake (create a web view for) a tab that went to sleep meanwhile.
+            let pageURL = liveWebView?.url
             TrackerHostList.whenLoaded { [weak self] in
-                guard let self, self.webView.url == pageURL else { return }
+                guard let self, let pageURL, self.liveWebView?.url == pageURL else { return }
                 self.recordUnloadedResources(urls)
             }
             return
         }
-        let pageHost = webView.url?.host?.lowercased()
+        let pageHost = liveWebView?.url?.host?.lowercased()
         var newHosts: [String] = []
         var changed = false
+        var seenHosts = Set(blockedHosts)
         for raw in urls {
             guard blockedResourceURLs.count < 5000,
                   let host = URL(string: raw)?.host?.lowercased(), !host.isEmpty else { continue }
@@ -551,7 +562,7 @@ extension BrowserTab {
             guard TrackerHostList.matches(host) else { continue }
             if blockedResourceURLs.insert(raw).inserted {
                 changed = true
-                if !blockedHosts.contains(host) && !newHosts.contains(host) { newHosts.append(host) }
+                if seenHosts.insert(host).inserted { newHosts.append(host) }
             }
         }
         guard changed else { return }
@@ -559,7 +570,8 @@ extension BrowserTab {
         let added = blockedResourceURLs.count - blockedCount
         blockedCount = blockedResourceURLs.count
         // Start Page Privacy Report (weekly tally; tracker hosts only for regular browsing).
-        PrivacyReportStore.shared.record(count: max(0, added), hosts: newHosts, isPrivate: isPrivate)
+        // Disappearing Tabs leave nothing on disk either: like Private tabs, only the count is kept.
+        PrivacyReportStore.shared.record(count: max(0, added), hosts: newHosts, isPrivate: isPrivate || isDisappearing)
     }
 }
 
@@ -590,6 +602,6 @@ extension BrowserTab {
         let url = liveWebView?.url ?? URL(string: urlString)
         applySiteAntiAdblock(for: url)
         applySiteContentBlocking(for: url)
-        if webView.url != nil { webView.reload() }
+        if let webView = liveWebView, webView.url != nil { webView.reload() }
     }
 }

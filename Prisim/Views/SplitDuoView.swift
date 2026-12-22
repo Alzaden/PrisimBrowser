@@ -26,7 +26,9 @@ struct SplitDuoView<Pane: View>: View {
     let onClose: () -> Void
 
     @AppStorage(BrowsingPrefs.splitViewOutlineKey) private var showFocusOutline = true
-    @State private var dragRatio: CGFloat?
+    /// `@GestureState` (not `@State`): a drag the system cancels (incoming call, Control Center, Menu taking over)
+    /// never reaches `onEnded`, and a stuck `@State` value would override `ratio` (Swap / Reset) until the next drag.
+    @GestureState private var dragRatio: CGFloat?
 
     static var dividerThickness: CGFloat { 12 }
 
@@ -127,15 +129,13 @@ struct SplitDuoView<Pane: View>: View {
         .contentShape(Rectangle().inset(by: -8))
         .simultaneousGesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.coordinateSpace))
-                .onChanged { value in
-                    let position = sideBySide ? value.location.x : value.location.y
-                    let proposed = (position - leading - Self.dividerThickness / 2) / usable
-                    let clamped = BrowserTabManager.clampSplitRatio(proposed)
-                    if abs(clamped - (dragRatio ?? ratio)) > 0.002 { dragRatio = clamped }
+                .updating($dragRatio) { value, state, _ in
+                    let clamped = proposedRatio(for: value, sideBySide: sideBySide, usable: usable, leading: leading)
+                    if abs(clamped - (state ?? ratio)) > 0.002 { state = clamped }
                 }
-                .onEnded { _ in
-                    if let dragRatio { onRatioChange(dragRatio) }
-                    dragRatio = nil
+                .onEnded { value in
+                    let final = proposedRatio(for: value, sideBySide: sideBySide, usable: usable, leading: leading)
+                    if abs(final - ratio) > 0.0005 { onRatioChange(final) }
                 }
         )
         .zIndex(1)
@@ -147,6 +147,11 @@ struct SplitDuoView<Pane: View>: View {
             @unknown default: break
             }
         }
+    }
+
+    private func proposedRatio(for value: DragGesture.Value, sideBySide: Bool, usable: CGFloat, leading: CGFloat) -> CGFloat {
+        let position = sideBySide ? value.location.x : value.location.y
+        return BrowserTabManager.clampSplitRatio((position - leading - Self.dividerThickness / 2) / usable)
     }
 
     /// The grab handle: a small Liquid Glass pill (frosted glass on iOS 15–25 or with Liquid Glass off) that sits

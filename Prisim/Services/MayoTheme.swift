@@ -372,7 +372,9 @@ struct MayoSnowflakeOverlay: View {
             }
         }
         .allowsHitTesting(false)
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+        // Posted on a background queue; the @State write must happen on main.
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+                    .receive(on: DispatchQueue.main)) { _ in
             isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
     }
@@ -393,6 +395,8 @@ extension Color {
         let uiColor = UIColor(self)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#FFFFFF" }
-        return String(format: "#%02X%02X%02X", Int(round(r * 255)), Int(round(g * 255)), Int(round(b * 255)))
+        // Extended-range (Display P3) colors report components outside 0…1; clamp so the hex stays 6 digits.
+        func byte(_ c: CGFloat) -> Int { Int(round(min(max(c, 0), 1) * 255)) }
+        return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
     }
 }

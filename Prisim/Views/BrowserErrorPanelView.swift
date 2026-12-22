@@ -6,8 +6,12 @@ extension BrowserTab {
         guard let error = pageError else { return }
         if let url = error.failingURL {
             navigate(to: url.absoluteString)
-        } else {
-            webView.reload()
+        } else if let live = liveWebView, live.url != nil {
+            live.reload()
+        } else if !urlString.isEmpty {
+            // No live page to reload (tab slept, or the very first load failed): `reload()` on an empty web view
+            // is a no-op, which left the panel stuck on "Try Again".
+            navigate(to: urlString)
         }
     }
 }
@@ -76,7 +80,9 @@ struct BrowserErrorPanelView: View {
     /// The failed load never replaced the page underneath: show that page again. Otherwise go back, if possible.
     @ViewBuilder
     private func secondaryButton(for error: BrowserPageError) -> some View {
-        if let current = tab.webView.url, current != error.failingURL {
+        // `liveWebView`, not `webView`: reading `webView` during body evaluation would build a WKWebView (and mutate
+        // tab state) for a slept tab that still carries its error.
+        if let current = tab.liveWebView?.url, current != error.failingURL {
             Button("Show Previous Page") { tab.pageError = nil }
                 .font(.subheadline.weight(.semibold))
         } else if tab.canGoBack {

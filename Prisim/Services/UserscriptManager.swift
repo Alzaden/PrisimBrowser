@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 /// Represents an installed Tampermonkey-compatible userscript.
@@ -19,7 +20,7 @@ final class UserscriptManager: ObservableObject {
         didSet {
             cachedWKUserScripts = nil
             guard !isRestoring else { return }
-            saveScripts()
+            scheduleSave()
             scheduleChangeNotification()
         }
     }
@@ -45,10 +46,41 @@ final class UserscriptManager: ObservableObject {
         }
     }
 
-    private static let storageKey = "ag_userscripts_v1"
+    /// Legacy UserDefaults key. Full script sources used to live here (bloating the defaults plist that is read at
+    /// launch); it is migrated once into `fileURL` and removed only after that file write succeeds.
+    private nonisolated static let legacyStorageKey = "ag_userscripts_v1"
+
+    /// `Application Support/Prisim/userscripts.json` (next to `open_tabs.json`).
+    nonisolated static var fileURL: URL? {
+        TabSessionStore.directory?.appendingPathComponent("userscripts.json", isDirectory: false)
+    }
+
+    /// Serial queue for every userscripts.json write, so saves land in order and never block main.
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.userscripts-io", qos: .utility)
+
+    /// Debounce for the file write: typing in the script editor changed `scripts` on every keystroke and
+    /// used to JSON-encode and write the whole list each time. Flushed on leave / background / terminate.
+    private static let saveDelay: UInt64 = 500_000_000
+    private var saveTask: Task<Void, Never>?
+    private var pendingSave = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     init() {
         loadScripts()
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushPendingSaveInBackground() }
+        })
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushPendingSave()
+                // The process is about to exit: wait for the queued write(s) to finish.
+                UserscriptManager.ioQueue.sync {}
+            }
+        })
     }
 
     func buildWKUserScripts() -> [WKUserScript] {
@@ -63,23 +95,47 @@ final class UserscriptManager: ObservableObject {
         return built
     }
 
+    /// Userscripts are plain text; anything larger is refused before it is read into memory.
+    nonisolated private static let maxScriptBytes = 5 * 1024 * 1024
+
     func installFromURL(_ rawURL: String) async throws -> UserscriptItem {
         let resolvedURL = Self.resolveGreasyForkURL(rawURL)
-        guard let url = URL(string: resolvedURL) else {
+        // http(s) only: a `file:` (or other) URL must not read local app files into an injected script.
+        guard let url = URL(string: resolvedURL),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             throw NSError(domain: "Prisim", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid script URL."])
         }
 
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await PrivacyNetwork.session.data(for: req)
+        // Download to a temporary file and check the size before reading the script into memory.
+        let (tempURL, resp) = try await PrivacyNetwork.session.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "Prisim", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))."])
         }
-        guard let code = String(data: data, encoding: .utf8), !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw NSError(domain: "Prisim", code: -2, userInfo: [NSLocalizedDescriptionKey: "Downloaded script was empty."])
+        let maxBytes = Self.maxScriptBytes
+        if let http = resp as? HTTPURLResponse, http.expectedContentLength > Int64(maxBytes) {
+            throw NSError(domain: "Prisim", code: -4, userInfo: [NSLocalizedDescriptionKey: "Downloaded script is too large."])
         }
+        let code = try await Task.detached(priority: .userInitiated) { () -> String in
+            let size = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size <= maxBytes else {
+                throw NSError(domain: "Prisim", code: -4, userInfo: [NSLocalizedDescriptionKey: "Downloaded script is too large."])
+            }
+            let data = try Data(contentsOf: tempURL)
+            guard data.count <= maxBytes else {
+                throw NSError(domain: "Prisim", code: -4, userInfo: [NSLocalizedDescriptionKey: "Downloaded script is too large."])
+            }
+            guard let code = String(data: data, encoding: .utf8), !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NSError(domain: "Prisim", code: -2, userInfo: [NSLocalizedDescriptionKey: "Downloaded script was empty."])
+            }
+            return code
+        }.value
 
+        // The detached read doesn't inherit cancellation: an install the user cancelled must not add the script.
+        try Task.checkCancellation()
         let meta = Self.parseMetadata(from: code)
         let item = UserscriptItem(
             id: UUID(),
@@ -113,19 +169,107 @@ final class UserscriptManager: ObservableObject {
 
     // MARK: - Persistence & Seeding
 
+    /// Restores the saved scripts (synchronously, so the first tab's configuration already has them).
+    /// Reads `userscripts.json`; if it doesn't exist yet, migrates the legacy UserDefaults copy once.
     private func loadScripts() {
+        let fm = FileManager.default
+        if let file = Self.fileURL, fm.fileExists(atPath: file.path) {
+            if let data = try? Data(contentsOf: file),
+               let decoded = try? JSONDecoder().decode([UserscriptItem].self, from: data) {
+                restore(decoded)
+                // A failed earlier migration may have left the legacy copy behind; the file is authoritative now.
+                UserDefaults.standard.removeObject(forKey: Self.legacyStorageKey)
+                return
+            }
+            // Unreadable / corrupt file: keep a copy so the next save can't silently destroy the only data,
+            // then fall through to the legacy copy (if it still exists).
+            Self.ioQueue.async {
+                let backup = file.deletingLastPathComponent()
+                    .appendingPathComponent("userscripts.unreadable-\(Int(Date().timeIntervalSince1970)).json")
+                try? FileManager.default.copyItem(at: file, to: backup)
+            }
+        }
+
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([UserscriptItem].self, from: data) {
-            isRestoring = true
-            self.scripts = decoded
-            isRestoring = false
+        guard let legacy = defaults.data(forKey: Self.legacyStorageKey),
+              let decoded = try? JSONDecoder().decode([UserscriptItem].self, from: legacy) else { return }
+        restore(decoded)
+        // One-time migration: write the exact legacy bytes (same Codable format) off main, and drop the
+        // UserDefaults key only once the file is safely on disk. A later edit's save queues behind this one.
+        Self.ioQueue.async {
+            guard Self.writeFile(legacy) else { return }
+            UserDefaults.standard.removeObject(forKey: Self.legacyStorageKey)
         }
     }
 
+    private func restore(_ decoded: [UserscriptItem]) {
+        isRestoring = true
+        scripts = decoded
+        isRestoring = false
+    }
+
+    /// Atomic write to `userscripts.json`. Call on `ioQueue` only. Returns true on success.
+    /// Uses `.completeUntilFirstUserAuthentication` (not `.complete`) so a background relaunch before the first
+    /// unlock after boot can still read the scripts instead of seeing an empty list.
+    private nonisolated static func writeFile(_ data: Data) -> Bool {
+        guard let file = fileURL else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            print("[Userscripts] Save failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func scheduleSave() {
+        pendingSave = true
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.saveDelay)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingSave()
+        }
+    }
+
+    /// Writes any debounced script edit right away (editor dismissed, app backgrounded or terminated).
+    func flushPendingSave() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard pendingSave else { return }
+        pendingSave = false
+        saveScripts()
+    }
+
+    /// Background-notification flush: keeps the app alive until the queued write has landed on disk.
+    private var saveBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    private func flushPendingSaveInBackground() {
+        guard pendingSave else { return }
+        if saveBackgroundTask == .invalid {
+            saveBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Prisim.userscripts.save") { [weak self] in
+                MainActor.assumeIsolated { self?.endSaveBackgroundTask() }
+            }
+        }
+        flushPendingSave()
+        Self.ioQueue.async { [weak self] in
+            DispatchQueue.main.async { self?.endSaveBackgroundTask() }
+        }
+    }
+
+    private func endSaveBackgroundTask() {
+        guard saveBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(saveBackgroundTask)
+        saveBackgroundTask = .invalid
+    }
+
+    /// Snapshots the list on main and encodes + writes it atomically on the serial `ioQueue`.
     private func saveScripts() {
-        if let data = try? JSONEncoder().encode(scripts) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        let snapshot = scripts
+        Self.ioQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            _ = Self.writeFile(data)
         }
     }
 

@@ -220,7 +220,8 @@ struct FullscreenExitControls: View {
             }
         }
         .task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            // `try?` alone would swallow the cancellation of a dismissed overlay and still animate its state.
+            guard (try? await Task.sleep(nanoseconds: 2_500_000_000)) != nil else { return }
             withAnimation(.easeOut(duration: 0.4)) { dimmed = true }
         }
     }

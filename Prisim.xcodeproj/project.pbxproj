@@ -41,7 +41,6 @@
 		AA1000122C00000100000001 /* UserscriptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000132C00000100000001 /* UserscriptManager.swift */; };
 		AA1000132C00000100000001 /* UserscriptsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000142C00000100000001 /* UserscriptsView.swift */; };
 		AA1000152C00000100000001 /* BrowserDataManagers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000162C00000100000001 /* BrowserDataManagers.swift */; };
-		AA1000192C00000100000001 /* SparkleChatHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10001A2C00000100000001 /* SparkleChatHistoryView.swift */; };
 		AA10001B2C00000100000001 /* MayoTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10001B2C00000100000001 /* MayoTheme.swift */; };
 		AA10001C2C00000100000001 /* PrivacyServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB10001C2C00000100000001 /* PrivacyServices.swift */; };
 		AA1000162C00000100000001 /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000172C00000100000001 /* DownloadManager.swift */; };
@@ -73,6 +72,7 @@
 		AA1000322C00000100000001 /* AppOpenerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000322C00000100000001 /* AppOpenerManager.swift */; };
 		AA1000332C00000100000001 /* SearchServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000332C00000100000001 /* SearchServices.swift */; };
 		AA1000342C00000100000001 /* ReadingListManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000342C00000100000001 /* ReadingListManager.swift */; };
+		AA1000B12C00000100000001 /* PrisimBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000B12C00000100000001 /* PrisimBackup.swift */; };
 		AA1000352C00000100000001 /* BrowsingPreferencesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1000352C00000100000001 /* BrowsingPreferencesViews.swift */; };
 /* End PBXBuildFile section */
 
@@ -113,7 +113,6 @@
 		BB1000132C00000100000001 /* UserscriptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptManager.swift; sourceTree = "<group>"; };
 		BB1000142C00000100000001 /* UserscriptsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserscriptsView.swift; sourceTree = "<group>"; };
 		BB1000162C00000100000001 /* BrowserDataManagers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserDataManagers.swift; sourceTree = "<group>"; };
-		BB10001A2C00000100000001 /* SparkleChatHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparkleChatHistoryView.swift; sourceTree = "<group>"; };
 		BB10001B2C00000100000001 /* MayoTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MayoTheme.swift; sourceTree = "<group>"; };
 		BB10001C2C00000100000001 /* PrivacyServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyServices.swift; sourceTree = "<group>"; };
 		BB1000172C00000100000001 /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
@@ -145,6 +144,7 @@
 		BB1000322C00000100000001 /* AppOpenerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppOpenerManager.swift; sourceTree = "<group>"; };
 		BB1000332C00000100000001 /* SearchServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchServices.swift; sourceTree = "<group>"; };
 		BB1000342C00000100000001 /* ReadingListManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingListManager.swift; sourceTree = "<group>"; };
+		BB1000B12C00000100000001 /* PrisimBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrisimBackup.swift; sourceTree = "<group>"; };
 		BB1000352C00000100000001 /* BrowsingPreferencesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingPreferencesViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -228,6 +228,7 @@
 				BB1000322C00000100000001 /* AppOpenerManager.swift */,
 				BB1000332C00000100000001 /* SearchServices.swift */,
 				BB1000342C00000100000001 /* ReadingListManager.swift */,
+				BB1000B12C00000100000001 /* PrisimBackup.swift */,
 				BB1000362C00000100000001 /* ProxyRelayManager.swift */,
 			);
 			path = Services;
@@ -251,7 +252,6 @@
 				BB1000122C00000100000001 /* CookieManagerView.swift */,
 				BB1000142C00000100000001 /* UserscriptsView.swift */,
 				BB1000182C00000100000001 /* BrowserLibraryViews.swift */,
-				BB10001A2C00000100000001 /* SparkleChatHistoryView.swift */,
 				BB1000222C00000100000001 /* ContentBlockingViews.swift */,
 				BB1000262C00000100000001 /* BrowserChromeVisibility.swift */,
 				BB1000272C00000100000001 /* BrowserErrorPanelView.swift */,
@@ -400,7 +400,6 @@
 				AA10000A2C00000100000F06 /* DiagnosticsManager.swift in Sources */,
 				AA10000A2C00000100000F07 /* WebCompatibility.swift in Sources */,
 				AA1000172C00000100000001 /* BrowserLibraryViews.swift in Sources */,
-				AA1000192C00000100000001 /* SparkleChatHistoryView.swift in Sources */,
 				AA10001B2C00000100000001 /* MayoTheme.swift in Sources */,
 				AA10001C2C00000100000001 /* PrivacyServices.swift in Sources */,
 				AA10001F2C00000100000001 /* TabPersistence.swift in Sources */,
@@ -425,6 +424,7 @@
 				AA1000322C00000100000001 /* AppOpenerManager.swift in Sources */,
 				AA1000332C00000100000001 /* SearchServices.swift in Sources */,
 				AA1000342C00000100000001 /* ReadingListManager.swift in Sources */,
+				AA1000B12C00000100000001 /* PrisimBackup.swift in Sources */,
 				AA1000352C00000100000001 /* BrowsingPreferencesViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -479,14 +479,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.4.1;
+				MARKETING_VERSION = 1.0.5;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",
@@ -509,14 +509,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Prisim/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.4.1;
+				MARKETING_VERSION = 1.0.5;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-weak_framework",

@@ -12,6 +12,9 @@ enum BrowserTabRegistry {
         tabs.add(tab)
     }
 
+    /// Live registered tabs (Spark uses this to detect popups / `target=_blank` opening a new tab).
+    static var liveTabCount: Int { tabs.allObjects.count }
+
     static func tab(for webView: WKWebView?) -> BrowserTab? {
         guard let webView else { return nil }
         // `liveWebView`: a message only ever comes from an existing web view, and tabs without one aren't created.
@@ -96,7 +99,7 @@ final class GeolocationPrePrompt: ObservableObject {
             return
         }
         // Like page dialogs: background tabs, or a tab already showing a dialog, are refused this time.
-        guard tab.isFrontmost, tab.webView.window != nil, tab.pendingDialog == nil, tab.pendingExternalURL == nil else {
+        guard tab.isFrontmost, tab.liveWebView?.window != nil, tab.pendingDialog == nil, tab.pendingExternalURL == nil else {
             reply(false)
             return
         }

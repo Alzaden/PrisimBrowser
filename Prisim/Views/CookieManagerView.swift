@@ -60,10 +60,19 @@ enum CookieSortOrder: String, CaseIterable, Identifiable {
     }
 }
 
+/// One site name for grouping and deleting cookies / site data: no leading dot, lowercase; empty names share "unknown".
+private func normalizedWebsiteDomain(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n")).lowercased()
+    return trimmed.isEmpty ? "unknown" : trimmed
+}
+
 /// Manages stored cookies and website data grouped by website domain.
 struct CookieManagerView: View {
     /// True when pushed inside another NavigationStack: no nested stack and no Done button.
     var embedded: Bool = false
+    /// The store to list and delete: the active tab's store (shared Private store in Private tabs).
+    var dataStore: WKWebsiteDataStore = WKWebsiteDataStore.default()
+    var isPrivate: Bool = false
     @State private var groups: [WebsiteDataGroup] = []
     @State private var searchText: String = ""
     @State private var isLoading: Bool = true
@@ -74,27 +83,32 @@ struct CookieManagerView: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let matching = q.isEmpty ? groups : groups.filter { $0.domain.lowercased().contains(q) }
         guard sortOrder == CookieSortOrder.heavyStorage.rawValue else { return matching }
-        // `groups` is already A–Z, and the sort is stable, so equal weights stay alphabetical.
-        return matching.enumerated().sorted { a, b in
-            let wa = a.element.storageWeight, wb = b.element.storageWeight
-            return wa != wb ? wa > wb : a.offset < b.offset
-        }.map(\.element)
+        // `groups` is already A–Z; ties keep that order. Each weight (a set union over the site's records) is
+        // computed once, not twice per comparison.
+        return matching.enumerated()
+            .map { (offset: $0.offset, weight: $0.element.storageWeight, group: $0.element) }
+            .sorted { a, b in a.weight != b.weight ? a.weight > b.weight : a.offset < b.offset }
+            .map(\.group)
     }
 
     var body: some View {
-        OptionalNavigationStack(embedded: embedded) {
+        // Filtered and sorted once per render (it was evaluated for the empty check and again for the list).
+        let visibleGroups = filteredGroups
+        return OptionalNavigationStack(embedded: embedded) {
             Group {
                 if isLoading {
                     ProgressView("Loading website data...")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if filteredGroups.isEmpty {
+                } else if visibleGroups.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 40))
                             .foregroundColor(.secondary)
                         Text(searchText.isEmpty ? "No Stored Website Data" : "No Matching Websites")
                             .font(.headline)
-                        Text("Cookies and site data from regular tabs appear here. Private tabs never save data.")
+                        Text(isPrivate
+                             ? "No cookies or site data in this Private session."
+                             : "Cookies and site data from regular tabs appear here. Private tabs never save data.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -103,12 +117,13 @@ struct CookieManagerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
-                        ForEach(filteredGroups) { group in
+                        ForEach(visibleGroups) { group in
                             NavigationLink {
                                 DomainCookiesDetailView(
                                     domain: group.domain,
                                     cookies: group.cookies,
                                     records: group.records,
+                                    dataStore: dataStore,
                                     onChanged: {
                                         Task { await loadWebsiteData() }
                                     }
@@ -176,7 +191,6 @@ struct CookieManagerView: View {
 
     private func loadWebsiteData() async {
         isLoading = true
-        let dataStore = WKWebsiteDataStore.default()
 
         let allCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             dataStore.httpCookieStore.getAllCookies { cookies in
@@ -193,13 +207,13 @@ struct CookieManagerView: View {
 
         var cookiesByDomain: [String: [HTTPCookie]] = [:]
         for cookie in allCookies {
-            let d = normalizeDomain(cookie.domain)
+            let d = normalizedWebsiteDomain(cookie.domain)
             cookiesByDomain[d, default: []].append(cookie)
         }
 
         var recordsByDomain: [String: [WKWebsiteDataRecord]] = [:]
         for record in allRecords {
-            let d = normalizeDomain(record.displayName)
+            let d = normalizedWebsiteDomain(record.displayName)
             recordsByDomain[d, default: []].append(record)
         }
 
@@ -216,13 +230,7 @@ struct CookieManagerView: View {
         isLoading = false
     }
 
-    private func normalizeDomain(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n")).lowercased()
-        return trimmed.isEmpty ? "unknown" : trimmed
-    }
-
     private func deleteGroup(_ group: WebsiteDataGroup) async {
-        let dataStore = WKWebsiteDataStore.default()
         for cookie in group.cookies {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 dataStore.httpCookieStore.delete(cookie) {
@@ -230,6 +238,7 @@ struct CookieManagerView: View {
                 }
             }
         }
+        GoogleDarkTheme.clearCache(for: dataStore)
         if !group.records.isEmpty {
             let types = WKWebsiteDataStore.allWebsiteDataTypes()
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -247,6 +256,7 @@ private struct DomainCookiesDetailView: View {
     let domain: String
     @State var cookies: [HTTPCookie]
     @State var records: [WKWebsiteDataRecord]
+    let dataStore: WKWebsiteDataStore
     let onChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -333,7 +343,7 @@ private struct DomainCookiesDetailView: View {
     }
 
     private func deleteSingleCookie(_ cookie: HTTPCookie) async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
+        let store = dataStore.httpCookieStore
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             store.delete(cookie) {
                 continuation.resume()
@@ -344,7 +354,6 @@ private struct DomainCookiesDetailView: View {
     }
 
     private func deleteAllForDomain() async {
-        let dataStore = WKWebsiteDataStore.default()
         for cookie in cookies {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 dataStore.httpCookieStore.delete(cookie) {
@@ -358,8 +367,11 @@ private struct DomainCookiesDetailView: View {
                 continuation.resume(returning: recs)
             }
         }
+        // Delete only the records of this exact site: substring matching also wiped subdomains and look-alike sites
+        // (e.g. "example.com" matched "notexample.com").
+        let targetDomain = normalizedWebsiteDomain(domain)
         let matching = currentRecords.filter {
-            $0.displayName.localizedCaseInsensitiveContains(domain) || domain.localizedCaseInsensitiveContains($0.displayName)
+            normalizedWebsiteDomain($0.displayName) == targetDomain
         }
         if !matching.isEmpty {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -368,6 +380,7 @@ private struct DomainCookiesDetailView: View {
                 }
             }
         }
+        GoogleDarkTheme.clearCache(for: dataStore)
         cookies.removeAll()
         records.removeAll()
         onChanged()

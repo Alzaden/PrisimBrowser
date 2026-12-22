@@ -70,7 +70,8 @@ final class ReadingListManager: ObservableObject {
     }
 
     static func canAdd(_ tab: BrowserTab) -> Bool {
-        guard !tab.isPrivate, !tab.showsFavoritesPage, let url = tab.liveWebView?.url,
+        // Disappearing tabs are `isPrivate == false` but must never write pages (webarchives) to disk either.
+        guard !tab.isPrivate, !tab.isDisappearing, !tab.showsFavoritesPage, let url = tab.liveWebView?.url,
               let scheme = url.scheme?.lowercased() else { return false }
         return scheme == "https" || scheme == "http"
     }
@@ -219,12 +220,16 @@ enum NetscapeBookmarks {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
+    /// Built once instead of recompiling the pattern for every entity decoded in an imported file.
+    private static let numericEntityRegex = try! NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);")
+
     private static func unescape(_ s: String) -> String {
         guard s.contains("&") else { return s }
         var result = s
         let named = ["&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&nbsp;": " "]
         for (entity, char) in named { result = result.replacingOccurrences(of: entity, with: char) }
-        if let numeric = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") {
+        if result.contains("&#") {
+            let numeric = Self.numericEntityRegex
             let ns = result as NSString
             var out = ""
             var last = 0

@@ -28,6 +28,14 @@ struct WebViewContainer: UIViewRepresentable {
     var leadingInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var trailingInset: CGFloat = 0
+    /// Bottom-bar mode only: pages still start below the status bar (top `contentInset`) and scroll up under it; on
+    /// iOS 26+ the native top scroll edge effect is hidden so nothing (no blur, fade or tint) is drawn under the status bar.
+    var extendUnderTopEdge: Bool = false
+    /// iOS 26+ only (ignored on 15–25): Safari's per-page edge treatment (`PageEdgeLayout`). `obscureTop` keeps a page
+    /// with a full-width fixed header below the status bar; `obscureBottom` keeps bottom-fixed UI / full-height apps
+    /// above the floating bottom bar. Both default to false: the page runs edge-to-edge under the chrome.
+    var obscureTop: Bool = false
+    var obscureBottom: Bool = false
     /// Runs when the user pulls to refresh; defaults to reloading the hosted web view.
     var onPullToRefresh: (() -> Void)? = nil
     /// Two-finger pinch in on a fully zoomed-out page (Settings → Tabs & Gestures); nil turns the gesture off.
@@ -65,7 +73,9 @@ struct WebViewContainer: UIViewRepresentable {
         container.setPullToRefreshEnabled(pullToRefresh)
         container.setPinchHandler(onPinchToTabs)
         container.setTouchDownHandler(onTouchDown)
-        container.apply(top: topInset, leading: leadingInset, bottom: bottomInset, trailing: trailingInset)
+        container.apply(top: topInset, leading: leadingInset, bottom: bottomInset, trailing: trailingInset,
+                        extendUnderTopEdge: extendUnderTopEdge,
+                        obscureTop: obscureTop, obscureBottom: obscureBottom)
     }
 
     static func dismantleUIView(_ container: WebViewHostView, coordinator: ()) {
@@ -129,6 +139,9 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     private var leading: CGFloat = 0
     private var bottom: CGFloat = 0
     private var trailing: CGFloat = 0
+    private var extendUnderTopEdge = false
+    private var obscureTop = false
+    private var obscureBottom = false
 
     var onPullToRefresh: (() -> Void)?
     private var pullToRefreshEnabled = false
@@ -159,6 +172,8 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     private var expandedBottom: CGFloat?
     private var viewportInsetSize: CGSize = .zero
     private var appliedViewportInsets: (min: UIEdgeInsets, max: UIEdgeInsets)?
+    /// Set when the insets change or a new web view is installed; `apply` clears it after applying them.
+    private var insetsDirty = false
 
     func host(_ webView: WKWebView) {
         // A tab that went to sleep hands over a new web view instance; drop the old one if it's still here.
@@ -178,6 +193,7 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         self.webView = webView
         addSubview(webView)
         syncRefreshControl()
+        insetsDirty = true
         setNeedsLayout()
         // Split View swap: the web view this container just let go of goes straight to the pane that wants it now.
         if let dropped { Self.handOff(dropped, from: self) }
@@ -325,24 +341,42 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Called on every SwiftUI update; only touches the web view when something actually changed.
-    func apply(top: CGFloat, leading: CGFloat = 0, bottom: CGFloat, trailing: CGFloat = 0) {
+    func apply(top: CGFloat, leading: CGFloat = 0, bottom: CGFloat, trailing: CGFloat = 0,
+               extendUnderTopEdge: Bool = false, obscureTop: Bool = false, obscureBottom: Bool = false) {
+        // The obscure flags only mean anything where `obscuredContentInsets` exists.
+        let obscureTop = Self.supportsObscuredInsets && obscureTop
+        let obscureBottom = Self.supportsObscuredInsets && obscureBottom
         if abs(top - self.top) > 0.5
             || abs(leading - self.leading) > 0.5
             || abs(bottom - self.bottom) > 0.5
-            || abs(trailing - self.trailing) > 0.5 {
+            || abs(trailing - self.trailing) > 0.5
+            || extendUnderTopEdge != self.extendUnderTopEdge
+            || obscureTop != self.obscureTop
+            || obscureBottom != self.obscureBottom {
             self.top = top
             self.leading = leading
             self.bottom = bottom
             self.trailing = trailing
+            self.extendUnderTopEdge = extendUnderTopEdge
+            self.obscureTop = obscureTop
+            self.obscureBottom = obscureBottom
+            insetsDirty = true
             setNeedsLayout()
         }
+        guard insetsDirty else { return }
         layoutIfNeeded()
         applyInsets()
+        insetsDirty = false
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let webView, webView.superview === self else { return }
+        // A container SwiftUI hasn't sized yet (`apply` runs from `updateUIView` right after `makeUIView`) keeps the web
+        // view's current frame. Collapsing it to zero for that one pass made WebKit drop its tiles and re-lay out the
+        // viewport, then do it all again at full size: the page visibly readjusted right as a tab swipe handed the
+        // already-full-screen neighbour web view over to the live container.
+        guard bounds.width > 0, bounds.height > 0 else { return }
         var frame = bounds
         if Self.shrinksFrameAboveBottomChrome {
             frame.size.height = max(0, frame.height - bottom)
@@ -378,19 +412,58 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         guard let webView, webView.superview === self else { return }
         let fitsAboveBottom = Self.shrinksFrameAboveBottomChrome
         if Self.usesViewportInsets { applyViewportInsets() }
-        let target = UIEdgeInsets(top: top, left: 0, bottom: fitsAboveBottom ? 0 : bottom, right: 0)
+        let indicatorTarget = UIEdgeInsets(top: top, left: 0,
+                                           bottom: fitsAboveBottom ? 0 : bottom, right: 0)
+        // An edge WebKit already treats as obscured gets no extra content inset (never double-pad it).
+        // `obscureTop` / `obscureBottom` are always false before iOS 26 (see `apply`).
+        let target = UIEdgeInsets(top: obscureTop ? 0 : indicatorTarget.top, left: 0,
+                                  bottom: obscureBottom ? 0 : indicatorTarget.bottom, right: 0)
+        let scrollView = webView.scrollView
 
-        if #available(iOS 26.0, *), webView.obscuredContentInsets != target {
-            webView.obscuredContentInsets = target
+        if #available(iOS 26.0, *) {
+            // Assigned unconditionally (not only when the getter reads non-zero): until an app sets this explicitly,
+            // WebKit derives the obscured area from the scroll view's adjusted content inset, so our top
+            // `contentInset` became an obscured strip that WebKit fills with the sampled page / fixed-header colour
+            // and keeps pinned under the status bar while scrolling (the "stuck slab"). Normal pages get explicit
+            // zero edges, keeping the page and the floating bottom glass edge-to-edge; the `contentInset` below still
+            // starts them below the status bar at rest, and that strip scrolls away with the content. Only a page
+            // with a full-width fixed header / bottom bar (or a full-height app) gets Safari's obscured edge, which
+            // `BrowserView` fills with the sampled bar colour.
+            let obscured = UIEdgeInsets(top: obscureTop ? top : 0, left: 0,
+                                        bottom: obscureBottom ? bottom : 0, right: 0)
+            if webView.obscuredContentInsets != obscured || obscured == .zero {
+                webView.obscuredContentInsets = obscured
+            }
+            Self.applyTopEdgeEffect(scrollView, hidden: extendUnderTopEdge, for: webView)
         }
 
-        let scrollView = webView.scrollView
+        // iOS 15–25 never reach the block above: the viewport-inset / frame-shrinking paths are unchanged.
+        if scrollView.verticalScrollIndicatorInsets != indicatorTarget {
+            scrollView.verticalScrollIndicatorInsets = indicatorTarget
+        }
         guard scrollView.contentInset != target else { return }
         let wasAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top + 1
         scrollView.contentInset = target
-        scrollView.verticalScrollIndicatorInsets = target
         if wasAtTop {
-            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: -top)
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: -target.top)
+        }
+    }
+
+    /// Web views whose native top scroll edge effect this host hid (bottom-bar mode). Shared across containers because a
+    /// web view moves to a new container when the layout switches, and only the one that hid it should restore it.
+    private static let hiddenTopEdgeEffectWebViews = NSHashTable<WKWebView>.weakObjects()
+
+    /// Bottom-bar mode (iOS 26+): hides UIKit's own top scroll edge effect, whose pocket can render as a hard band
+    /// under the status bar, so the page stays clean and seamless right up to the screen edge. Other layouts (Duo
+    /// floating top bar, top-bar mode) keep whatever UIKit/WebKit chose, restored only if this host hid it.
+    @available(iOS 26.0, *)
+    private static func applyTopEdgeEffect(_ scrollView: UIScrollView, hidden: Bool, for webView: WKWebView) {
+        if hidden {
+            if !scrollView.topEdgeEffect.isHidden { scrollView.topEdgeEffect.isHidden = true }
+            hiddenTopEdgeEffectWebViews.add(webView)
+        } else if hiddenTopEdgeEffectWebViews.contains(webView) {
+            hiddenTopEdgeEffectWebViews.remove(webView)
+            scrollView.topEdgeEffect.isHidden = false
         }
     }
 }

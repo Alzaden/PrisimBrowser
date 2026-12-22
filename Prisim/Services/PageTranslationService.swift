@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import SwiftUI
 import WebKit
 #if canImport(Translation)
 import Translation
@@ -69,15 +70,19 @@ private func mergeTranslatedBatch(
     original: [(id: String, text: String)],
     translated: [(id: String, text: String)],
     passthrough: [String: String]
-) -> [(id: String, text: String)] {
+) throws -> [(id: String, text: String)] {
     var byID = passthrough
     for item in translated {
         byID[item.id] = item.text
     }
-    return original.compactMap { item in
+    let merged: [(id: String, text: String)] = original.compactMap { item in
         guard let text = byID[item.id] else { return nil }
         return (id: item.id, text: text)
     }
+    guard merged.count == original.count else {
+        throw PageTranslatorError.countMismatch(expected: original.count, actual: merged.count)
+    }
+    return merged
 }
 
 #if canImport(Translation)
@@ -97,40 +102,220 @@ struct ApplePageTranslator: PageTranslator {
         let requests = translatable.map {
             TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id)
         }
-        var byID: [String: String] = passthrough
+        var translated: [(id: String, text: String)] = []
         for try await response in session.translate(batch: requests) {
-            if let id = response.clientIdentifier {
-                byID[id] = response.targetText
-            }
+            guard let id = response.clientIdentifier else { continue }
+            translated.append((id: id, text: response.targetText))
         }
-        return batch.compactMap { item in
-            guard let translated = byID[item.id] else { return nil }
-            return (id: item.id, text: translated)
+        return try mergeTranslatedBatch(original: batch, translated: translated, passthrough: passthrough)
+    }
+}
+
+/// Owns the SwiftUI `.translationTask` that supplies the on-device `TranslationSession` (iOS 18+). A
+/// `TranslationSession` can only be created by `.translationTask`, so `BrowserView` hosts
+/// `PageTranslationHostView`; tabs borrow the shared session for a batch and fall back to
+/// `NetworkPageTranslator` when the language pair isn't installed or no session is available.
+@available(iOS 18.0, *)
+@MainActor
+final class AppleTranslationBridge: ObservableObject {
+    static let shared = AppleTranslationBridge()
+
+    /// Read by `AppleTranslationHostView`; changing it starts a new `.translationTask` with a fresh session.
+    @Published private(set) var configuration: TranslationSession.Configuration?
+
+    private var activeToken: UUID?
+    private var hostToken: UUID?
+    private var session: TranslationSession?
+    private var activeSource: String?
+    private var activeTarget: String?
+    private var inFlight = 0
+    private var idleTask: Task<Void, Never>?
+    private var availabilityCache: [String: (installed: Bool, checkedAt: Date)] = [:]
+    private var waiters: [UUID: CheckedContinuation<TranslationSession?, Never>] = [:]
+    private var waiterTimeouts: [UUID: Task<Void, Never>] = [:]
+
+    private static let sessionTimeoutNanoseconds: UInt64 = 5_000_000_000
+    private static let idleTimeoutNanoseconds: UInt64 = 30_000_000_000
+    private static let availabilityLifetime: TimeInterval = 60
+
+    private init() {}
+
+    /// Translates one batch on device when the pair is installed and the session is free. Returns nil so the
+    /// caller falls back to `NetworkPageTranslator` when on-device translation can't take this batch.
+    func translate(
+        batch: [(id: String, text: String)],
+        from source: String?,
+        to target: String
+    ) async throws -> [(id: String, text: String)]? {
+        guard !batch.isEmpty else { return [] }
+        guard let session = await acquireSession(source: source, target: target, sample: batch[0].text) else {
+            return nil
+        }
+        inFlight += 1
+        idleTask?.cancel()
+        idleTask = nil
+        defer {
+            inFlight = max(0, inFlight - 1)
+            if inFlight == 0 { scheduleIdleTeardown() }
+        }
+        do {
+            return try await ApplePageTranslator(session: session).translate(batch: batch, from: source, to: target)
+        } catch {
+            // Interrupted or model unavailable: drop this session; the caller uses the network backend.
+            if activeTarget == target { endSession() }
+            return nil
         }
     }
 
-    func translateStreaming(
-        batch: [(id: String, text: String)],
-        onItem: @MainActor @escaping (String, String) -> Void
-    ) async throws {
-        guard !batch.isEmpty else { return }
-        let (translatable, passthrough) = partitionTranslatableBatch(batch)
-        for item in batch where passthrough[item.id] != nil {
-            await onItem(item.id, item.text)
+    /// Called by the host view for the configuration's `.translationTask`. Keeps the task (and therefore the
+    /// session) alive until the session is ended or SwiftUI cancels it.
+    func host(session: TranslationSession) async {
+        guard let token = activeToken else { return }
+        hostToken = token
+        self.session = session
+        for id in Array(waiters.keys) { resumeWaiter(id, with: session) }
+        while !Task.isCancelled && hostToken == token {
+            try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        guard !translatable.isEmpty else { return }
-        let requests = translatable.map {
-            TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id)
+        if hostToken == token {
+            hostToken = nil
+            self.session = nil
+            for id in Array(waiters.keys) { resumeWaiter(id, with: nil) }
         }
-        for try await response in session.translate(batch: requests) {
-            guard !Task.isCancelled else { return }
-            if let id = response.clientIdentifier {
-                await onItem(id, response.targetText)
+    }
+
+    // MARK: Session lifecycle
+
+    private func acquireSession(source: String?, target: String, sample: String) async -> TranslationSession? {
+        let samePair = activeTarget == target && (activeSource == source || activeSource == nil || source == nil)
+        if let session, samePair { return session }
+        if let token = activeToken {
+            // Join a session that is starting for the same pair; a different pair stays on the network backend.
+            guard samePair else { return nil }
+            return await waitForSession(token: token)
+        }
+        guard await isInstalled(source: source, target: target, sample: sample) else { return nil }
+        // Another batch may have started (or finished starting) a session during the availability check: join it
+        // instead of replacing its token, which would orphan that batch's waiter and send it to the network.
+        if activeToken != nil || session != nil {
+            return await acquireSession(source: source, target: target, sample: sample)
+        }
+        let token = UUID()
+        activeToken = token
+        activeSource = source
+        activeTarget = target
+        configuration = TranslationSession.Configuration(
+            source: source.flatMap { $0.isEmpty ? nil : Locale.Language(identifier: $0) },
+            target: Locale.Language(identifier: target)
+        )
+        let acquired = await waitForSession(token: token)
+        if acquired == nil, activeToken == token { endSession() }
+        return acquired
+    }
+
+    private func waitForSession(token: UUID) async -> TranslationSession? {
+        if hostToken == token, let session { return session }
+        guard activeToken == token else { return nil }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<TranslationSession?, Never>) in
+                if Task.isCancelled || activeToken != token {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                waiters[waiterID] = continuation
+                waiterTimeouts[waiterID] = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.sessionTimeoutNanoseconds)
+                    guard !Task.isCancelled else { return }
+                    self?.resumeWaiter(waiterID, with: nil)
+                }
             }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.resumeWaiter(waiterID, with: nil) }
         }
+    }
+
+    private func resumeWaiter(_ id: UUID, with session: TranslationSession?) {
+        waiterTimeouts.removeValue(forKey: id)?.cancel()
+        guard let continuation = waiters.removeValue(forKey: id) else { return }
+        continuation.resume(returning: session)
+    }
+
+    private func endSession() {
+        idleTask?.cancel()
+        idleTask = nil
+        activeToken = nil
+        hostToken = nil
+        session = nil
+        activeSource = nil
+        activeTarget = nil
+        if configuration != nil { configuration = nil }
+        for id in Array(waiters.keys) { resumeWaiter(id, with: nil) }
+        for task in waiterTimeouts.values { task.cancel() }
+        waiterTimeouts.removeAll()
+    }
+
+    private func scheduleIdleTeardown() {
+        idleTask?.cancel()
+        idleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.idleTimeoutNanoseconds)
+            guard !Task.isCancelled, let self, self.inFlight == 0 else { return }
+            self.endSession()
+        }
+    }
+
+    /// Only `.installed` pairs use on-device translation: a supported-but-not-downloaded pair would make the
+    /// system show a download prompt during page translation, so it stays on the network backend.
+    private func isInstalled(source: String?, target: String, sample: String) async -> Bool {
+        let key = "\(source ?? "auto")|\(target)"
+        if let cached = availabilityCache[key],
+           Date().timeIntervalSince(cached.checkedAt) < Self.availabilityLifetime {
+            return cached.installed
+        }
+        let availability = LanguageAvailability()
+        let targetLanguage = Locale.Language(identifier: target)
+        let status: LanguageAvailability.Status?
+        if let source, !source.isEmpty {
+            status = await availability.status(from: Locale.Language(identifier: source), to: targetLanguage)
+        } else {
+            status = try? await availability.status(for: String(sample.prefix(200)), to: targetLanguage)
+        }
+        let installed = status == .installed
+        availabilityCache[key] = (installed, Date())
+        return installed
+    }
+}
+
+/// Hidden host for `AppleTranslationBridge`: `.translationTask` supplies the on-device session.
+@available(iOS 18.0, *)
+private struct AppleTranslationHostView: View {
+    @ObservedObject private var bridge = AppleTranslationBridge.shared
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .translationTask(bridge.configuration) { session in
+                await bridge.host(session: session)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 #endif
+
+/// Zero-size host kept in `BrowserView` so iOS 18+ can use the on-device `TranslationSession`; a no-op on
+/// older systems.
+struct PageTranslationHostView: View {
+    var body: some View {
+        Group {
+            #if canImport(Translation)
+            if #available(iOS 18.0, *) {
+                AppleTranslationHostView()
+            }
+            #endif
+        }
+    }
+}
 
 /// iOS 15–17 primary backend: Microsoft Edge batch translation over `PrivacyNetwork.session`.
 struct EdgePageTranslator: PageTranslator {
@@ -177,13 +362,16 @@ struct EdgePageTranslator: PageTranslator {
             }
             return (id: item.id, text: text)
         }
-        return mergeTranslatedBatch(original: batch, translated: translated, passthrough: passthrough)
+        return try mergeTranslatedBatch(original: batch, translated: translated, passthrough: passthrough)
     }
 }
 
 /// iOS 15–17 fallback backend: Google Translate `gtx` endpoint over `PrivacyNetwork.session`.
 struct GoogleGTXPageTranslator: PageTranslator {
-    private static let separator = "\n§\n"
+    /// U+241E (SYMBOL FOR RECORD SEPARATOR): unlike `§` it never appears in real page text (German / legal pages
+    /// are full of `§`, which split the response into too many parts and failed the batch).
+    private static let marker = "\u{241E}"
+    private static let separator = "\n" + marker + "\n"
 
     func translate(
         batch: [(id: String, text: String)],
@@ -194,7 +382,9 @@ struct GoogleGTXPageTranslator: PageTranslator {
         let (translatable, passthrough) = partitionTranslatableBatch(batch)
         guard !translatable.isEmpty else { return batch }
 
-        let joined = translatable.map(\.text).joined(separator: Self.separator)
+        // A marker already in the text would split it: dropped (it carries no meaning on a page).
+        let joined = translatable.map { $0.text.replacingOccurrences(of: Self.marker, with: " ") }
+            .joined(separator: Self.separator)
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
         components?.queryItems = [
             URLQueryItem(name: "client", value: "gtx"),
@@ -216,14 +406,44 @@ struct GoogleGTXPageTranslator: PageTranslator {
             throw PageTranslatorError.invalidResponse
         }
         let combined = segments.compactMap { $0.first as? String }.joined()
-        let split = combined.components(separatedBy: "§").map {
+        let split = combined.components(separatedBy: Self.marker).map {
             $0.trimmingCharacters(in: CharacterSet.newlines)
         }
         guard split.count == translatable.count else {
             throw PageTranslatorError.countMismatch(expected: translatable.count, actual: split.count)
         }
         let translated = zip(translatable, split).map { (id: $0.id, text: $1) }
-        return mergeTranslatedBatch(original: batch, translated: translated, passthrough: passthrough)
+        return try mergeTranslatedBatch(original: batch, translated: translated, passthrough: passthrough)
+    }
+}
+
+/// Caps concurrent network translation requests. The page script posts every batch of a long page at once and each
+/// becomes its own task; unthrottled, hundreds of requests queue inside URLSession, where the later ones hit their
+/// 20 s timeout before they even start and one such failure aborts the whole page translation.
+actor NetworkTranslationLimiter {
+    static let shared = NetworkTranslationLimiter(limit: 3)
+
+    private let limit: Int
+    private var running = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = max(1, limit) }
+
+    func acquire() async {
+        if running < limit {
+            running += 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Hands the slot straight to the next waiter (FIFO), or frees it.
+    func release() {
+        if waiters.isEmpty {
+            running = max(0, running - 1)
+        } else {
+            waiters.removeFirst().resume()
+        }
     }
 }
 
@@ -237,11 +457,42 @@ struct NetworkPageTranslator: PageTranslator {
         from source: String?,
         to target: String
     ) async throws -> [(id: String, text: String)] {
+        let limiter = NetworkTranslationLimiter.shared
+        await limiter.acquire()
         do {
-            return try await edge.translate(batch: batch, from: source, to: target)
+            // A batch from a page the user already left (session reset) gives its slot back without a request.
+            try Task.checkCancellation()
+            let result: [(id: String, text: String)]
+            do {
+                result = try await edge.translate(batch: batch, from: source, to: target)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                result = try await google.translate(batch: batch, from: source, to: target)
+            }
+            await limiter.release()
+            return result
         } catch {
-            return try await google.translate(batch: batch, from: source, to: target)
+            await limiter.release()
+            throw error
         }
+    }
+}
+
+/// Shared Private Browsing AI gate: "Allow AI in Private Tabs" off (the default) blocks translation in Private tabs.
+/// One place for the setting key and check, used by auto-translate, translation starts and the Top Bar actions.
+enum AIPrivacyGate {
+    static let disableAIInPrivateTabsKey = "ag_disableAIInPrivateTabs"
+
+    static var isAIBlockedInPrivateTabs: Bool {
+        UserDefaults.standard.object(forKey: disableAIInPrivateTabsKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: disableAIInPrivateTabsKey)
+    }
+
+    static func blocksAI(isPrivate: Bool, aiDisabledInPrivateTabs: Bool = isAIBlockedInPrivateTabs) -> Bool {
+        isPrivate && aiDisabledInPrivateTabs
     }
 }
 
@@ -397,6 +648,8 @@ enum PageTranslationBridge {
       var mutationTimer = null;
       var settleTimer = null;
       var pendingMutations = [];
+      var MAX_PENDING_MUTATIONS = 400;
+      var mutationOverflow = false;
       var flushScheduled = false;
 
       function cacheKey(text) {
@@ -455,7 +708,8 @@ enum PageTranslationBridge {
         }
         if (!queuedIds.has(id)) {
           queuedIds.add(id);
-          pendingQueue.push({ id: id, text: entry.originalText, visible: isInViewport(node) });
+          var visible = pendingQueue.length < 200 ? isInViewport(node) : false;
+          pendingQueue.push({ id: id, text: entry.originalText, visible: visible });
         }
         return id;
       }
@@ -471,8 +725,24 @@ enum PageTranslationBridge {
         }
       }
 
+      // Drops entries whose nodes left the document, so removed SPA content doesn't stay pinned in memory and
+      // doesn't keep re-queuing dead text. Called before each mutation pass and re-scan.
+      function pruneDisconnected() {
+        entries.forEach(function (entry, id) {
+          if (!entry || !entry.node || entry.node.isConnected === false) {
+            entries.delete(id);
+            queuedIds.delete(id);
+          }
+        });
+        if (pendingQueue.length) {
+          pendingQueue = pendingQueue.filter(function (item) { return entries.has(item.id); });
+        }
+      }
+
       function collectRoot(root) {
         if (!root) return;
+        // A node queued by the mutation observer may be removed again before the debounce fires.
+        if (root.isConnected === false) return;
         if (root.nodeType === 3) {
           if (!isSkippedElement(root.parentElement) && isTranslatableText(root.nodeValue)) {
             registerEntry(root, null, root.nodeValue);
@@ -563,19 +833,40 @@ enum PageTranslationBridge {
         if (typeof MutationObserver !== "function" || !document.body) return;
         observer = new MutationObserver(function (mutations) {
           if (!activeSessionId) return;
+          var sawRemoval = false;
           for (var i = 0; i < mutations.length; i++) {
             var m = mutations[i];
             if (m.type === "childList") {
-              for (var j = 0; j < m.addedNodes.length; j++) {
-                pendingMutations.push(m.addedNodes[j]);
+              if (!mutationOverflow) {
+                for (var j = 0; j < m.addedNodes.length; j++) {
+                  if (pendingMutations.length >= MAX_PENDING_MUTATIONS) {
+                    // Too many roots: drop them and re-scan the body once instead of holding every node.
+                    mutationOverflow = true;
+                    pendingMutations = [];
+                    break;
+                  }
+                  pendingMutations.push(m.addedNodes[j]);
+                }
               }
+              if (m.removedNodes.length) sawRemoval = true;
             }
           }
-          if (!pendingMutations.length) return;
-          clearTimeout(mutationTimer);
+          // A removal-only mutation still schedules a pass so disconnected entries are pruned.
+          if (!pendingMutations.length && !sawRemoval && !mutationOverflow) return;
+          // Throttle, not debounce: a page that mutates continuously (clocks, tickers, live feeds) must not
+          // postpone the pass forever while `pendingMutations` keeps growing.
+          if (mutationTimer) return;
           mutationTimer = setTimeout(function () {
+            mutationTimer = null;
             var roots = pendingMutations.splice(0, pendingMutations.length);
-            for (var k = 0; k < roots.length; k++) collectRoot(roots[k]);
+            var fullScan = mutationOverflow;
+            mutationOverflow = false;
+            pruneDisconnected();
+            if (fullScan) {
+              collectRoot(document.body);
+            } else {
+              for (var k = 0; k < roots.length; k++) collectRoot(roots[k]);
+            }
             if (pendingQueue.length && !flushScheduled) flushQueue();
           }, 250);
         });
@@ -586,6 +877,7 @@ enum PageTranslationBridge {
         clearTimeout(mutationTimer);
         mutationTimer = null;
         pendingMutations = [];
+        mutationOverflow = false;
         if (observer) {
           observer.disconnect();
           observer = null;
@@ -657,6 +949,7 @@ enum PageTranslationBridge {
         },
         rescan: function () {
           if (!activeSessionId || showingOriginal || !document.body) return;
+          pruneDisconnected();
           collectRoot(document.body);
           if (pendingQueue.length && !flushScheduled) flushQueue();
         },
@@ -666,11 +959,13 @@ enum PageTranslationBridge {
           stopObserver();
           activeSessionId = null;
           showingOriginal = true;
-          queuedIds.clear();
-          pendingQueue = [];
           entries.forEach(function (entry) {
             writeEntry(entry, entry.originalText);
           });
+          // Release every node reference: a restored page keeps no translator state between sessions.
+          entries.clear();
+          queuedIds.clear();
+          pendingQueue = [];
         },
         stop: function () {
           this.restore();

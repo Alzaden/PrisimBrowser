@@ -15,8 +15,13 @@ struct BookmarkItem: Identifiable, Codable, Equatable {
 @MainActor
 final class BookmarksManager: ObservableObject {
     @Published var bookmarks: [BookmarkItem] = [] {
-        didSet { if !isRestoring { save() } }
+        didSet {
+            version &+= 1
+            if !isRestoring { save() }
+        }
     }
+    /// Bumped on every bookmark change, so views can cache derived summaries (Start Page Frequently Visited).
+    private(set) var version = 0
     /// True while `load()` assigns what it just read: writing it straight back (JSON encode + UserDefaults write on
     /// the main thread during launch) is wasted work.
     private var isRestoring = false
@@ -69,6 +74,30 @@ final class BookmarksManager: ObservableObject {
 
     func delete(at offsets: IndexSet) {
         bookmarks.remove(atOffsets: offsets)
+    }
+
+    /// Edits a Favorite in place (Start Page → Edit Favorites). An empty title falls back to the URL's host.
+    /// Returns false (and changes nothing) when `id` is gone or another Favorite already has that URL.
+    @discardableResult
+    func updateBookmark(id: UUID, title: String, urlString: String) -> Bool {
+        guard let idx = bookmarks.firstIndex(where: { $0.id == id }) else { return false }
+        let norm = normalize(urlString)
+        guard !bookmarks.contains(where: { $0.id != id && normalize($0.urlString) == norm }) else { return false }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var item = bookmarks[idx]
+        item.title = cleanTitle.isEmpty ? (URL(string: urlString)?.host ?? urlString) : cleanTitle
+        item.urlString = urlString
+        guard item != bookmarks[idx] else { return true }
+        bookmarks[idx] = item
+        return true
+    }
+
+    func removeBookmark(id: UUID) {
+        bookmarks.removeAll { $0.id == id }
+    }
+
+    func move(from source: IndexSet, to destination: Int) {
+        bookmarks.move(fromOffsets: source, toOffset: destination)
     }
 
     private func normalize(_ url: String) -> String {
@@ -143,8 +172,13 @@ final class HistoryManager: ObservableObject {
     /// updates while browsing costs one JSON encode + write instead of one per change. User deletions and the app
     /// going to the background (or terminating) write immediately.
     @Published var entries: [HistoryEntry] = [] {
-        didSet { if !isRestoring { scheduleSave() } }
+        didSet {
+            version &+= 1
+            if !isRestoring { scheduleSave() }
+        }
     }
+    /// Bumped on every history change, so views can cache derived summaries (Start Page Frequently Visited).
+    private(set) var version = 0
     /// True while `load()` assigns the saved history (re-saving it 2 s into launch would only rewrite the same data).
     private var isRestoring = false
 
@@ -155,7 +189,10 @@ final class HistoryManager: ObservableObject {
     /// Sites whose visits leave the history once no tab shows them (Z-Browser's `HistoryAutoDelete`): when their
     /// last tab closes, when the app goes to the background, and at launch. A site covers its subdomains.
     @Published private(set) var forgetSites: Set<String> = [] {
-        didSet { UserDefaults.standard.set(forgetSites.sorted(), forKey: Self.forgetSitesKey) }
+        didSet {
+            guard !isRestoring else { return }
+            UserDefaults.standard.set(forgetSites.sorted(), forKey: Self.forgetSitesKey)
+        }
     }
 
     private static let storageKey = "ag_history_v1"
@@ -164,7 +201,9 @@ final class HistoryManager: ObservableObject {
 
     init() {
         load()
+        isRestoring = true
         forgetSites = Set(UserDefaults.standard.stringArray(forKey: Self.forgetSitesKey) ?? [])
+        isRestoring = false
         // At launch no tab shows anything yet (an app ended from the app switcher is never told).
         cleanForgottenSites()
         pruneExpired()

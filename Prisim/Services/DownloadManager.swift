@@ -12,6 +12,7 @@ struct DownloadItem: Identifiable {
     var errorMessage: String?
     /// Started from a Private tab: saved to a temporary folder that is wiped when Private Browsing ends.
     var isPrivate: Bool = false
+    var isDisappearing: Bool = false
     /// Runs on URLSession (pausable / resumable); false for WebKit downloads (blob:, data:, POST results).
     var isSessionDownload: Bool = false
     /// Paused by the user (URLSession only); `resumeData` holds where it stopped, if the server allows resuming.
@@ -59,9 +60,34 @@ final class DownloadFileNamer: @unchecked Sendable {
     /// Moves a finished file into `dir` under a free name and returns where it landed.
     func move(_ source: URL, named filename: String, into dir: URL) throws -> URL {
         lock.lock(); defer { lock.unlock() }
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = uniqueURL(for: filename, in: dir)
-        try FileManager.default.moveItem(at: source, to: url)
+        do {
+            try fm.moveItem(at: source, to: url)
+        } catch let error as NSError where Self.shouldFallbackToCopy(error) {
+            do {
+                try fm.copyItem(at: source, to: url)
+                try? fm.removeItem(at: source)
+            } catch {
+                try? fm.removeItem(at: url)
+                throw error
+            }
+        }
         return url
+    }
+
+    private static func shouldFallbackToCopy(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain {
+            return error.code == NSFileWriteNoPermissionError || error.code == NSFileReadNoPermissionError
+        }
+        if error.domain == NSPOSIXErrorDomain {
+            return error.code == Int(EXDEV) || error.code == Int(EACCES) || error.code == Int(EPERM)
+        }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return shouldFallbackToCopy(underlying)
+        }
+        return false
     }
 
     func release(_ path: String) {
@@ -103,6 +129,21 @@ struct SessionDownloadRecord: Codable {
     let suggestedFilename: String?
     let sourceURL: URL?
     let isPrivate: Bool
+    let isDisappearing: Bool
+    init(itemID: UUID, suggestedFilename: String?, sourceURL: URL?, isPrivate: Bool, isDisappearing: Bool = false, directory: String, createdAt: Date) {
+        self.itemID = itemID; self.suggestedFilename = suggestedFilename; self.sourceURL = sourceURL
+        self.isPrivate = isPrivate; self.isDisappearing = isDisappearing; self.directory = directory; self.createdAt = createdAt
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        itemID = try c.decode(UUID.self, forKey: .itemID)
+        suggestedFilename = try c.decodeIfPresent(String.self, forKey: .suggestedFilename)
+        sourceURL = try c.decodeIfPresent(URL.self, forKey: .sourceURL)
+        isPrivate = try c.decode(Bool.self, forKey: .isPrivate)
+        isDisappearing = try c.decodeIfPresent(Bool.self, forKey: .isDisappearing) ?? false
+        directory = try c.decode(String.self, forKey: .directory)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+    }
     /// Destination folder relative to Documents (regular downloads; Private ones always use the temporary folder).
     let directory: String
     let createdAt: Date
@@ -259,6 +300,7 @@ final class DownloadManager: NSObject, ObservableObject {
         let observation: NSKeyValueObservation?
         let download: WKDownload
         let isPrivate: Bool
+        let isDisappearing: Bool
     }
 
     private var activeDownloads: [ObjectIdentifier: ActiveDownload] = [:]
@@ -316,13 +358,15 @@ final class DownloadManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        // Anything left over from a previous run (crash / force quit) is removed at launch.
-        Self.removePrivateDownloadsDirectory()
+        // Anything left over from a previous run (crash / force quit) is removed at launch, off the main thread.
+        // Serialized on `privateDirectoryQueue`, so a Private download that starts later can't lose its folder.
+        Self.schedulePrivateDownloadsLaunchCleanup()
         loadExistingDownloads()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
-            Self.removePrivateDownloadsDirectory()
+            // Synchronous on exit: waits for the launch cleanup or a folder creation first, then wipes the folder.
+            Self.removePrivateDownloadsDirectorySync()
         }
     }
 
@@ -381,18 +425,42 @@ final class DownloadManager: NSObject, ObservableObject {
         FileManager.default.temporaryDirectory.appendingPathComponent("PrivateDownloads", isDirectory: true)
     }
 
-    /// The Private downloads folder, created (with complete file protection) if needed.
-    nonisolated private static var ensuredPrivateDirectory: URL {
+    /// Serial utility queue that serializes creating and removing the Private downloads folder: launch cleanup
+    /// runs off the main thread and always finishes before any later Private download can create the folder again
+    /// (FIFO order on this queue).
+    nonisolated private static let privateDirectoryQueue = DispatchQueue(
+        label: "com.fares.prisim.downloads.private-directory", qos: .utility
+    )
+
+    /// The Private downloads folder, created (with complete file protection) if needed. Waits for any queued
+    /// launch cleanup first, so a folder created this session is never deleted by the delayed cleanup.
+    nonisolated static var ensuredPrivateDirectory: URL {
         let dir = privateDownloadsDirectory
-        try? FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete]
-        )
+        privateDirectoryQueue.sync {
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+        }
         return dir
     }
 
+    /// Deletes the Private downloads folder if it exists. Runs only on `privateDirectoryQueue`.
     nonisolated private static func removePrivateDownloadsDirectory() {
-        try? FileManager.default.removeItem(at: privateDownloadsDirectory)
+        let dir = privateDownloadsDirectory
+        guard FileManager.default.fileExists(atPath: dir.path) else { return }
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// Launch cleanup, off the main thread: removes a Private downloads folder left over from a previous run.
+    nonisolated private static func schedulePrivateDownloadsLaunchCleanup() {
+        privateDirectoryQueue.async { removePrivateDownloadsDirectory() }
+    }
+
+    /// Synchronous removal for Private purges, Clear Data and app exit: waits for the queued launch cleanup or a
+    /// folder creation first, then deletes the folder.
+    nonisolated private static func removePrivateDownloadsDirectorySync() {
+        privateDirectoryQueue.sync { removePrivateDownloadsDirectory() }
     }
 
     /// Private-tab web views use a non-persistent data store.
@@ -466,7 +534,8 @@ final class DownloadManager: NSObject, ObservableObject {
         request original: URLRequest,
         suggestedFilename: String?,
         from webView: WKWebView,
-        isPrivate: Bool
+        isPrivate: Bool,
+        isDisappearing: Bool = false
     ) -> Bool {
         guard let url = original.url,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -482,6 +551,7 @@ final class DownloadManager: NSObject, ObservableObject {
             isCompleted: false,
             errorMessage: nil,
             isPrivate: isPrivate,
+            isDisappearing: isDisappearing,
             isSessionDownload: true,
             suggestedFilename: cleanName
         )
@@ -507,7 +577,18 @@ final class DownloadManager: NSObject, ObservableObject {
             let userAgent = try? await webView?.evaluateJavaScript("navigator.userAgent") as? String
             // Removed (or Private Browsing ended) while the cookies were being read.
             guard let self, self.downloads.contains(where: { $0.id == item.id }) else { return }
-            let request = Self.replayRequest(for: url, cookies: cookies, userAgent: userAgent, referrer: referrer)
+            var request = Self.replayRequest(for: url, cookies: cookies, userAgent: userAgent, referrer: referrer)
+            if !(item.isPrivate || item.isDisappearing), !cookies.isEmpty {
+                // The background session follows redirects without asking its delegate, so the Cookie header is
+                // built for the host the chain ends at instead (none when the chain can't be walked).
+                let finalURL = await Self.resolveRedirects(from: url, cookies: cookies, userAgent: userAgent, referrer: referrer)
+                guard self.downloads.contains(where: { $0.id == item.id }) else { return }
+                if let finalURL {
+                    request = Self.replayRequest(for: finalURL, cookies: cookies, userAgent: userAgent, referrer: referrer)
+                } else {
+                    request.setValue(nil, forHTTPHeaderField: "Cookie")
+                }
+            }
             self.replayRequests[item.id] = request
             self.resumeSessionTask(request, for: item, suggestedFilename: cleanName)
         }
@@ -521,7 +602,7 @@ final class DownloadManager: NSObject, ObservableObject {
         suggestedFilename: String?,
         resumeData: Data? = nil
     ) {
-        let session = item.isPrivate ? privateSession : backgroundSession
+        let session = (item.isPrivate || item.isDisappearing) ? privateSession : backgroundSession
         let task: URLSessionDownloadTask
         if let resumeData {
             task = session.downloadTask(withResumeData: resumeData)
@@ -535,14 +616,15 @@ final class DownloadManager: NSObject, ObservableObject {
             suggestedFilename: suggestedFilename,
             sourceURL: item.sourceURL,
             isPrivate: item.isPrivate,
-            directory: item.isPrivate ? "" : Self.regularDownloadsFolderName,
+            isDisappearing: item.isDisappearing,
+            directory: (item.isPrivate || item.isDisappearing) ? "" : Self.regularDownloadsFolderName,
             createdAt: Date()
         )
         // Recorded before `resume()`, so even an instant completion finds its destination.
-        registry.insert(record, taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
+        registry.insert(record, taskID: task.taskIdentifier, kind: (item.isPrivate || item.isDisappearing) ? .ephemeral : .background)
         sessionTasks[item.id] = task
         progressGate.begin(item.id)
-        if item.isPrivate { beginPrivateGrace(for: task.taskIdentifier) }
+        if item.isPrivate || item.isDisappearing { beginPrivateGrace(for: task.taskIdentifier) }
         task.resume()
     }
 
@@ -564,6 +646,39 @@ final class DownloadManager: NSObject, ObservableObject {
             request.setValue("\(refScheme)://\(host)\(port)/", forHTTPHeaderField: "Referer")
         }
         return request
+    }
+
+    /// Refuses every redirect, so the 3xx response itself comes back to `resolveRedirects`.
+    private final class RedirectStopper: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    /// Where `url`'s redirect chain ends, walked hop by hop through `PrivacyNetwork.session` with each hop's own
+    /// cookies (every GET is cancelled once its headers arrive). Nil when the chain can't be followed (network
+    /// error, non-http(s) target, more than 10 hops).
+    private static func resolveRedirects(from url: URL, cookies: [HTTPCookie], userAgent: String?, referrer: URL?) async -> URL? {
+        let stopper = RedirectStopper()
+        var current = url
+        for _ in 0..<10 {
+            var probe = replayRequest(for: current, cookies: cookies, userAgent: userAgent, referrer: referrer)
+            probe.timeoutInterval = 20
+            guard let (bytes, response) = try? await PrivacyNetwork.session.bytes(for: probe, delegate: stopper) else { return nil }
+            bytes.task.cancel()
+            guard let http = response as? HTTPURLResponse, (300...399).contains(http.statusCode),
+                  let location = http.value(forHTTPHeaderField: "Location") else { return current }
+            guard let next = URL(string: location, relativeTo: current)?.absoluteURL,
+                  let scheme = next.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+            current = next
+        }
+        return nil
     }
 
     /// Cookies a browser would send to `url` (domain, path, Secure and expiry rules).
@@ -640,8 +755,8 @@ final class DownloadManager: NSObject, ObservableObject {
                 if let resumeData { downloads[idx].resumeData = resumeData }
             }
         } else if let destination {
-            if record.isPrivate {
-                // Private Browsing ended while the file was arriving.
+            if record.isPrivate || record.isDisappearing {
+                // Ephemeral browsing ended while the file was arriving.
                 try? FileManager.default.removeItem(at: destination)
             } else if downloads.contains(where: { $0.destinationURL?.standardizedFileURL == destination.standardizedFileURL }) {
                 // Already listed (found in Documents/Downloads at launch).
@@ -656,6 +771,27 @@ final class DownloadManager: NSObject, ObservableObject {
                     isCompleted: true,
                     errorMessage: nil,
                     isPrivate: false
+                ), at: 0)
+            }
+        } else if let errorMessage {
+            DiagnosticsManager.shared.recordError(
+                "Download failed: \(errorMessage)\(resumeData != nil ? " (resumable)" : "")", category: "Downloads"
+            )
+            if !record.isPrivate && !record.isDisappearing {
+                downloads.insert(DownloadItem(
+                    id: record.itemID,
+                    filename: DownloadManager.sanitizedFilename(
+                        record.suggestedFilename ?? record.sourceURL?.lastPathComponent ?? "download"
+                    ),
+                    sourceURL: record.sourceURL,
+                    destinationURL: nil,
+                    progress: 0,
+                    isCompleted: false,
+                    errorMessage: errorMessage,
+                    isPrivate: false,
+                    isSessionDownload: true,
+                    resumeData: resumeData,
+                    suggestedFilename: record.suggestedFilename
                 ), at: 0)
             }
         }
@@ -689,7 +825,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
     /// Starts tracking a WKDownload (called when a navigation becomes a download). The destination is chosen later,
     /// in `decideDestinationUsing`, so each download is registered exactly once.
-    func track(_ download: WKDownload, suggestedFilename: String, isPrivate: Bool? = nil) {
+    func track(_ download: WKDownload, suggestedFilename: String, isPrivate: Bool? = nil, isDisappearing: Bool = false) {
         let key = ObjectIdentifier(download)
         guard activeDownloads[key] == nil else { return }
         let isPrivate = isPrivate ?? Self.isFromPrivateTab(download)
@@ -701,7 +837,8 @@ final class DownloadManager: NSObject, ObservableObject {
             progress: 0.0,
             isCompleted: false,
             errorMessage: nil,
-            isPrivate: isPrivate
+            isPrivate: isPrivate,
+            isDisappearing: isDisappearing
         )
         downloads.insert(item, at: 0)
 
@@ -716,7 +853,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 self.updateProgress(itemID, fraction)
             }
         }
-        activeDownloads[key] = ActiveDownload(id: itemID, observation: obs, download: download, isPrivate: isPrivate)
+        activeDownloads[key] = ActiveDownload(id: itemID, observation: obs, download: download, isPrivate: isPrivate, isDisappearing: isDisappearing)
         let bgID = UIApplication.shared.beginBackgroundTask(withName: "WebKit download") { [weak self] in
             MainActor.assumeIsolated {
                 if let id = self?.webKitGraceTasks.removeValue(forKey: key) {
@@ -737,9 +874,10 @@ final class DownloadManager: NSObject, ObservableObject {
             track(download, suggestedFilename: suggestedFilename)
         }
         let isPrivate = activeDownloads[key]?.isPrivate ?? Self.isFromPrivateTab(download)
+        let isDisappearing = activeDownloads[key]?.isDisappearing ?? false
         let dest = DownloadFileNamer.shared.reserve(
             Self.sanitizedFilename(suggestedFilename),
-            in: isPrivate ? Self.ensuredPrivateDirectory : downloadsDirectory
+            in: (isPrivate || isDisappearing) ? Self.ensuredPrivateDirectory : downloadsDirectory
         )
         if let entry = activeDownloads[key], let idx = downloads.firstIndex(where: { $0.id == entry.id }) {
             downloads[idx].destinationURL = dest
@@ -789,7 +927,7 @@ final class DownloadManager: NSObject, ObservableObject {
     func removeDownload(_ item: DownloadItem) {
         cancelActive { $0.id == item.id }
         if let task = sessionTasks.removeValue(forKey: item.id) {
-            registry.remove(taskID: task.taskIdentifier, kind: item.isPrivate ? .ephemeral : .background)
+            registry.remove(taskID: task.taskIdentifier, kind: (item.isPrivate || item.isDisappearing) ? .ephemeral : .background)
             task.cancel()
         }
         let current = downloads.first(where: { $0.id == item.id }) ?? item
@@ -818,7 +956,7 @@ final class DownloadManager: NSObject, ObservableObject {
         guard let idx = downloads.firstIndex(where: { $0.id == item.id }), downloads[idx].isActive,
               !downloads[idx].isPaused, let task = sessionTasks[item.id] else { return }
         downloads[idx].isPaused = true
-        stopSessionTask(task, for: item.id, kind: item.isPrivate ? .ephemeral : .background)
+        stopSessionTask(task, for: item.id, kind: (item.isPrivate || item.isDisappearing) ? .ephemeral : .background)
     }
 
     /// Resume a paused download: from its resume data, else from the start.
@@ -833,7 +971,7 @@ final class DownloadManager: NSObject, ObservableObject {
         downloads[idx].isCancelled = true
         downloads[idx].isPaused = false
         if let task = sessionTasks[item.id] {
-            stopSessionTask(task, for: item.id, kind: item.isPrivate ? .ephemeral : .background)
+            stopSessionTask(task, for: item.id, kind: (item.isPrivate || item.isDisappearing) ? .ephemeral : .background)
         } else {
             // WebKit download: cancel it and drop the partial file (it can be fetched again from its URL).
             cancelActive { $0.id == item.id }
@@ -920,13 +1058,15 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     /// Ends Private Browsing for downloads: cancels private transfers and deletes their files and list entries.
+    func purgeDisappearingDownloads() {
+        let disappearing = downloads.filter(\.isDisappearing)
+        disappearing.forEach(removeDownload)
+    }
+
     func purgePrivateDownloads() {
-        cancelActive { $0.isPrivate }
-        cancelSessionTasks(.ephemeral)
-        let privatePaths = downloads.filter(\.isPrivate).compactMap { $0.destinationURL?.path }
-        DownloadFileNamer.shared.release(privatePaths)
-        downloads.removeAll { $0.isPrivate }
-        Self.removePrivateDownloadsDirectory()
+        let privateItems = downloads.filter { $0.isPrivate && !$0.isDisappearing }
+        privateItems.forEach(removeDownload)
+        if !downloads.contains(where: \.isDisappearing) { Self.removePrivateDownloadsDirectorySync() }
     }
 
     /// Clear Data: cancels every download and deletes all downloaded files.
@@ -945,7 +1085,7 @@ final class DownloadManager: NSObject, ObservableObject {
         if let files = try? fm.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
             files.forEach { try? fm.removeItem(at: $0) }
         }
-        Self.removePrivateDownloadsDirectory()
+        Self.removePrivateDownloadsDirectorySync()
     }
 }
 
@@ -1023,7 +1163,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 ?? downloadTask.originalRequest?.url?.lastPathComponent
                 ?? "download"
             let directory: URL
-            if record.isPrivate {
+            if record.isPrivate || record.isDisappearing {
                 directory = Self.ensuredPrivateDirectory
             } else {
                 let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -1073,8 +1213,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
         }
     }
 
-    /// Only called for the ephemeral session (background sessions follow redirects on their own): the copied
-    /// Cookie header belongs to the original host, so it's dropped when a redirect leaves it.
+    /// Only called for the ephemeral session (background sessions follow redirects on their own, so their Cookie
+    /// header is built for the end of the redirect chain up front): the copied Cookie header belongs to the
+    /// original host, so it's dropped when a redirect leaves it.
     nonisolated func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

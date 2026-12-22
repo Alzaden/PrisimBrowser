@@ -13,7 +13,8 @@ import UIKit
 /// - Persists every redacted event to `Application Support/Prisim/Diagnostics/events.log` (capped at ~250 KB) so
 ///   events survive crashes and relaunches across the 24-hour upload window.
 /// - With the user's explicit opt-in (first-launch prompt or Settings), uploads the redacted report to the Prisim
-///   diagnostics relay at most once every 24 hours, and sends a single anonymous accepted / declined status ping.
+///   diagnostics relay at most once every 24 hours, and sends one anonymous accepted status ping when sharing is
+///   turned on. Declining sends nothing.
 ///
 /// **Never** record browsing history, URLs, page titles, cookies, API keys or tokens here. Every message is still
 /// passed through `redact(_:)`, which strips anything URL-shaped, as a second line of defence.
@@ -77,6 +78,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         return storedPreviousExit
     }
     private let logger = Logger(subsystem: DiagnosticsManager.subsystem, category: "Diagnostics")
+    private let osLog = OSLog(subsystem: DiagnosticsManager.subsystem, category: "Diagnostics")
     private var observers: [NSObjectProtocol] = []
     /// Serial queue for every Diagnostics file: `events.log` appends / rotation, the session marker and the
     /// launch-time marker / exception checks. Nothing here touches the disk on the main thread.
@@ -136,8 +138,11 @@ final class DiagnosticsManager: @unchecked Sendable {
 
         NSSetUncaughtExceptionHandler(prisimUncaughtExceptionHandler)
 
-        // Off the main thread: read the previous session's marker, then (same serial queue, so in order) re-arm it.
+        // Record `App launched` immediately so it always precedes `App entering foreground`.
         let launchLine = "App launched (\(Self.appVersionString), iOS \(UIDevice.current.systemVersion))"
+        record(launchLine, category: "Lifecycle")
+
+        // Off the main thread: read the previous session's marker, then (same serial queue, so in order) re-arm it.
         fileQueue.async { [weak self] in
             guard let self else { return }
             let exit: PreviousExit
@@ -160,7 +165,6 @@ final class DiagnosticsManager: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: Self.lastExceptionURL.path) {
                 self.record("An uncaught exception report from an earlier session is available", level: .warning, category: "Lifecycle")
             }
-            self.record(launchLine, category: "Lifecycle")
             self.writeSessionMarker(active: true)
         }
 
@@ -174,7 +178,11 @@ final class DiagnosticsManager: @unchecked Sendable {
             self?.setSessionActive(true)
             self?.record("App entering foreground", category: "Lifecycle")
             self?.startMemorySampling()
-            Task { @MainActor in await self?.autoUploadIfDue() }
+            // Brief settle delay so filter lists finish loading before the health snapshot is taken.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await self?.autoUploadIfDue()
+            }
         })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.record("App will terminate", category: "Lifecycle")
@@ -311,11 +319,14 @@ final class DiagnosticsManager: @unchecked Sendable {
     func record(_ message: String, level: Level = .info, category: String) {
         guard isEnabled else { return }
         let clean = Self.redact(message)
+        let logText = "[\(category)] \(String(clean.prefix(500)))"
+        let osType: OSLogType
         switch level {
-        case .info: logger.info("[\(category, privacy: .public)] \(clean, privacy: .public)")
-        case .warning: logger.warning("[\(category, privacy: .public)] \(clean, privacy: .public)")
-        case .error: logger.error("[\(category, privacy: .public)] \(clean, privacy: .public)")
+        case .info: osType = .info
+        case .warning: osType = .default
+        case .error: osType = .error
         }
+        os_log("%{public}@", log: osLog, type: osType, logText)
         let event = Event(date: Date(), level: level, category: category, message: clean)
         lock.lock()
         events.append(event)
@@ -433,15 +444,18 @@ final class DiagnosticsManager: @unchecked Sendable {
     }
 
     /// `webViewWebContentProcessDidTerminate`.
-    func recordContentProcessTermination(frontmost: Bool, crashesInLast30s: Int, willReload: Bool) {
+    func recordContentProcessTermination(frontmost: Bool, crashesInLast30s: Int, willReload: Bool, appActive: Bool = true) {
         guard isEnabled else { return }
         updateCounters { $0.contentProcessTerminations += 1 }
         updateWindowStats { $0.contentProcessTerminations += 1 }
         sampleMemory()
+        // Normal iOS background/suspension kills are expected warnings; only repeated foreground crashes are errors.
+        let level: Level = (frontmost && appActive && crashesInLast30s >= 2) ? .error : .warning
+        let state = appActive ? "active" : "resuming/suspended"
         record(
-            "Web content process terminated (\(frontmost ? "visible" : "background") tab, \(crashesInLast30s) in 30 s, "
+            "Web content process terminated (\(frontmost ? "visible" : "background") tab, \(state), \(crashesInLast30s) in 30 s, "
                 + "\(willReload ? "reloading" : "not reloading"), footprint \(Self.formatBytes(Self.memoryFootprint())))",
-            level: .error, category: "WebKit"
+            level: level, category: "WebKit"
         )
     }
 
@@ -476,14 +490,15 @@ final class DiagnosticsManager: @unchecked Sendable {
 
     private func webCompatLines() -> [String] {
         let c = webCompatCounters
+        let windowTerminations = windowStats.contentProcessTerminations
         var lines = [
             "Pre-iOS 16.4 polyfills: \(WebCompatibility.needsPre164Compat ? "active" : "not needed (iOS 16.4+)")",
             "Set methods polyfill: \(WebCompatibility.needsSetMethods ? "active" : "not needed (iOS 17+)")",
             "Promise.withResolvers / AbortSignal.any polyfills: \(WebCompatibility.needsPre174Compat ? "active" : "not needed (iOS 17.4+)")",
             "CSS compat bridge: \(WebCompatibility.needsCSSBridge ? "active" : "not needed (iOS 17.5+)")",
             "iOS 15 polyfills: \(Self.legacyPolyfillsActive ? "active" : "not needed (iOS 16+)")",
-            "Navigation failures: \(c.navigationFailures), web content process terminations: \(c.contentProcessTerminations)",
-            "JavaScript errors recorded: \(c.javaScriptErrors)",
+            "Navigation failures (session): \(c.navigationFailures), web content process terminations: \(c.contentProcessTerminations) session / \(windowTerminations) window",
+            "JavaScript errors recorded (session): \(c.javaScriptErrors)",
         ]
         if WebCompatibility.needsCSSBridge {
             lines.append(
@@ -518,7 +533,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         sendStatusPing(.accepted)
     }
 
-    /// "No Thanks": turns diagnostics off locally and sends a single anonymous "declined" status ping.
+    /// "No Thanks": turns diagnostics off locally. Sends no network request.
     @MainActor
     func declineSharing() {
         let defaults = UserDefaults.standard
@@ -527,7 +542,6 @@ final class DiagnosticsManager: @unchecked Sendable {
         defaults.set(ShareConsent.declined.rawValue, forKey: Self.shareConsentKey)
         defaults.removeObject(forKey: Self.lastUploadKey)
         enabledDidChange(false)
-        sendStatusPing(.declined)
     }
 
     /// App / OS identification shared by every relay payload (no identifiers, no user data).
@@ -847,7 +861,7 @@ final class DiagnosticsManager: @unchecked Sendable {
         "ag_lockApp", "ag_lockPrivateTabs", enabledKey, shareConsentKey,
         "ag_dataSaverEnabled", "ag_dataSaverDisableJS", "ag_lowPowerModeEnabled", "ag_httpsOnly",
         "ag_proxyRelayEnabled", "ag_blockThirdPartyFonts", "ag_blockPingBeacons", "ag_allowExtensionsInPrivate",
-        "ag_splitViewEnabled",
+        "ag_splitViewEnabled", ChatRetention.storageKey, AgentDefaults.dontSaveChatsKey,
     ]
 
     private static func featureFlagLines() -> [String] {
@@ -889,7 +903,9 @@ final class DiagnosticsManager: @unchecked Sendable {
             case .debug: level = "DEBUG"
             default: level = "LOG"
             }
-            lines.append("\(timestampFormatter.string(from: entry.date)) [\(level)] [\(entry.category)] \(redact(entry.composedMessage))")
+            let rawMessage = entry.composedMessage
+            if rawMessage.contains("<compose failure") { continue }
+            lines.append("\(timestampFormatter.string(from: entry.date)) [\(level)] [\(entry.category)] \(redact(rawMessage))")
         }
         if lines.isEmpty { return ["(no entries)"] }
         if lines.count > maxOSLogEntries {
@@ -970,12 +986,53 @@ final class DiagnosticsManager: @unchecked Sendable {
         (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
     }
 
-    /// Removes anything URL-, host-, path-, e-mail- or key-shaped from a message.
+    private static let appVersionProtectRegex = try? NSRegularExpression(
+        pattern: #"App launched \(\d+(?:\.\d+){2,3}(?: \(\d+\))?"#
+    )
+
+    private static let shortVersionString = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+
+    /// Matches the app's short version only as a standalone token: not inside a longer dotted number, so an IPv4
+    /// address such as `10.1.0.5` (which contains `1.0.5`) is not shielded from the IPv4 redaction below.
+    private static let shortVersionProtectRegex: NSRegularExpression? = {
+        guard !shortVersionString.isEmpty else { return nil }
+        let escaped = NSRegularExpression.escapedPattern(for: shortVersionString)
+        return try? NSRegularExpression(pattern: #"(?<![0-9.])"# + escaped + #"(?!\.?[0-9])"#)
+    }()
+
+    /// Removes anything URL-, host-, path-, e-mail- or key-shaped from a message,
+    /// while preserving Prisim's own version strings (e.g. `1.0.4.1 (6)`).
     static func redact(_ text: String) -> String {
         var result = text
+        var protectedTokens: [(placeholder: String, original: String)] = []
+        let shortVersion = shortVersionString
+        if let regex = shortVersionProtectRegex, result.contains(shortVersion) {
+            let placeholder = "__PRISIM_VER__"
+            let range = NSRange(result.startIndex..., in: result)
+            let replaced = regex.stringByReplacingMatches(
+                in: result, range: range, withTemplate: NSRegularExpression.escapedTemplate(for: placeholder)
+            )
+            if replaced != result {
+                protectedTokens.append((placeholder, shortVersion))
+                result = replaced
+            }
+        }
+        if let regex = appVersionProtectRegex {
+            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result)).reversed()
+            for (idx, match) in matches.enumerated() {
+                if let range = Range(match.range, in: result) {
+                    let placeholder = "__PRISIM_LAUNCH_VER_\(idx)__"
+                    protectedTokens.append((placeholder, String(result[range])))
+                    result.replaceSubrange(range, with: placeholder)
+                }
+            }
+        }
         for (regex, template) in redactionPatterns {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
+        }
+        for (placeholder, original) in protectedTokens {
+            result = result.replacingOccurrences(of: placeholder, with: original)
         }
         return result
     }

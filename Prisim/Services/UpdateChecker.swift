@@ -33,9 +33,13 @@ final class UpdateChecker: ObservableObject {
 
     static let checkInterval: TimeInterval = 6 * 3600
     static let snoozeInterval: TimeInterval = 86_400
+    /// Failed (offline) checks back off exponentially so every foreground does not retry the 15 s requests.
+    static let failureCountKey = "updateCheckFailureCount"
+    static let lastAttemptKey = "lastUpdateCheckAttemptAt"
+    static let offlineBackoffBase: TimeInterval = 15 * 60
     nonisolated static let updateEndpoint = DiagnosticsManager.relayURL.appendingPathComponent("update")
-    nonisolated static let sourceJSONURL = URL(string: "https://raw.githubusercontent.com/Alzaden/Prisim/main/source.json")!
-    private static let releasesURL = URL(string: "https://github.com/Alzaden/PrisimBrowser/releases/latest")!
+    nonisolated static let sourceJSONURL = URL(string: "https://raw.githubusercontent.com/Alzaden/Prisim/main/source.json")
+    private static let releasesURL = URL(string: "https://github.com/Alzaden/PrisimBrowser/releases/latest")
 
     @Published private(set) var pendingUpdate: UpdateInfo?
     private var isChecking = false
@@ -60,18 +64,36 @@ final class UpdateChecker: ObservableObject {
         Task { await checkIfNeeded() }
     }
 
+    /// Exponential backoff after failed checks (offline): 15 min, 30 min, 1 h, 2 h, 4 h, then 6 h.
+    static func offlineBackoff(failures: Int) -> TimeInterval {
+        let exponent = min(max(failures - 1, 0), 5)
+        return min(checkInterval, offlineBackoffBase * pow(2, Double(exponent)))
+    }
+
     func checkIfNeeded() async {
         let defaults = UserDefaults.standard
         let force = Self.forcePrompt
         guard !isChecking, pendingUpdate == nil else { return }
-        if !force, let last = defaults.object(forKey: Self.lastCheckKey) as? Date,
-           Date().timeIntervalSince(last) < Self.checkInterval { return }
+        let now = Date()
+        if !force {
+            if let last = defaults.object(forKey: Self.lastCheckKey) as? Date,
+               now.timeIntervalSince(last) < Self.checkInterval { return }
+            let failures = defaults.integer(forKey: Self.failureCountKey)
+            if failures > 0, let lastAttempt = defaults.object(forKey: Self.lastAttemptKey) as? Date,
+               now.timeIntervalSince(lastAttempt) < Self.offlineBackoff(failures: failures) { return }
+        }
         isChecking = true
         defer { isChecking = false }
+        defaults.set(now, forKey: Self.lastAttemptKey)
 
         var info = await Self.fetchFromRelay()
         if info == nil { info = await Self.fetchFromSourceJSON() }
-        if info != nil { defaults.set(Date(), forKey: Self.lastCheckKey) }
+        if info != nil {
+            defaults.set(Date(), forKey: Self.lastCheckKey)
+            defaults.set(0, forKey: Self.failureCountKey)
+        } else {
+            defaults.set(defaults.integer(forKey: Self.failureCountKey) + 1, forKey: Self.failureCountKey)
+        }
 
         if force {
             // Visual check in the Simulator: always show something, even offline. A remote version that isn't
@@ -107,7 +129,9 @@ final class UpdateChecker: ObservableObject {
         let defaults = UserDefaults.standard
         switch action {
         case .updateNow:
-            UIApplication.shared.open(info.downloadURL ?? Self.releasesURL)
+            if let url = info.downloadURL ?? Self.releasesURL {
+                UIApplication.shared.open(url)
+            }
         case .remindLater:
             defaults.set(Date().addingTimeInterval(Self.snoozeInterval), forKey: Self.snoozedUntilKey)
         case .dontShowAgain:
@@ -136,6 +160,14 @@ final class UpdateChecker: ObservableObject {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
+    /// Only `https` download links are opened: a compromised or spoofed feed can't hand `UIApplication.open` a
+    /// `tel:`, `sms:`, `itms-services:` or other app URL. Anything else falls back to the GitHub releases page.
+    nonisolated private static func httpsURL(_ value: Any?) -> URL? {
+        guard let string = nonEmpty(value), let url = URL(string: string),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
     nonisolated private static func nonEmpty(_ value: Any?) -> String? {
         guard let string = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !string.isEmpty else {
             return nil
@@ -150,13 +182,13 @@ final class UpdateChecker: ObservableObject {
             latestVersion: version,
             title: nonEmpty(json["title"]) ?? "Prisim \(version) Is Available",
             message: nonEmpty(json["message"]) ?? "A new version of Prisim is available.",
-            downloadURL: nonEmpty(json["downloadURL"]).flatMap(URL.init(string:))
+            downloadURL: httpsURL(json["downloadURL"])
         )
     }
 
     /// AltStore source: `apps[0].versions[0]`.
     nonisolated private static func fetchFromSourceJSON() async -> UpdateInfo? {
-        guard let json = await fetchJSON(sourceJSONURL),
+        guard let sourceJSONURL, let json = await fetchJSON(sourceJSONURL),
               let apps = json["apps"] as? [[String: Any]],
               let latest = (apps.first?["versions"] as? [[String: Any]])?.first,
               let version = nonEmpty(latest["version"]) else { return nil }
@@ -164,7 +196,7 @@ final class UpdateChecker: ObservableObject {
             latestVersion: version,
             title: "Prisim \(version) Is Available",
             message: "A new version of Prisim is available with fixes and improvements. You're on \(currentVersion).",
-            downloadURL: nonEmpty(latest["downloadURL"]).flatMap(URL.init(string:))
+            downloadURL: httpsURL(latest["downloadURL"])
         )
     }
 

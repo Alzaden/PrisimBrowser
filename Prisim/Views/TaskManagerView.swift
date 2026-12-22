@@ -93,9 +93,13 @@ struct TaskManagerView: View {
         extensionManager.extensions.filter { extensionManager.isLoaded($0.id) }.count
     }
 
+    private var keptActiveTabCount: Int {
+        tabManager.tabs.filter(\.keepActiveInBackground).count
+    }
+
     private var sleepableTabs: [BrowserTab] {
-        // On-screen tabs (the active tab and both Split View panes) never sleep; `BrowserTab.sleep()` ignores them.
-        tabManager.tabs.filter { !$0.isSleeping && !isOnScreen($0) }
+        // On-screen tabs (the active tab and both Split View panes) and Keep Active tabs never auto-sleep.
+        tabManager.tabs.filter { !$0.isSleeping && !isOnScreen($0) && !$0.keepActiveInBackground }
     }
 
     private func isOnScreen(_ tab: BrowserTab) -> Bool {
@@ -106,7 +110,10 @@ struct TaskManagerView: View {
         Section {
             // Polls on its own, so only this row re-renders every few seconds.
             MemoryUsageRow(refreshToken: memoryRefreshToken)
-            metricRow("Tabs", value: "\(liveTabCount) live · \(sleepingTabCount) sleeping", icon: "square.on.square", tint: .indigo)
+            let tabsSummary = keptActiveTabCount > 0
+                ? "\(liveTabCount) live · \(sleepingTabCount) sleeping · \(keptActiveTabCount) kept active"
+                : "\(liveTabCount) live · \(sleepingTabCount) sleeping"
+            metricRow("Tabs", value: tabsSummary, icon: "square.on.square", tint: .indigo)
             if WebExtensionManager.isSupported {
                 metricRow("Extensions", value: "\(loadedExtensionsCount) loaded", icon: "puzzlepiece.extension", tint: .orange)
             }
@@ -155,8 +162,8 @@ struct TaskManagerView: View {
 
     private func tabRow(_ tab: BrowserTab) -> some View {
         let isActive = tab.id == tabManager.activeTabID
-        // Sleep / Wake isn't offered for a tab on screen (the active tab or a Split View pane).
-        let canSleep = !isOnScreen(tab)
+        // Sleep / Wake isn't offered for a tab on screen (the active tab or a Split View pane) or kept active.
+        let canSleep = !isOnScreen(tab) && (tab.isSleeping || !tab.keepActiveInBackground)
         let masked = tab.isPrivate && hidePrivateContent
         let titleText = masked ? "Private Tab" : (tab.title.isEmpty ? "New Tab" : tab.title)
         let detailText = masked ? "Locked" : (URL(string: tab.urlString)?.host ?? tab.urlString)
@@ -180,6 +187,9 @@ struct TaskManagerView: View {
                         }
                         if tab.isEssential {
                             badge("Essential", color: .orange)
+                        }
+                        if tab.keepActiveInBackground {
+                            badge("Keep Active", icon: "bolt.circle.fill", color: .cyan)
                         }
                         if tab.isLoading {
                             badge("Loading", color: .teal)
@@ -253,9 +263,19 @@ struct TaskManagerView: View {
             } label: {
                 Label("Switch to Tab", systemImage: "arrow.right.circle")
             }
+            Toggle(isOn: Binding(
+                get: { tab.keepActiveInBackground },
+                set: {
+                    tabManager.setKeepActiveInBackground($0, for: tab)
+                    memoryRefreshToken &+= 1
+                }
+            )) {
+                Label("Keep Active in Background", systemImage: "bolt.circle")
+            }
             if canSleep {
                 Button {
                     if tab.isSleeping { tab.wake() } else { tab.sleep() }
+                    memoryRefreshToken &+= 1
                 } label: {
                     Label(tab.isSleeping ? "Wake Tab" : "Sleep Tab", systemImage: tab.isSleeping ? "bolt" : "moon.zzz")
                 }
@@ -277,13 +297,19 @@ struct TaskManagerView: View {
         }
     }
 
-    private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundColor(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
+    private func badge(_ text: String, icon: String? = nil, color: Color) -> some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            Text(text)
+                .font(.caption2.weight(.semibold))
+        }
+        .foregroundColor(color)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.15), in: Capsule())
     }
 
     // MARK: - Extensions
@@ -328,7 +354,8 @@ struct TaskManagerView: View {
                 ForEach(downloadManager.downloads) { item in
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.filename)
+                            // Locked Private Browsing: don't reveal what a Private tab downloaded.
+                            Text(item.isPrivate && hidePrivateContent ? "Private Download" : item.filename)
                                 .font(.subheadline)
                                 .lineLimit(1)
                             if let error = item.errorMessage {

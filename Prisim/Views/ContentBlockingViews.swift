@@ -74,21 +74,24 @@ struct BlockedCountBadge: View {
 /// "Ad & Tracker Blocker" switch for one site in Site Settings. Changing it reloads open tabs showing the site.
 struct SiteContentBlockingToggleSection: View {
     let host: String
+    var isPrivate: Bool = false
     @ObservedObject private var siteBlocking = SiteContentBlocking.shared
 
     var body: some View {
         if SiteContentBlocking.site(of: host) != nil {
             Section {
                 Toggle(isOn: Binding(
-                    get: { siteBlocking.isBlockingEnabled(forHost: host) },
-                    set: { siteBlocking.setBlockingEnabled($0, forHost: host) }
+                    get: { siteBlocking.isBlockingEnabled(forHost: host, isPrivate: isPrivate) },
+                    set: { siteBlocking.setBlockingEnabled($0, forHost: host, isPrivate: isPrivate) }
                 )) {
                     Label("Block Ads & Trackers", systemImage: "shield.lefthalf.filled")
                 }
             } header: {
                 Text("Ad & Tracker Blocker")
             } footer: {
-                Text("Turn off for a site that doesn't work with blocking on. Applies to \(SiteContentBlocking.site(of: host) ?? host) and its subdomains; open pages reload.")
+                Text(isPrivate
+                     ? "Private Browsing: this change applies to Private tabs only and is forgotten when they close."
+                     : "Turn off for a site that doesn't work with blocking on. Applies to \(SiteContentBlocking.site(of: host) ?? host) and its subdomains; open pages reload.")
             }
         }
     }

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import ImageIO
 import UIKit
 
 /// One open regular tab as saved on disk.
@@ -96,10 +97,15 @@ final class TabSessionStore {
     /// encoded again. A version number instead of the image itself, so no second reference keeps a decoded image alive.
     private var writtenSnapshots: [UUID: Int] = [:]
     /// Hash of the interaction-state file last written per tab, so unchanged states aren't rewritten.
-    private var writtenStates: [UUID: Int] = [:]
+    /// Only read and written on `ioQueue`.
+    private nonisolated(unsafe) static var writtenStates: [UUID: Int] = [:]
+    /// Main-side mirror of the tab IDs whose interaction state was queued for writing (for the sleeping-tab skip).
+    private var writtenStateIDs = Set<UUID>()
     /// Sleeping tabs whose saved state (`savedInteractionStateVersion`) was already serialized and compared, so
     /// ordinary saves skip them until the state is replaced (sleep / wake / clear) or the tab wakes.
     private var checkedSleepingStates: [UUID: String] = [:]
+    /// Pending `protectedDataDidBecomeAvailable` observer (`saveAfterUnlock`).
+    private var unlockObserver: NSObjectProtocol?
 
     nonisolated init() {}
 
@@ -132,8 +138,13 @@ final class TabSessionStore {
         var tabs: [BrowserTab] = []
         for (saved, url) in valid {
             if behavior == .lastTab && saved.id == activeID {
-                // Same tab, but on the start page (the app's new-tab page), not the saved page.
-                let tab = BrowserTab(isPrivate: false, deferInitialLoad: true, id: saved.id)
+                // Same tab, but on the start page (the app's new-tab page), not the saved page (no website loads).
+                // The saved address and title stay attached so saving the session still keeps this tab in place.
+                let tab = BrowserTab(initialURL: nil, isPrivate: false, deferInitialLoad: true, id: saved.id)
+                tab.showsFavoritesPage = true
+                tab.startPageFallbackURL = url
+                let title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { tab.title = title }
                 tab.isEssential = saved.isEssential
                 tab.groupID = saved.groupID.flatMap { groupIDs.contains($0) ? $0 : nil }
                 tab.lastActiveAt = saved.lastVisitedAt ?? Date()
@@ -182,6 +193,33 @@ final class TabSessionStore {
         return UIImage(contentsOfFile: dir.appendingPathComponent("\(id.uuidString).jpg").path)
     }
 
+    /// Reads and downscales (off the main thread) small card thumbnails of the saved previews of `ids`.
+    /// Uses ImageIO thumbnailing so cold cards decode fast and stay small in `TabCardThumbnailCache`.
+    nonisolated static func loadCardThumbnails(for ids: [UUID], maxPixelSize: CGFloat = 600,
+                                               completion: @escaping @MainActor ([UUID: UIImage]) -> Void) {
+        ioQueue.async {
+            guard let dir = snapshotDirectory else {
+                Task { @MainActor in completion([:]) }
+                return
+            }
+            var images: [UUID: UIImage] = [:]
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            for id in ids {
+                let url = dir.appendingPathComponent("\(id.uuidString).jpg") as CFURL
+                if let source = CGImageSourceCreateWithURL(url, nil),
+                   let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    images[id] = UIImage(cgImage: cgImage)
+                }
+            }
+            Task { @MainActor in completion(images) }
+        }
+    }
+
     /// Reads (and decodes, off the main thread) the saved previews of `ids`, then hands the ones found to
     /// `completion` on the main actor. Runs on the write queue, so a preview still being written is read after it.
     nonisolated static func loadSnapshots(for ids: [UUID], completion: @escaping @MainActor ([UUID: UIImage]) -> Void) {
@@ -215,7 +253,7 @@ final class TabSessionStore {
 
     /// Watches the regular tabs' title, address, pin and preview, saving (debounced) when one changes.
     func observe(_ tabs: [BrowserTab], manager: BrowserTabManager) {
-        let regular = tabs.filter { !$0.isPrivate }
+        let regular = tabs.filter { !$0.isPrivate && !$0.isDisappearing }
         let ids = Set(regular.map(\.id))
         observers = observers.filter { ids.contains($0.key) }
         for tab in regular where observers[tab.id] == nil {
@@ -250,8 +288,14 @@ final class TabSessionStore {
     func saveNow(for manager: BrowserTabManager, includingInteractionStates: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
+        // Locked device: writes may fail (and a session restored unreadable must not be overwritten). Nothing is
+        // marked as written, so the next save after unlocking writes everything that changed.
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            saveAfterUnlock(for: manager)
+            return
+        }
 
-        let regular = manager.tabs.filter { !$0.isPrivate }
+        let regular = manager.tabs.filter { !$0.isPrivate && !$0.isDisappearing }
         var entries: [PersistedTab] = []
         for tab in regular {
             guard let url = tab.restorableURL, Self.isRestorable(url) else { continue }
@@ -273,41 +317,77 @@ final class TabSessionStore {
         }
 
         // Only new previews are written; the JPEG encoding happens on `ioQueue`, off the main thread.
+        // Marked as written right away (so a memory warning can drop the image); rolled back if the write fails.
         var snapshotWrites: [(UUID, UIImage)] = []
+        var snapshotVersions: [UUID: Int] = [:]
         for tab in regular where keep.contains(tab.id) {
             guard let image = tab.snapshot, writtenSnapshots[tab.id] != tab.snapshotVersion else { continue }
             writtenSnapshots[tab.id] = tab.snapshotVersion
+            snapshotVersions[tab.id] = tab.snapshotVersion
             snapshotWrites.append((tab.id, image))
         }
         writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
 
-        // Back/forward + scroll state of every saved tab (a few KB each; only changed ones are written). Written on
-        // each save, not just on suspension, so a force-quit or crash still restores history.
-        var stateWrites: [(UUID, Data)] = []
+        // Capture back/forward + scroll state of every saved tab on main (a few KB each). Plist wrapping and
+        // hashing run on `ioQueue`, off the main thread; only changed states are written. Written on each save,
+        // not just on suspension, so a force-quit or crash still restores history.
+        var stateCandidates: [(id: UUID, url: String, state: Data)] = []
         let urls = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.url) })
         for tab in regular {
-            // A sleeping tab's state only changes when it's replaced: skip the plist encode + hash of every
-            // unchanged one on each debounced save (main thread).
+            // A sleeping tab's state only changes when it's replaced: skip every unchanged one on each debounced
+            // save (main thread).
             let sleepingKey = tab.hasLiveInteractionState ? nil : "\(tab.savedInteractionStateVersion)|\(urls[tab.id] ?? "")"
             if !includingInteractionStates, let sleepingKey, checkedSleepingStates[tab.id] == sleepingKey,
-               writtenStates[tab.id] != nil {
+               writtenStateIDs.contains(tab.id) {
                 continue
             }
-            guard let url = urls[tab.id], let state = tab.currentInteractionState as? Data,
-                  let data = try? PropertyListSerialization.data(
-                    fromPropertyList: ["url": url, "state": state], format: .binary, options: 0)
-            else { continue }
+            guard let url = urls[tab.id], let state = tab.currentInteractionState as? Data else { continue }
             checkedSleepingStates[tab.id] = sleepingKey
-            guard includingInteractionStates || writtenStates[tab.id] != data.hashValue else { continue }
-            writtenStates[tab.id] = data.hashValue
-            stateWrites.append((tab.id, data))
+            writtenStateIDs.insert(tab.id)
+            stateCandidates.append((tab.id, url, state))
         }
-        let staleStates = writtenStates.keys.contains { !keep.contains($0) }
-        writtenStates = writtenStates.filter { keep.contains($0.key) }
+        let staleStates = writtenStateIDs.contains { !keep.contains($0) }
+        writtenStateIDs.formIntersection(keep)
         checkedSleepingStates = checkedSleepingStates.filter { keep.contains($0.key) }
-        if !stateWrites.isEmpty || staleStates {
-            let states = stateWrites
-            Self.ioQueue.async { Self.writeStates(states, keeping: keep) }
+        if !stateCandidates.isEmpty || staleStates {
+            let candidates = stateCandidates
+            let force = includingInteractionStates
+            Self.ioQueue.async { [weak self] in
+                var states: [(id: UUID, data: Data, hash: Int)] = []
+                for candidate in candidates {
+                    guard let data = try? PropertyListSerialization.data(
+                        fromPropertyList: ["url": candidate.url, "state": candidate.state], format: .binary, options: 0)
+                    else { continue }
+                    // `Data.hashValue` only hashes the length + first 80 bytes, so a same-size state change
+                    // (scroll position, same-URL history) looked unchanged and was never written. Hash every byte.
+                    var hasher = Hasher()
+                    data.withUnsafeBytes { hasher.combine(bytes: $0) }
+                    let hash = hasher.finalize()
+                    if !force, Self.writtenStates[candidate.id] == hash { continue }
+                    states.append((candidate.id, data, hash))
+                }
+                let staleHashes = Self.writtenStates.keys.contains { !keep.contains($0) }
+                Self.writtenStates = Self.writtenStates.filter { keep.contains($0.key) }
+                guard !states.isEmpty || staleHashes else { return }
+                let written = Self.writeStates(states.map { ($0.id, $0.data) }, keeping: keep)
+                // Only states that reached disk count as written; the rest are retried by the next save.
+                var failed = Set<UUID>()
+                for state in states {
+                    if written.contains(state.id) {
+                        Self.writtenStates[state.id] = state.hash
+                    } else {
+                        Self.writtenStates.removeValue(forKey: state.id)
+                        failed.insert(state.id)
+                    }
+                }
+                guard !failed.isEmpty else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.writtenStateIDs.subtract(failed)
+                        for id in failed { self?.checkedSleepingStates.removeValue(forKey: id) }
+                    }
+                }
+            }
         }
 
         let session = PersistedTabSession(selectedID: selectedID, tabs: entries,
@@ -316,9 +396,43 @@ final class TabSessionStore {
         guard sessionChanged || !snapshotWrites.isEmpty else { return }
         lastSaved = session
         let pendingSnapshots = snapshotWrites
-        Self.ioQueue.async {
+        Self.ioQueue.async { [weak self] in
             let sessionData = sessionChanged ? try? JSONEncoder().encode(session) : nil
-            Self.write(sessionData: sessionData, snapshots: pendingSnapshots, keeping: keep)
+            let result = Self.write(sessionData: sessionData, snapshots: pendingSnapshots, keeping: keep)
+            let sessionFailed = sessionChanged && !result.sessionWritten
+            guard sessionFailed || !result.failedSnapshots.isEmpty else { return }
+            // Roll back what didn't reach disk (unless a newer save replaced it), so the next save retries it.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if sessionFailed, self.lastSaved == session { self.lastSaved = nil }
+                    for id in result.failedSnapshots where self.writtenSnapshots[id] == snapshotVersions[id] {
+                        self.writtenSnapshots.removeValue(forKey: id)
+                    }
+                }
+            }
+        }
+    }
+
+    /// One debounced save once the device is unlocked again, for a save skipped while it was locked.
+    private func saveAfterUnlock(for manager: BrowserTabManager) {
+        guard unlockObserver == nil else { return }
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { [weak self, weak manager] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let observer = self.unlockObserver { NotificationCenter.default.removeObserver(observer) }
+                self.unlockObserver = nil
+                if let manager { self.scheduleSave(for: manager) }
+            }
+        }
+    }
+
+    /// Runs `body` on the main thread once every write queued so far has finished.
+    nonisolated static func afterPendingWrites(_ body: @escaping @MainActor () -> Void) {
+        ioQueue.async {
+            DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
         }
     }
 
@@ -329,39 +443,62 @@ final class TabSessionStore {
         }
     }
 
-    private nonisolated static func writeStates(_ states: [(UUID, Data)], keeping keep: Set<UUID>) {
+    /// Writes `states` (returning the IDs that reached disk) and deletes the files of tabs not in `keep`.
+    /// Protection `UntilFirstUserAuthentication`, like Userscripts / Chats, so a write made while the device is locked
+    /// (audio playing in the background) doesn't fail.
+    @discardableResult
+    private nonisolated static func writeStates(_ states: [(UUID, Data)], keeping keep: Set<UUID>) -> Set<UUID> {
         let fm = FileManager.default
-        guard let dir = stateDirectory else { return }
+        guard let dir = stateDirectory else { return [] }
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var written = Set<UUID>()
         for (id, data) in states {
-            try? data.write(to: dir.appendingPathComponent("\(id.uuidString).plist"), options: [.atomic, .completeFileProtection])
+            let file = dir.appendingPathComponent("\(id.uuidString).plist")
+            if (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {
+                written.insert(id)
+            }
         }
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return written }
         for file in files {
             if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), keep.contains(id) { continue }
             try? fm.removeItem(at: file)
         }
+        return written
     }
 
-    private nonisolated static func write(sessionData: Data?, snapshots: [(UUID, UIImage)], keeping keep: Set<UUID>) {
+    /// Writes the session file (when given) and previews; reports whether the session file and which previews
+    /// failed to reach disk.
+    private nonisolated static func write(
+        sessionData: Data?, snapshots: [(UUID, UIImage)], keeping keep: Set<UUID>
+    ) -> (sessionWritten: Bool, failedSnapshots: [UUID]) {
         let fm = FileManager.default
-        guard let dir = directory else { return }
+        let allSnapshots = snapshots.map(\.0)
+        guard let dir = directory else { return (false, allSnapshots) }
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var sessionWritten = sessionData == nil
         if let sessionData, let file = fileURL {
-            try? sessionData.write(to: file, options: [.atomic])
+            sessionWritten = (try? sessionData.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
         }
-        guard let snapDir = snapshotDirectory else { return }
+        guard let snapDir = snapshotDirectory else { return (sessionWritten, allSnapshots) }
         try? fm.createDirectory(at: snapDir, withIntermediateDirectories: true)
+        var failed: [UUID] = []
         for (id, image) in snapshots {
-            guard let data = image.jpegData(compressionQuality: 0.6) else { continue }
-            try? data.write(to: snapDir.appendingPathComponent("\(id.uuidString).jpg"), options: [.atomic])
+            guard let data = image.jpegData(compressionQuality: 0.6),
+                  (try? data.write(to: snapDir.appendingPathComponent("\(id.uuidString).jpg"),
+                                   options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+            else {
+                failed.append(id)
+                continue
+            }
         }
         // Previews of tabs that are gone (closed, or never saved) are deleted.
-        guard let files = try? fm.contentsOfDirectory(at: snapDir, includingPropertiesForKeys: nil) else { return }
-        for file in files {
-            let name = file.deletingPathExtension().lastPathComponent
-            if let id = UUID(uuidString: name), keep.contains(id) { continue }
-            try? fm.removeItem(at: file)
+        if let files = try? fm.contentsOfDirectory(at: snapDir, includingPropertiesForKeys: nil) {
+            for file in files {
+                let name = file.deletingPathExtension().lastPathComponent
+                if let id = UUID(uuidString: name), keep.contains(id) { continue }
+                try? fm.removeItem(at: file)
+            }
         }
+        return (sessionWritten, failed)
     }
 }

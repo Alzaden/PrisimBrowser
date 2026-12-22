@@ -37,30 +37,21 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 }
 
 /// Browser settings sheet: an iOS Settings-style root list (Customization, Spark AI, Privacy, Extensions,
-/// Task Manager) that pushes into a detail page per section.
+/// Task Manager, Diagnostics & Support) that pushes into a detail page per section.
 struct BrowserSettingsView: View {
     enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
-        case customization, ai, privacy, extensions, taskManager
+        case customization, ai, privacy, extensions, taskManager, diagnostics
 
         var id: String { rawValue }
-
-        /// WebExtensions need iOS 18.4: below that the Extensions row would lead to a page that can't do anything.
-        var isAvailable: Bool {
-            guard self == .extensions else { return true }
-            if #available(iOS 18.4, *) { return true }
-            return false
-        }
-
-        /// Rows shown in the root list.
-        static var visibleCases: [SettingsTab] { allCases.filter(\.isAvailable) }
 
         var title: String {
             switch self {
             case .customization: return String(localized: "Customization")
             case .ai: return String(localized: "Spark AI")
             case .privacy: return String(localized: "Privacy")
-            case .extensions: return String(localized: "Extensions")
+            case .extensions: return String(localized: "Extensions / Userscripts")
             case .taskManager: return String(localized: "Task Manager")
+            case .diagnostics: return String(localized: "Diagnostics & Support")
             }
         }
 
@@ -71,6 +62,7 @@ struct BrowserSettingsView: View {
             case .privacy: return "hand.raised.fill"
             case .extensions: return "puzzlepiece.extension.fill"
             case .taskManager: return "cpu"
+            case .diagnostics: return "stethoscope"
             }
         }
 
@@ -81,6 +73,7 @@ struct BrowserSettingsView: View {
             case .privacy: return .teal
             case .extensions: return .orange
             case .taskManager: return .green
+            case .diagnostics: return .indigo
             }
         }
     }
@@ -92,8 +85,12 @@ struct BrowserSettingsView: View {
     @ObservedObject var siteSettingsManager: SiteSettingsManager
     /// Keeps the Proxy / Tor Relay row's "On" badge current.
     @ObservedObject private var proxyRelay = ProxyRelayManager.shared
+    /// Shared WebExtension settings (e.g. Allow Extensions in Private Mode).
+    @ObservedObject private var webExtensions = WebExtensionManager.shared
     @ObservedObject var historyManager: HistoryManager
     @ObservedObject var downloadManager: DownloadManager
+    /// Bookmarks / Favorites for Backup & Restore (not observed: Settings shows no bookmark state).
+    let bookmarksManager: BookmarksManager
     /// API keys and bridge token (Keychain-backed).
     @ObservedObject private var secrets = SecretStore.shared
     /// The current provider configuration, used to refresh the model list and quota.
@@ -103,8 +100,11 @@ struct BrowserSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
-    /// Section to open straight into on first appear (`.customization` just shows the root list).
+    /// Section to open straight into on first appear (`.customization` just shows the root list unless
+    /// `pushesInitialTab` is true, which `-AGOpenSettingsTab` uses).
     private let initialTab: SettingsTab
+    /// True when the requested section (including Customization) is pushed at once instead of starting at the root.
+    private let pushesInitialTab: Bool
     /// Navigation path of the settings stack (root list -> section detail).
     @State private var path: [SettingsTab] = []
     @State private var didApplyInitialTab = false
@@ -118,6 +118,14 @@ struct BrowserSettingsView: View {
     /// Time range of the last Clear Browsing Data run (drives the confirmation banner).
     @State private var lastClearedRange: BrowsingDataTimeRange = .allTime
     @State private var showResetPromptConfirmation = false
+    @State private var showClearChatsConfirmation = false
+
+    // Backup & Restore
+    @State private var backupDocument: PrisimBackupDocument?
+    @State private var isPreparingBackup = false
+    @State private var showBackupImporter = false
+    @State private var isImportingBackup = false
+    @State private var backupAlert: BackupAlert?
 
     // Diagnostics
     @AppStorage(DiagnosticsManager.enabledKey) private var diagnosticsEnabled = DiagnosticsManager.enabledDefault
@@ -179,7 +187,13 @@ struct BrowserSettingsView: View {
     @AppStorage("cloudBridgeURL") private var cloudBridgeURL = AgentDefaults.cloudBridgeURL
     @AppStorage("ag_systemPrompt") private var systemPrompt = AgentDefaults.systemPrompt
     @AppStorage("ag_maxSteps") private var maxSteps = AgentDefaults.maxSteps
+    /// Last finite step budget, restored when "Unlimited Steps" is switched off.
+    @AppStorage("ag_lastFiniteMaxSteps") private var lastFiniteMaxSteps = AgentDefaults.maxSteps
+    @State private var maxStepsText = ""
+    @FocusState private var maxStepsFieldFocused: Bool
     @AppStorage("ag_agentScreenshotWhenStuck") private var agentScreenshotWhenStuck = false
+    @AppStorage(ChatRetention.storageKey) private var chatRetentionRaw = ChatRetention.defaultRetention.rawValue
+    @AppStorage(AgentDefaults.dontSaveChatsKey) private var dontSaveChats = AgentDefaults.dontSaveChats
     @AppStorage("ollamaBaseURL") private var ollamaBaseURL = AgentDefaults.ollamaBaseURL
     @AppStorage("ollamaModel") private var ollamaModel = AgentDefaults.ollamaModel
     @State private var newCustomModelID = ""
@@ -194,7 +208,9 @@ struct BrowserSettingsView: View {
         siteSettingsManager: SiteSettingsManager,
         historyManager: HistoryManager,
         downloadManager: DownloadManager,
+        bookmarksManager: BookmarksManager,
         initialTab: SettingsTab = .customization,
+        pushInitialTab: Bool = false,
         agentConfig: AgentRunConfig,
         hidePrivateContent: Bool = false
     ) {
@@ -206,10 +222,12 @@ struct BrowserSettingsView: View {
         self.siteSettingsManager = siteSettingsManager
         self.historyManager = historyManager
         self.downloadManager = downloadManager
+        self.bookmarksManager = bookmarksManager
         self.agentConfig = agentConfig
-        let initialTab = initialTab.isAvailable ? initialTab : .customization
         self.initialTab = initialTab
-        _path = State(initialValue: initialTab == .customization ? [] : [initialTab])
+        let pushesInitialTab = pushInitialTab || initialTab != .customization
+        self.pushesInitialTab = pushesInitialTab
+        _path = State(initialValue: pushesInitialTab ? [initialTab] : [])
     }
 
     var body: some View {
@@ -223,16 +241,27 @@ struct BrowserSettingsView: View {
     /// `NavigationLink(tag:selection:)`s bound to the same `path`, so deep links (`initialTab`) work on both.
     @ViewBuilder
     private var settingsNavigation: some View {
-        if #available(iOS 16.0, *) {
-            NavigationStack(path: $path) {
-                settingsRoot
-                    .navigationDestination(for: SettingsTab.self) { tab in
-                        destination(for: tab)
-                    }
+        Group {
+            if #available(iOS 16.0, *) {
+                NavigationStack(path: $path) {
+                    settingsRoot
+                        .navigationDestination(for: SettingsTab.self) { tab in
+                            destination(for: tab)
+                        }
+                }
+            } else {
+                NavigationView { settingsRoot }
+                    .navigationViewStyle(.stack)
             }
-        } else {
-            NavigationView { settingsRoot }
-                .navigationViewStyle(.stack)
+        }
+        .sheet(item: $diagnosticsReport) { report in
+            ShareSheet(items: [report.url])
+        }
+        .sheet(isPresented: $showReportIssueSheet) {
+            ReportIssueSheet(healthProvider: { diagnosticsHealth() })
+        }
+        .alert("Couldn't Export Diagnostics", isPresented: $diagnosticsExportFailed) {
+            Button("OK", role: .cancel) {}
         }
     }
 
@@ -246,21 +275,25 @@ struct BrowserSettingsView: View {
                 guard !didRunInitialTask else { return }
                 didRunInitialTask = true
                 // iOS 15 only (see `applyInitialTabOnce`).
-                if #available(iOS 16.0, *) {} else if initialTab != .customization && path.isEmpty {
+                if #available(iOS 16.0, *) {} else if pushesInitialTab && path.isEmpty {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     path = [initialTab]
                 }
                 #if DEBUG
                 // `-AGExportDiagnostics YES` / `-AGClearDiagnostics YES` (with `-AGOpenSettingsTab customization`).
-                if path.isEmpty, UserDefaults.standard.bool(forKey: "AGClearDiagnostics") {
+                if UserDefaults.standard.bool(forKey: "AGClearDiagnostics") {
                     DiagnosticsManager.shared.clearData()
                     diagnosticsCleared = true
                 }
-                if path.isEmpty, UserDefaults.standard.bool(forKey: "AGExportDiagnostics") {
+                if UserDefaults.standard.bool(forKey: "AGExportDiagnostics") {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     await exportDiagnostics()
                 }
-                if path.isEmpty, UserDefaults.standard.bool(forKey: "AGOpenGlassSettings") {
+                if UserDefaults.standard.bool(forKey: "AGOpenGlassSettings") {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    path = [.customization]
+                }
+                if UserDefaults.standard.bool(forKey: "AGOpenCustomization") {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     path = [.customization]
                 }
@@ -302,49 +335,42 @@ struct BrowserSettingsView: View {
     private var rootList: some View {
         List {
             Section {
-                ForEach(SettingsTab.visibleCases) { tab in
+                ForEach(SettingsTab.allCases) { tab in
                     sectionRow(tab)
                 }
             }
 
-            diagnosticsSection
-
-            Section {
-                ForEach(CommunityLink.allCases) { link in
-                    Button {
-                        openURL(link.url)
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconTile(systemName: link.icon, color: link.tint)
-                            Text(link.title)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundColor(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            } header: {
-                Text("Community & Support")
-            } footer: {
+            Section {} footer: {
                 Text(versionFooter)
                     .frame(maxWidth: .infinity)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 12)
+                    .padding(.top, 4)
             }
         }
         .listStyle(.insetGrouped)
-        .sheet(item: $diagnosticsReport) { report in
-            ShareSheet(items: [report.url])
-        }
-        .sheet(isPresented: $showReportIssueSheet) {
-            ReportIssueSheet(healthProvider: { diagnosticsHealth() })
-        }
-        .alert("Couldn't Export Diagnostics", isPresented: $diagnosticsExportFailed) {
-            Button("OK", role: .cancel) {}
+    }
+
+    private var communitySupportSection: some View {
+        Section {
+            ForEach(CommunityLink.allCases) { link in
+                Button {
+                    openURL(link.url)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(systemName: link.icon, color: link.tint)
+                        Text(link.title)
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Community & Support")
         }
     }
 
@@ -420,7 +446,7 @@ struct BrowserSettingsView: View {
                 Button("Clear Diagnostics Data", role: .destructive) {
                     DiagnosticsManager.shared.clearData()
                     withAnimation { diagnosticsCleared = true }
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Haptics.success()
                     Task {
                         try? await Task.sleep(nanoseconds: 2_500_000_000)
                         withAnimation { diagnosticsCleared = false }
@@ -545,9 +571,12 @@ struct BrowserSettingsView: View {
                 .navigationTitle(tab.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { doneToolbarItem }
-                // Re-runs when the provider or key presence changes (the parent passes an updated config).
-                .task(id: "\(aiEnabled)|\(agentConfig.provider.rawValue)|\(agentConfig.apiKey.isEmpty)") {
+                // Re-runs when AI is toggled, the provider changes, or the credential/base URL changes. The short
+                // delay coalesces typing in key/URL fields; an unchanged config reuses the cached model list.
+                .task(id: "\(aiEnabled)|\(AgentTakeoverController.modelsCacheFingerprint(for: agentConfig))") {
                     guard aiEnabled else { return }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled else { return }
                     await agentController.refreshModels(config: agentConfig)
                     // The quota endpoint only exists on the Antigravity bridge.
                     if provider.isBridge {
@@ -598,6 +627,7 @@ struct BrowserSettingsView: View {
                 ) {
                     ForEach(BrowsingDataTimeRange.allCases) { range in
                         Button("Clear \(range.title)", role: .destructive) {
+                            Haptics.warning()
                             Task { await clearBrowsingData(range) }
                         }
                     }
@@ -606,7 +636,7 @@ struct BrowserSettingsView: View {
                     Text("Last Hour and Today remove website data, cookies, caches and history from that period. All Time also removes Spark chat history, downloaded files and site settings. Bookmarks, userscripts and API keys are kept.")
                 }
         case .extensions:
-            ExtensionsSettingsView()
+            ExtensionsSettingsView(userscriptManager: userscriptManager)
                 // Like the other sections. `.automatic` went large when Settings opened straight on Extensions, and
                 // that large title was drawn over the first row.
                 .navigationBarTitleDisplayMode(.inline)
@@ -621,6 +651,14 @@ struct BrowserSettingsView: View {
                 embedded: true,
                 onClose: { dismiss() }
             )
+        case .diagnostics:
+            Form {
+                diagnosticsSection
+                communitySupportSection
+            }
+            .navigationTitle(tab.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { doneToolbarItem }
         }
     }
 
@@ -628,7 +666,7 @@ struct BrowserSettingsView: View {
     private func applyInitialTabOnce() {
         guard !didApplyInitialTab else { return }
         didApplyInitialTab = true
-        guard initialTab != .customization else { return }
+        guard pushesInitialTab else { return }
         // iOS 16+: `NavigationStack` already starts on `initialTab` (the path set in `init`). Pushing it again here
         // while the sheet was presenting stacked the section twice, so the first "< Settings" seemed to do nothing.
         if #available(iOS 16.0, *) { return }
@@ -648,6 +686,47 @@ struct BrowserSettingsView: View {
     @ViewBuilder
     private var customizationSections: some View {
         Section {
+            Picker(selection: $appearance) {
+                ForEach(AppAppearance.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            } label: {
+                settingLabel("Theme", icon: "circle.lefthalf.filled", tint: .indigo)
+            }
+            .pickerStyle(.menu)
+
+            Toggle(isOn: $websiteDarkMode) {
+                settingLabel(
+                    "Website Dark Mode",
+                    subtitle: WebsiteDarkMode.isAvailable
+                        ? "Shows websites in dark colors. Turn it on or off for a single site from the page menu."
+                        : "Unavailable in this build.",
+                    icon: "moon.fill",
+                    tint: .indigo
+                )
+            }
+            .disabled(!WebsiteDarkMode.isAvailable)
+
+            NavigationLink {
+                Form { mayoThemeSection }
+                    .navigationTitle("Spark AI Drawer")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { doneToolbarItem }
+            } label: {
+                HStack {
+                    settingLabel("Spark AI Drawer", icon: "sparkles", tint: .purple)
+                    Spacer()
+                    Text((MayoThemePreset(rawValue: mayoThemePreset) ?? MayoThemeKeys.defaultPreset).title)
+                        .foregroundColor(.secondary)
+                }
+            }
+        } header: {
+            Text("Appearance")
+        } footer: {
+            Text("System follows your device's Light and Dark mode. Private tabs always use a dark interface.")
+        }
+
+        Section {
             if isDuoUnfoldedNow {
                 HStack {
                     settingLabel("Address Bar", icon: "dock.rectangle", tint: .blue)
@@ -664,6 +743,55 @@ struct BrowserSettingsView: View {
                 }
                 .pickerStyle(.menu)
             }
+
+            if !isDuoUnfoldedNow {
+                NavigationLink {
+                    ToolbarCustomizationView()
+                } label: {
+                    settingLabel("Customize Toolbar", icon: "slider.horizontal.below.rectangle", tint: .blue)
+                }
+            }
+
+            Toggle(isOn: $hideBarOnScroll) {
+                settingLabel(
+                    "Hide Toolbar on Scroll",
+                    subtitle: "The bars shrink while you scroll down and come back when you scroll up or tap the address.",
+                    icon: "rectangle.compress.vertical",
+                    tint: .blue
+                )
+            }
+
+            NavigationLink {
+                TabsGesturesSettingsView(tabManager: tabManager)
+            } label: {
+                settingLabel(
+                    "Tabs & Gestures",
+                    subtitle: "Auto-close, opening links, shake to undo and swipe gestures.",
+                    icon: "square.on.square",
+                    tint: .orange
+                )
+            }
+        } header: {
+            Text("Toolbar & Navigation")
+        } footer: {
+            Text(BrowsingPrefs.isIPhoneDuo
+                 ? "iPhone Duo uses the Top Tab Bar on the unfolded inner display. On the folded cover display: " + (bottomBarEnabled ? "Bottom Tab Bar." : "Top Address Bar.")
+                 : (bottomBarEnabled
+                    ? "Safari-style Tab Bar: the address bar and toolbar sit together at the bottom of the screen."
+                    : "Single Tab layout: the address bar is at the top and the toolbar at the bottom."))
+        }
+
+        glassSections
+
+        Section {
+            Picker(selection: $startupBehavior) {
+                ForEach(StartupBehavior.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            } label: {
+                settingLabel("On App Launch", icon: "arrow.up.forward.app", tint: .teal)
+            }
+            .pickerStyle(.menu)
 
             Picker(selection: $tabLayout) {
                 ForEach(TabLayout.allCases) { layout in
@@ -696,37 +824,9 @@ struct BrowserSettingsView: View {
                 }
             }
         } header: {
-            Text("Layout")
+            Text("Start Page & Layout")
         } footer: {
-            Text(BrowsingPrefs.isIPhoneDuo
-                 ? "iPhone Duo uses the Top Tab Bar on the unfolded inner display. On the folded cover display: " + (bottomBarEnabled ? "Bottom Tab Bar." : "Top Address Bar.")
-                 : (bottomBarEnabled
-                    ? "Safari-style Tab Bar: the address bar and toolbar sit together at the bottom of the screen."
-                    : "Single Tab layout: the address bar is at the top and the toolbar at the bottom."))
-        }
-
-        Section {
-            Toggle(isOn: $autoTranslatePages) {
-                settingLabel(
-                    "Auto-Translate Pages",
-                    subtitle: "Automatically translate pages in other languages.",
-                    icon: "translate",
-                    tint: .blue
-                )
-            }
-            Picker(selection: $translateTargetLanguage) {
-                ForEach(PageTranslationBridge.targetLanguages, id: \.code) { lang in
-                    Text(lang.name).tag(lang.code)
-                }
-            } label: {
-                settingLabel("Target Language", icon: "globe", tint: .teal)
-            }
-            .pickerStyle(.menu)
-            .onChange(of: translateTargetLanguage) { _ in
-                autoTranslatePages = true
-            }
-        } header: {
-            Text("Translation")
+            Text("Private tabs are never saved. If you close the app while in a Private tab, those tabs are discarded and you'll return to your normal tabs next time.")
         }
 
         Section {
@@ -749,10 +849,28 @@ struct BrowserSettingsView: View {
                     tint: .teal
                 )
             }
+
+            Toggle(isOn: $autoTranslatePages) {
+                settingLabel(
+                    "Auto-Translate Pages",
+                    subtitle: "Automatically translate pages in other languages.",
+                    icon: "translate",
+                    tint: .blue
+                )
+            }
+            Picker(selection: $translateTargetLanguage) {
+                ForEach(PageTranslationBridge.targetLanguages, id: \.code) { lang in
+                    Text(lang.name).tag(lang.code)
+                }
+            } label: {
+                settingLabel("Target Language", icon: "globe", tint: .teal)
+            }
+            .pickerStyle(.menu)
+            .onChange(of: translateTargetLanguage) { _ in
+                autoTranslatePages = true
+            }
         } header: {
-            Text("Search")
-        } footer: {
-            Text("Used when you type a search into the address bar instead of a web address.")
+            Text("Search & Translation")
         }
 
         Section {
@@ -764,95 +882,6 @@ struct BrowserSettingsView: View {
                     subtitle: "Data Saver, Low Power Mode, Focus Mode and address bar options.",
                     icon: "speedometer",
                     tint: .green
-                )
-            }
-            NavigationLink {
-                TabsGesturesSettingsView(tabManager: tabManager)
-            } label: {
-                settingLabel(
-                    "Tabs & Gestures",
-                    subtitle: "Auto-close, opening links, shake to undo and swipe gestures.",
-                    icon: "square.on.square",
-                    tint: .orange
-                )
-            }
-            if !isDuoUnfoldedNow {
-                NavigationLink {
-                    ToolbarCustomizationView()
-                } label: {
-                    settingLabel("Customize Toolbar", icon: "slider.horizontal.below.rectangle", tint: .blue)
-                }
-            }
-        } header: {
-            Text("Browsing & Tabs")
-        }
-
-        Section {
-            Picker(selection: $startupBehavior) {
-                ForEach(StartupBehavior.allCases) { option in
-                    Text(option.title).tag(option.rawValue)
-                }
-            } label: {
-                settingLabel("On App Launch", icon: "arrow.up.forward.app", tint: .teal)
-            }
-            .pickerStyle(.menu)
-        } header: {
-            Text("Startup")
-        } footer: {
-            Text("Private tabs are never saved. If you close the app while in a Private tab, those tabs are discarded and you'll return to your normal tabs next time.")
-        }
-
-        Section {
-            Picker(selection: $appearance) {
-                ForEach(AppAppearance.allCases) { option in
-                    Text(option.title).tag(option.rawValue)
-                }
-            } label: {
-                settingLabel("Theme", icon: "circle.lefthalf.filled", tint: .indigo)
-            }
-            .pickerStyle(.menu)
-        } header: {
-            Text("Appearance")
-        } footer: {
-            Text("System follows your device's Light and Dark mode. Private tabs always use a dark interface.")
-        }
-
-        glassSections
-
-        Section {
-            Toggle(isOn: $contentBlocker.backgroundPlayback) {
-                settingLabel(
-                    "Background Audio Playback",
-                    subtitle: "Videos and music keep playing when you switch tabs, leave Prisim or lock the screen.",
-                    icon: "play.circle.fill",
-                    tint: .pink
-                )
-            }
-        } header: {
-            Text("Media")
-        } footer: {
-            Text("Applies to pages loaded after the change. Pause playback from the Lock Screen or Control Center.")
-        }
-
-        Section {
-            Toggle(isOn: $websiteDarkMode) {
-                settingLabel(
-                    "Website Dark Mode",
-                    subtitle: WebsiteDarkMode.isAvailable
-                        ? "Shows websites in dark colors. Turn it on or off for a single site from the page menu."
-                        : "Unavailable in this build.",
-                    icon: "moon.fill",
-                    tint: .indigo
-                )
-            }
-            .disabled(!WebsiteDarkMode.isAvailable)
-
-            Toggle(isOn: $hideBarOnScroll) {
-                settingLabel(
-                    "Hide Toolbar on Scroll",
-                    subtitle: "The bars shrink while you scroll down and come back when you scroll up or tap the address.",
-                    icon: "rectangle.compress.vertical",
-                    tint: .blue
                 )
             }
 
@@ -893,8 +922,6 @@ struct BrowserSettingsView: View {
         } footer: {
             Text("For a page without any bars, choose Fullscreen from the page menu. Swipe from the top or bottom edge, or tap Exit Fullscreen, to leave it.")
         }
-
-        mayoThemeSection
     }
 
     @ViewBuilder
@@ -998,8 +1025,6 @@ struct BrowserSettingsView: View {
                     mayoCustomImageVersion &+= 1
                 }
             }
-        } header: {
-            Text("Spark AI Drawer")
         } footer: {
             Text(mayoThemePreset == MayoThemePreset.custom.rawValue
                  ? "Customize background color, text letters, accent rim, message bubbles, background image, and an optional snowflakes effect."
@@ -1040,16 +1065,7 @@ struct BrowserSettingsView: View {
                 }
                 .disabled(true)
             }
-        } header: {
-            Text("Glass")
-        } footer: {
-            Text(GlassSettings.supportsLiquidGlass
-                 ? "Turn off to use Frosted Glass instead. Applies right away."
-                 : "This device uses Frosted Glass, which you can adjust below.")
-        }
-        .id(Self.glassSectionID)
 
-        Section {
             FrostedGlassPreview()
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
@@ -1107,12 +1123,13 @@ struct BrowserSettingsView: View {
                 GlassSettings.resetFrosted()
             }
         } header: {
-            Text("Frosted Glass")
+            Text("Glass & Visual Effects")
         } footer: {
             Text(liquidGlassActive
-                 ? "Used when Liquid Glass is off. Tint Color “Auto” follows Light and Dark mode."
-                 : "Used for the address bar, buttons and tab overview. Tint Color “Auto” follows Light and Dark mode.")
+                 ? "Turn off Liquid Glass to use Frosted Glass instead. Tint Color “Auto” follows Light and Dark mode."
+                 : "Frosted Glass applies to the address bar, buttons and tab overview. Tint Color “Auto” follows Light and Dark mode.")
         }
+        .id(Self.glassSectionID)
     }
 
     private func hexBinding(_ hexStorage: Binding<String>, fallback: Color) -> Binding<Color> {
@@ -1198,14 +1215,11 @@ struct BrowserSettingsView: View {
         }
 
         Section {
-            Stepper(value: $maxSteps, in: AgentDefaults.maxStepsRange) {
-                HStack {
-                    settingLabel("Max Steps", icon: "figure.walk.motion", tint: .orange)
-                    Spacer()
-                    Text("\(maxSteps)")
-                        .monospacedDigit()
-                        .foregroundColor(.secondary)
-                }
+            Toggle(isOn: unlimitedStepsBinding) {
+                settingLabel("Unlimited Steps", icon: "infinity", tint: .orange)
+            }
+            if !AgentDefaults.isUnlimited(maxSteps) {
+                maxStepsInputRow
             }
             Toggle(isOn: $agentScreenshotWhenStuck) {
                 settingLabel(
@@ -1218,7 +1232,53 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Agent")
         } footer: {
-            Text("The most actions Spark may take (\(AgentDefaults.maxStepsRange.lowerBound)–\(AgentDefaults.maxStepsRange.upperBound)) before it stops and reports back.")
+            Text(maxStepsFooter)
+        }
+
+        Section {
+            Picker(selection: $chatRetentionRaw) {
+                ForEach(ChatRetention.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            } label: {
+                settingLabel("Auto-Clear Chats", icon: "clock.arrow.circlepath", tint: .gray)
+            }
+            .pickerStyle(.menu)
+            .onChange(of: chatRetentionRaw) { _ in
+                agentController.pruneExpiredChatSessions()
+            }
+
+            Toggle(isOn: $dontSaveChats) {
+                settingLabel(
+                    "Don't Save Chats",
+                    subtitle: "New Spark AI chats stay in memory only and are not written to disk.",
+                    icon: "eye.slash.fill",
+                    tint: .red
+                )
+            }
+
+            Button(role: .destructive) {
+                showClearChatsConfirmation = true
+            } label: {
+                Label("Clear Chats", systemImage: "trash")
+            }
+            .confirmationDialog(
+                "Clear all Spark chats?",
+                isPresented: $showClearChatsConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Chats", role: .destructive) {
+                    Haptics.warning()
+                    agentController.eraseAllChatHistory()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Deletes all saved chats and in-memory chats from this device. This cannot be undone.")
+            }
+        } header: {
+            Text("Chat History")
+        } footer: {
+            Text(chatHistoryFooter)
         }
 
         Section {
@@ -1425,6 +1485,16 @@ struct BrowserSettingsView: View {
         }
     }
 
+    private var chatHistoryFooter: String {
+        let retention = ChatRetention(rawValue: chatRetentionRaw) ?? .forever
+        let autoClear = retention == .forever
+            ? "Saved chats are kept until you clear them."
+            : "Saved chats older than \(retention.title.lowercased()) are deleted automatically when Spark starts or this setting changes."
+        return dontSaveChats
+            ? autoClear + " New chats stay in memory only and are never written to disk."
+            : autoClear
+    }
+
     private func supportsThinkingLevels(_ provider: AIProvider) -> Bool {
         provider == .anthropic || provider == .google || provider == .openai
     }
@@ -1505,7 +1575,14 @@ struct BrowserSettingsView: View {
     /// Clear Data: WebKit website data, browsing history, Spark chats, downloads and site settings.
     private func clearAllBrowsingData() async {
         let store = WKWebsiteDataStore.default()
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        await store.removeData(ofTypes: types, modifiedSince: .distantPast)
+        // The wipe removed Google's `PREF` cookie: re-seed `f6=400` now so the next Google load stays dark.
+        await GoogleDarkTheme.reseedAfterClear(store, isPrivate: false)
+        if let privateStore = BrowserTab.existingSharedPrivateDataStore {
+            await privateStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+            await GoogleDarkTheme.reseedAfterClear(privateStore, isPrivate: true)
+        }
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
         URLCache.shared.removeAllCachedResponses()
         historyManager.clearAll()
@@ -1513,7 +1590,10 @@ struct BrowserSettingsView: View {
         downloadManager.removeAllDownloads()
         siteSettingsManager.removeAllSites()
         SiteContentBlocking.shared.removeAll()
+        WebsiteDarkMode.shared.clearPrivateOverrides()
         tabManager.discardSavedInteractionStates()
+        tabManager.clearRecentlyClosed()
+        FaviconStore.shared.removeAll()
         PrivacyReportStore.shared.reset()
         clearedBanner = true
     }
@@ -1525,7 +1605,7 @@ struct BrowserSettingsView: View {
             await clearAllBrowsingData()
             return
         }
-        await BrowsingDataCleaner.clear(since: range.cutoff(), historyManager: historyManager)
+        await BrowsingDataCleaner.clear(since: range.cutoff(), historyManager: historyManager, tabManager: tabManager)
         clearedBanner = true
     }
 
@@ -1557,6 +1637,17 @@ struct BrowserSettingsView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
 
+                NavigationLink {
+                    CustomBlocklistsView(manager: contentBlocker.customBlocklists, blockAnnoyances: $contentBlocker.blockAnnoyances)
+                } label: {
+                    settingLabel(
+                        "Block Lists and Rules",
+                        subtitle: "Recommended stronger lists, URL subscriptions, custom rules, and compile status.",
+                        icon: "list.bullet.rectangle.fill",
+                        tint: .red
+                    )
+                }
+
                 Toggle(isOn: $contentBlocker.blockAnnoyances) {
                     settingLabel(
                         "Block Annoyances",
@@ -1568,17 +1659,6 @@ struct BrowserSettingsView: View {
             }
 
             NetworkPrivacyRuleToggles(contentBlocker: contentBlocker)
-
-            NavigationLink {
-                CustomBlocklistsView(manager: contentBlocker.customBlocklists, blockAnnoyances: $contentBlocker.blockAnnoyances)
-            } label: {
-                settingLabel(
-                    "Custom Blocklists",
-                    subtitle: "1-tap Recommended Stronger Lists (auto-updating), AdBlock / uBlock / hosts lists by URL, or your own rules.",
-                    icon: "list.bullet.rectangle.fill",
-                    tint: .red
-                )
-            }
 
             Toggle(isOn: $contentBlocker.antiFingerprintingEnabled) {
                 settingLabel(
@@ -1677,6 +1757,15 @@ struct BrowserSettingsView: View {
                     tint: .red
                 )
             }
+
+            Toggle(isOn: $contentBlocker.backgroundPlayback) {
+                settingLabel(
+                    "Background Audio Playback",
+                    subtitle: "Videos and music keep playing when you switch tabs, leave Prisim or lock the screen. Applies to pages loaded after the change.",
+                    icon: "play.circle.fill",
+                    tint: .pink
+                )
+            }
         } header: {
             Text("Protection")
         } footer: {
@@ -1761,13 +1850,31 @@ struct BrowserSettingsView: View {
                 )
             }
 
-            Toggle(isOn: $disableAIInPrivateTabs) {
+            Toggle(isOn: Binding(
+                get: { !disableAIInPrivateTabs },
+                set: { disableAIInPrivateTabs = !$0 }
+            )) {
                 settingLabel(
-                    "Disable AI in Private Tabs",
-                    subtitle: "Spark and AI translation never read or send Private Browsing pages.",
+                    "Allow AI in Private Tabs",
+                    subtitle: disableAIInPrivateTabs
+                        ? "Spark and AI translation never read or send Private Browsing pages."
+                        : "Spark and AI translation can read and assist with Private Browsing pages.",
                     icon: "eye.slash.fill",
                     tint: .purple
                 )
+            }
+
+            if WebExtensionManager.isSupported {
+                Toggle(isOn: $webExtensions.allowInPrivate) {
+                    settingLabel(
+                        "Allow Extensions in Private Mode",
+                        subtitle: webExtensions.allowInPrivate
+                            ? "Extensions can see and change pages in Private tabs opened from now on. Private tabs that are already open stay extension-free until reopened."
+                            : "Extensions run in regular tabs only, never in Private tabs.",
+                        icon: "puzzlepiece.extension.fill",
+                        tint: .orange
+                    )
+                }
             }
 
             NavigationLink {
@@ -1781,17 +1888,6 @@ struct BrowserSettingsView: View {
                 )
             }
 
-            NavigationLink {
-                UserscriptsView(userscriptManager: userscriptManager, embedded: true)
-            } label: {
-                HStack {
-                    settingLabel("Userscripts (Mods)", icon: "puzzlepiece.extension.fill", tint: .purple)
-                    Spacer()
-                    Text("\(userscriptManager.scripts.filter(\.isEnabled).count) active")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
         } header: {
             Text("Private Browsing & Sites")
         }
@@ -1847,6 +1943,7 @@ struct BrowserSettingsView: View {
             }
             .alert(CloseAllTabsAndClearData.title, isPresented: $showCloseAllAndClearConfirmation) {
                 Button(CloseAllTabsAndClearData.confirmTitle, role: .destructive) {
+                    Haptics.warning()
                     Task {
                         await CloseAllTabsAndClearData.run(tabManager: tabManager, historyManager: historyManager)
                         dismiss()
@@ -1867,6 +1964,127 @@ struct BrowserSettingsView: View {
         } header: {
             Text("Cookies & Storage")
         }
+
+        backupSection
+    }
+
+    // MARK: - Backup & Restore
+
+    /// One-file JSON backup of bookmarks / Favorites, regular Tab Groups, userscripts and allowlisted settings
+    /// (`PrisimBackup`). Never includes Keychain secrets, Private / Disappearing tabs, history, cookies, downloads
+    /// or Spark chats.
+    private var backupSection: some View {
+        Section {
+            Button {
+                exportBackup()
+            } label: {
+                HStack {
+                    settingLabel("Export Backup…", icon: "square.and.arrow.up", tint: .blue)
+                    if isPreparingBackup {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isPreparingBackup)
+            .fileExporter(
+                isPresented: Binding(get: { backupDocument != nil }, set: { if !$0 { backupDocument = nil } }),
+                document: backupDocument,
+                contentType: .json,
+                defaultFilename: PrisimBackup.defaultFilename
+            ) { result in
+                backupDocument = nil
+                switch result {
+                case .success:
+                    Haptics.success()
+                    backupAlert = BackupAlert(title: "Backup Exported",
+                                              message: "Keep this file somewhere safe, like iCloud Drive or Files. Import it after reinstalling Prisim to restore your setup.")
+                case .failure(let error):
+                    Haptics.error()
+                    backupAlert = BackupAlert(title: "Couldn't Export Backup", message: error.localizedDescription)
+                }
+            }
+
+            Button {
+                showBackupImporter = true
+            } label: {
+                HStack {
+                    settingLabel("Import Backup…", icon: "square.and.arrow.down", tint: .green)
+                    if isImportingBackup {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isImportingBackup)
+            .fileImporter(isPresented: $showBackupImporter, allowedContentTypes: [.json]) { result in
+                importBackup(result)
+            }
+        } header: {
+            Text("Backup & Restore")
+        } footer: {
+            Text("Saves bookmarks and Favorites, Tab Groups, userscripts and settings to one file. API keys, passwords, Private and Disappearing tabs, history, cookies, downloads and Spark chats are never included. Importing adds to what you have; nothing is deleted.")
+        }
+        .alert(
+            backupAlert?.title ?? "",
+            isPresented: Binding(get: { backupAlert != nil }, set: { if !$0 { backupAlert = nil } })
+        ) {
+            Button("OK", role: .cancel) { backupAlert = nil }
+        } message: {
+            Text(backupAlert?.message ?? "")
+        }
+    }
+
+    private struct BackupAlert {
+        let title: String
+        let message: String
+    }
+
+    private func exportBackup() {
+        guard !isPreparingBackup else { return }
+        isPreparingBackup = true
+        let backup = PrisimBackup.make(bookmarksManager: bookmarksManager, tabManager: tabManager,
+                                       userscriptManager: userscriptManager)
+        Task { @MainActor in
+            // Userscript sources can be large: encode off the main thread.
+            let data = await Task.detached(priority: .userInitiated) { try? backup.encoded() }.value
+            isPreparingBackup = false
+            guard let data else {
+                Haptics.error()
+                backupAlert = BackupAlert(title: "Couldn't Export Backup", message: "The backup couldn't be created.")
+                return
+            }
+            backupDocument = PrisimBackupDocument(data: data)
+        }
+    }
+
+    private func importBackup(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            Haptics.error()
+            backupAlert = BackupAlert(title: "Couldn't Open File", message: error.localizedDescription)
+        case .success(let url):
+            guard !isImportingBackup else { return }
+            isImportingBackup = true
+            Task { @MainActor in
+                let read = await Task.detached(priority: .userInitiated) { () -> Result<PrisimBackup, Error> in
+                    Result { try PrisimBackup.read(from: url) }
+                }.value
+                defer { isImportingBackup = false }
+                switch read {
+                case .success(let backup):
+                    let summary = backup.restore(bookmarksManager: bookmarksManager, tabManager: tabManager,
+                                                 userscriptManager: userscriptManager)
+                    Haptics.success()
+                    let note = summary.settings > 0 ? " Some settings take effect the next time Prisim opens." : ""
+                    backupAlert = BackupAlert(title: "Backup Imported", message: summary.message + note)
+                case .failure(let error):
+                    Haptics.error()
+                    backupAlert = BackupAlert(title: "Couldn't Import Backup",
+                                              message: error.localizedDescription)
+                }
+            }
+        }
     }
 
     /// System DNS Protection: opens the provider's official encrypted-DNS page in a new tab and closes Settings.
@@ -1876,6 +2094,118 @@ struct BrowserSettingsView: View {
     }
 
     // MARK: - Helpers
+
+    // MARK: Spark Max Steps
+
+    private static let maxStepsPresets = [10, 25, 50, 100, 250]
+
+    private var maxStepsFooter: String {
+        let safety = "Tapping Stop, a CAPTCHA or payment handoff, and stuck-loop protection still stop Spark at any time."
+        if AgentDefaults.isUnlimited(maxSteps) {
+            return "Spark keeps working until it finishes the task. \(safety)"
+        }
+        return "The most steps Spark may take (1–\(AgentDefaults.maxFiniteSteps.formatted())) before it stops and reports back. \(safety)"
+    }
+
+    private var unlimitedStepsBinding: Binding<Bool> {
+        Binding(
+            get: { AgentDefaults.isUnlimited(maxSteps) },
+            set: { unlimited in
+                if unlimited != AgentDefaults.isUnlimited(maxSteps) { Haptics.selection() }
+                if unlimited {
+                    if !AgentDefaults.isUnlimited(maxSteps) { lastFiniteMaxSteps = maxSteps }
+                    maxStepsFieldFocused = false
+                    maxSteps = AgentDefaults.unlimitedSteps
+                } else {
+                    let restored = AgentDefaults.isUnlimited(lastFiniteMaxSteps) ? AgentDefaults.maxSteps : lastFiniteMaxSteps
+                    applyMaxSteps(restored)
+                }
+            }
+        )
+    }
+
+    private var maxStepsInputRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                settingLabel("Max Steps", icon: "figure.walk.motion", tint: .orange)
+                Spacer()
+                TextField("\(AgentDefaults.maxSteps)", text: $maxStepsText)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(maxWidth: 90)
+                    .focused($maxStepsFieldFocused)
+                    .submitLabel(.done)
+                    .onSubmit { commitMaxStepsText() }
+                    .accessibilityLabel("Max Steps")
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Self.maxStepsPresets, id: \.self) { preset in
+                        Button {
+                            if maxSteps != preset { Haptics.selection() }
+                            maxStepsFieldFocused = false
+                            applyMaxSteps(preset)
+                        } label: {
+                            Text("\(preset)")
+                                .font(.footnote.weight(.semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule().fill(maxSteps == preset ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.12))
+                                )
+                                .foregroundColor(maxSteps == preset ? .orange : .primary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(preset) steps")
+                    }
+                }
+            }
+        }
+        .onAppear { maxStepsText = "\(maxSteps)" }
+        .onChange(of: maxStepsText) { text in
+            // ASCII 0–9 only: `isNumber` also let `½`, `²` and other-script digits through, which `Int(_:)` rejects.
+            let digits = String(text.filter { $0.isASCII && $0.wholeNumberValue != nil }.prefix(5))
+            if digits != text { maxStepsText = digits; return }
+            // Save as the user types; 0/empty is ignored here (minimum 1) and restored on submit/blur.
+            if let value = Int(digits), value >= 1 {
+                let clamped = min(value, AgentDefaults.maxFiniteSteps)
+                if clamped != maxSteps { maxSteps = clamped }
+                lastFiniteMaxSteps = clamped
+            }
+        }
+        .onChange(of: maxStepsFieldFocused) { focused in
+            if !focused { commitMaxStepsText() }
+        }
+        .onChange(of: maxSteps) { value in
+            if !maxStepsFieldFocused, !AgentDefaults.isUnlimited(value) { maxStepsText = "\(value)" }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if maxStepsFieldFocused {
+                    Spacer()
+                    Button("Done") { maxStepsFieldFocused = false }
+                }
+            }
+        }
+    }
+
+    private func applyMaxSteps(_ value: Int) {
+        let clamped = min(max(value, 1), AgentDefaults.maxFiniteSteps)
+        maxSteps = clamped
+        lastFiniteMaxSteps = clamped
+        maxStepsText = "\(clamped)"
+    }
+
+    private func commitMaxStepsText() {
+        guard !AgentDefaults.isUnlimited(maxSteps) else { return }
+        if let value = Int(maxStepsText), value >= 1 {
+            applyMaxSteps(value)
+        } else {
+            maxStepsText = "\(maxSteps)"
+        }
+    }
 
     private func settingLabel(_ title: String, subtitle: String? = nil, icon: String, tint: Color) -> some View {
         Label {
@@ -2111,14 +2441,16 @@ struct CustomBlocklistsView: View {
                 Text("Custom blocklists apply to all tabs, even when the built-in Ad & Tracker Blocker is off, and are paused on sites where you turn blocking off.")
             }
         }
-        .navigationTitle("Custom Blocklists")
+        .navigationTitle("Advanced")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.plainText, .json, .text, .data]) { result in
-            do {
-                try manager.importRules(from: result.get())
-                importError = nil
-            } catch {
-                importError = error.localizedDescription
+            Task { @MainActor in
+                do {
+                    try await manager.importRules(from: result.get())
+                    importError = nil
+                } catch {
+                    importError = error.localizedDescription
+                }
             }
         }
     }
@@ -2458,7 +2790,7 @@ private struct ReportIssueSheet: View {
         switch result {
         case .success:
             didSend = true
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Haptics.success()
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             dismiss()
         case .failure(let message):

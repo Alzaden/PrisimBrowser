@@ -167,18 +167,21 @@ enum HideDistractingItems {
         var el = selected;
         if (!el) return;
         selected = null; place();
-        stack.push({ el: el, style: el.getAttribute('style') });
+        var item = { el: el, style: el.getAttribute('style'), timer: 0 };
+        stack.push(item);
         el.style.setProperty('transition', 'opacity .32s ease, filter .32s ease, transform .32s ease', 'important');
         el.style.setProperty('opacity', '0', 'important');
         el.style.setProperty('filter', 'blur(8px)', 'important');
         el.style.setProperty('transform', 'scale(0.96)', 'important');
-        setTimeout(function () { el.style.setProperty('display', 'none', 'important'); }, 330);
+        item.timer = setTimeout(function () { item.timer = 0; el.style.setProperty('display', 'none', 'important'); }, 330);
         post();
       }
 
       function undo() {
         var item = stack.pop();
         if (item) {
+          // An Undo within the fade-out must cancel the pending `display: none`, or it re-hid the restored element.
+          if (item.timer) { clearTimeout(item.timer); item.timer = 0; }
           if (item.style === null) item.el.removeAttribute('style'); else item.el.setAttribute('style', item.style);
           try { item.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' }); } catch (e) {}
         }

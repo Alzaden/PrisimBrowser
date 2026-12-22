@@ -155,16 +155,18 @@ private struct NewTabGroupAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert("New Tab Group", isPresented: $isPresented) {
-                TextField("Name", text: $name)
-                Button("Cancel", role: .cancel) { name = "" }
-                Button("Save") {
+            .compatTextFieldAlert(
+                "New Tab Group",
+                isPresented: $isPresented,
+                message: "Enter a name for this Tab Group.",
+                fields: [CompatAlertTextField(placeholder: "Name", text: $name)],
+                onCancel: { name = "" },
+                confirmTitle: "Save",
+                onConfirm: {
                     onCreate(name)
                     name = ""
                 }
-            } message: {
-                Text("Enter a name for this Tab Group.")
-            }
+            )
     }
 }
 
@@ -237,16 +239,17 @@ struct ManageTabGroupsView: View {
                 let group = tabManager.createTabGroup(named: name)
                 space = .group(group.id)
             }
-            .alert("Rename Tab Group", isPresented: Binding(
-                get: { renaming != nil }, set: { if !$0 { renaming = nil } }
-            )) {
-                TextField("Name", text: $renameText)
-                Button("Cancel", role: .cancel) { renaming = nil }
-                Button("Save") {
+            .compatTextFieldAlert(
+                "Rename Tab Group",
+                isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+                fields: [CompatAlertTextField(placeholder: "Name", text: $renameText)],
+                onCancel: { renaming = nil },
+                confirmTitle: "Save",
+                onConfirm: {
                     if let group = renaming { tabManager.renameTabGroup(group.id, to: renameText) }
                     renaming = nil
                 }
-            }
+            )
             .confirmationDialog(
                 "Delete “\(deleting?.name ?? "")”?",
                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),

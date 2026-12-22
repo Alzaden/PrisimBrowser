@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// Installed WebExtensions: enable/disable, delete, run the toolbar action, and import new ones.
 /// Pushed inside the Settings `NavigationStack` (and shown in its own stack from the page menu).
 struct ExtensionsSettingsView: View {
+    @ObservedObject var userscriptManager: UserscriptManager
     @ObservedObject private var manager = WebExtensionManager.shared
     @State private var showImporter = false
     @State private var showLinkInstaller = false
@@ -21,91 +22,88 @@ struct ExtensionsSettingsView: View {
     }
 
     var body: some View {
-        Group {
-            if WebExtensionManager.isSupported {
-                extensionsList
-            } else {
-                unsupportedMessage
-            }
-        }
-        .navigationTitle("Extensions")
-    }
-
-    private var unsupportedMessage: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.system(size: 44))
-                .foregroundColor(.secondary)
-            Text("WebExtensions require iOS 18.4 or later.")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-        }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        extensionsList
+            .navigationTitle("Extensions / Userscripts")
     }
 
     private var extensionsList: some View {
         List {
             Section {
                 NavigationLink {
-                    ExtensionHubView()
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Extension Hub")
-                            Text("Curated extensions that work well in Prisim. One tap to install.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "square.grid.2x2.fill")
-                    }
-                }
-            }
-
-            Section {
-                Button {
-                    showImporter = true
+                    UserscriptsView(userscriptManager: userscriptManager, embedded: true)
                 } label: {
                     HStack {
-                        Label("Import Extension (.zip / .crx / Folder)", systemImage: "square.and.arrow.down")
-                        if isImporting {
-                            Spacer()
-                            ProgressView()
-                        }
-                    }
-                }
-                .disabled(isImporting)
-
-                Button {
-                    showLinkInstaller = true
-                } label: {
-                    Label("Install from Link", systemImage: "link")
-                }
-                .disabled(isImporting)
-            } footer: {
-                Text("Import an unpacked extension folder or a packaged .zip, .xpi or .crx file, or paste a Chrome Web Store, Firefox Add-ons or direct download link.")
-            }
-
-            Section {
-                Toggle("Allow Extensions in Private Mode", isOn: $manager.allowInPrivate)
-            } footer: {
-                Text(manager.allowInPrivate
-                     ? "Extensions can see and change pages in Private tabs opened from now on. Private tabs that are already open stay extension-free until reopened."
-                     : "Extensions run in regular tabs only, never in Private tabs.")
-            }
-
-            Section {
-                if manager.extensions.isEmpty {
-                    Text("No extensions installed.")
-                        .foregroundColor(.secondary)
-                } else {
-                    ForEach(manager.extensions) { item in
-                        row(for: item)
+                        Label("Userscripts", systemImage: "puzzlepiece.extension.fill")
+                        Spacer()
+                        Text("\(userscriptManager.scripts.filter(\.isEnabled).count) active")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
             } header: {
-                Text("Installed")
+                Text("Userscripts")
+            }
+
+            if WebExtensionManager.isSupported {
+                Section {
+                    NavigationLink {
+                        ExtensionHubView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Extension Hub")
+                                Text("Curated extensions that work well in Prisim. One tap to install.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "square.grid.2x2.fill")
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        HStack {
+                            Label("Import Extension (.zip / .crx / Folder)", systemImage: "square.and.arrow.down")
+                            if isImporting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isImporting)
+
+                    Button {
+                        showLinkInstaller = true
+                    } label: {
+                        Label("Install from Link", systemImage: "link")
+                    }
+                    .disabled(isImporting)
+                } footer: {
+                    Text("Import an unpacked extension folder or a packaged .zip, .xpi or .crx file, or paste a Chrome Web Store, Firefox Add-ons or direct download link.")
+                }
+
+                Section {
+                    if manager.extensions.isEmpty {
+                        Text("No extensions installed.")
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(manager.extensions) { item in
+                            row(for: item)
+                        }
+                    }
+                } header: {
+                    Text("Installed WebExtensions")
+                }
+            } else {
+                Section {
+                    Label("WebExtensions require iOS 18.4 or later.", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: Self.importTypes) { result in

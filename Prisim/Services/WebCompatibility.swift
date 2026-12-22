@@ -181,7 +181,7 @@ final class JavaScriptErrorReporter: NSObject, WKScriptMessageHandler {
         guard diagnostics.isEnabled, message.frameInfo.isMainFrame, recorded < Self.sessionLimit,
               let body = message.body as? [String: Any] else { return }
         // Private tabs: nothing from their pages is logged.
-        guard let tab = BrowserTabRegistry.tab(for: message.webView), !tab.isPrivate else { return }
+        guard let tab = BrowserTabRegistry.tab(for: message.webView), !tab.isPrivate, !tab.isDisappearing else { return }
         let pageHost = message.frameInfo.securityOrigin.host
         let kind = (body["kind"] as? String) == "rejection" ? "Unhandled promise rejection" : "JS error"
         let text = WebTextSanitizer.sanitize(body["message"] as? String ?? "", pageHost: pageHost)
@@ -259,13 +259,22 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
     var batch = pending; pending = [];
     if (batch.length) handler.postMessage({ sheets: batch });
   }
+  function request(id, href) {
+    pending.push({ id: id, href: href });
+    if (!timer) timer = setTimeout(flush, 0);
+  }
   function track(link) {
     if (link.__prisimCompatID || requested >= MAX) return;
     var id = doc + ':' + (nextID++);
-    link.__prisimCompatID = id; link.__prisimCompatHref = link.href;
+    var href = link.href;
+    link.__prisimCompatID = id; link.__prisimCompatHref = href;
     links[id] = link; requested++;
-    pending.push({ id: id, href: link.href });
-    if (!timer) timer = setTimeout(flush, 0);
+    // Only re-fetch a sheet WebKit actually loaded: a sheet a content rule list blocked (or that failed) fires
+    // `error` and never gets a `sheet`, so Swift never fetches it behind the blocker's back.
+    if (link.sheet) { request(id, href); return; }
+    link.addEventListener('load', function () {
+      if (link.__prisimCompatID === id && link.__prisimCompatHref === href) request(id, href);
+    }, { once: true });
   }
   function untrack(link) {
     var id = link.__prisimCompatID;
@@ -324,9 +333,13 @@ final class CSSCompatBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let webView = message.webView,
               let body = message.body as? [String: Any], let sheets = body["sheets"] as? [[String: Any]] else { return }
-        // Private tabs: never cached, and only counted (never logged with any detail).
-        let isPrivate = BrowserTabRegistry.tab(for: webView)?.isPrivate
+        // Private / Disappearing tabs: never cached, and only counted (never logged with any detail).
+        let tab = BrowserTabRegistry.tab(for: webView)
+        let isPrivate = tab.map { $0.isPrivate || $0.isDisappearing }
             ?? !webView.configuration.websiteDataStore.isPersistent
+        // The Swift re-fetch uses `PrivacyNetwork.session`, which doesn't go through the web view's proxy relay
+        // (iOS 17.0–17.4 still need the bridge): skip it rather than reveal the real IP outside the relay.
+        if ProxyRelayManager.shared.covers(isPrivate: isPrivate) { return }
         let userAgent = webView.customUserAgent
         for sheet in sheets.prefix(30) {
             guard let id = sheet["id"] as? String, id.count < 64,
@@ -966,12 +979,17 @@ enum CSSCompatRewriter {
 
     // MARK: Declarations
 
+    /// Compiled regex, or nil for an invalid pattern (a bad pattern leaves the CSS untouched instead of trapping).
+    private static func regex(pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: pattern, options: options)
+    }
+
     /// `property: value` followed by `;` or `}` (a selector such as `a:hover {` ends in `{`, so it never matches).
-    private static let declarationPattern = try! NSRegularExpression(
+    private static let declarationPattern = regex(
         pattern: #"(?<![\w-])(-{0,2}[A-Za-z][\w-]*)(\s*:)([^;{}]*)(?=[;}])"#
     )
-    private static let clipKeyword = try! NSRegularExpression(pattern: #"(?<![\w-])clip(?![\w-])"#, options: .caseInsensitive)
-    private static let viewportUnit = try! NSRegularExpression(
+    private static let clipKeyword = regex(pattern: #"(?<![\w-])clip(?![\w-])"#, options: .caseInsensitive)
+    private static let viewportUnit = regex(
         pattern: #"(?<![\w.\\-])([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)[dsl](v(?:w|h|min|max))(?![\w-])"#, options: .caseInsensitive
     )
 
@@ -981,10 +999,12 @@ enum CSSCompatRewriter {
         // Cheap substring checks first: most declarations need nothing.
         let lower = value.lowercased()
         var out = value
-        if options.contains(.overflowClip), lower.contains("clip"), overflowProperties.contains(property.lowercased()) {
+        if options.contains(.overflowClip), lower.contains("clip"), overflowProperties.contains(property.lowercased()),
+           let clipKeyword {
             out = clipKeyword.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "hidden")
         }
-        if options.contains(.viewportUnits), lower.contains("dv") || lower.contains("sv") || lower.contains("lv") {
+        if options.contains(.viewportUnits), lower.contains("dv") || lower.contains("sv") || lower.contains("lv"),
+           let viewportUnit {
             out = viewportUnit.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1$2")
         }
         if options.contains(.lightDark), lower.contains("light-dark(") {
@@ -1001,23 +1021,36 @@ enum CSSCompatRewriter {
     // MARK: Functions
 
     /// Replaces every `name(…)` (innermost first) with `transform(arguments)`; nil leaves that call as it is.
+    /// Iterative with an explicit stack, so deeply nested CSS can never overflow the call stack.
     static func replaceFunction(_ name: String, in text: String, transform: ([String]) -> String?) -> String {
         let chars = Array(text)
         let lowerName = Array(name.lowercased())
+        let nameCount = lowerName.count
         var out = ""
+        out.reserveCapacity(chars.count)
+        // Each frame holds the output before the call, the `name(` text and the index of its closing `)`;
+        // `out` holds the call's arguments. Other parentheses (e.g. `rgb(…)`) stay part of the text.
+        var frames: [(outer: String, prefix: String, close: Int)] = []
         var i = 0
         while i < chars.count {
-            if matchesName(chars, at: i, name: lowerName), i + lowerName.count < chars.count, chars[i + lowerName.count] == "(" {
-                let open = i + lowerName.count
-                if let close = matchingParen(chars, open: open) {
-                    // Nested calls of the same function first.
-                    let inner = replaceFunction(name, in: String(chars[(open + 1)..<close]), transform: transform)
-                    if let replacement = transform(splitTopLevel(inner)) {
-                        out += replacement
-                    } else {
-                        out += String(chars[i...open]) + inner + ")"
-                    }
-                    i = close + 1
+            if let top = frames.last, i == top.close {
+                let frame = frames.removeLast()
+                let inner = out
+                if let replacement = transform(splitTopLevel(inner)) {
+                    out = frame.outer + replacement
+                } else {
+                    out = frame.outer + frame.prefix + inner + ")"
+                }
+                i += 1
+                continue
+            }
+            if matchesName(chars, at: i, name: lowerName),
+               i + nameCount < chars.count, chars[i + nameCount] == "(" {
+                let open = i + nameCount
+                if let close = matchingParen(chars, open: open), frames.last.map({ close < $0.close }) ?? true {
+                    frames.append((outer: out, prefix: String(chars[i...open]), close: close))
+                    out = ""
+                    i = open + 1
                     continue
                 }
             }
@@ -1075,7 +1108,7 @@ enum CSSCompatRewriter {
         var r, g, b, a: Double
     }
 
-    private static let percentToken = try! NSRegularExpression(pattern: #"(?<![\w.#])(\d*\.?\d+)%(?![\w])"#)
+    private static let percentToken = regex(pattern: #"(?<![\w.#])(\d*\.?\d+)%(?![\w])"#)
 
     /// `color-mix(in <space>, <color> [<p>%], <color> [<p>%])`: mixed in sRGB (an approximation for other spaces)
     /// when both colours are literals, else the first colour.
@@ -1092,6 +1125,7 @@ enum CSSCompatRewriter {
 
     private static func colorStop(_ text: String) -> (color: String, percent: Double?) {
         var color = text
+        guard let percentToken else { return (color.trimmingCharacters(in: .whitespaces), nil) }
         var percent: Double?
         let range = NSRange(color.startIndex..., in: color)
         // The stop's own percentage is outside any parentheses (not the alpha inside rgb()/hsl()).
@@ -1293,7 +1327,7 @@ enum CSSCompatRewriter {
         return "\"" + escaped + "\""
     }
 
-    private static let placeholderPattern = try! NSRegularExpression(pattern: "\u{E000}(\\d+)\u{E001}")
+    private static let placeholderPattern = regex(pattern: "\u{E000}(\\d+)\u{E001}")
 
     private static func restore(_ text: String, segments: [String]) -> String {
         replaceMatches(of: placeholderPattern, in: text) { groups in
@@ -1304,7 +1338,8 @@ enum CSSCompatRewriter {
     // MARK: Regex helpers
 
     /// Replaces each match with `transform(groups)` (group 0 = whole match); nil keeps the match.
-    private static func replaceMatches(of regex: NSRegularExpression, in text: String, transform: ([String]) -> String?) -> String {
+    private static func replaceMatches(of regex: NSRegularExpression?, in text: String, transform: ([String]) -> String?) -> String {
+        guard let regex else { return text }
         let ns = text as NSString
         var out = ""
         var last = 0

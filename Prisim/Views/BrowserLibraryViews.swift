@@ -340,7 +340,7 @@ struct DownloadRowView: View {
         return !FileManager.default.fileExists(atPath: url.path)
     }
 
-    private var iconName: String {
+    private func iconName(missing isFileMissing: Bool) -> String {
         if item.isCompleted { return isFileMissing ? "doc.badge.ellipsis" : "doc.fill" }
         if item.errorMessage != nil { return "exclamationmark.circle.fill" }
         if item.isCancelled { return "xmark.circle.fill" }
@@ -348,7 +348,7 @@ struct DownloadRowView: View {
         return "arrow.down.circle.fill"
     }
 
-    private var iconColor: Color {
+    private func iconColor(missing isFileMissing: Bool) -> Color {
         if item.isCompleted { return isFileMissing ? .secondary : .accentColor }
         if item.errorMessage != nil { return .red }
         if item.isCancelled || item.isPaused { return .orange }
@@ -356,28 +356,30 @@ struct DownloadRowView: View {
     }
 
     var body: some View {
+        // One main-thread `stat` per render (the icon, color, status and controls each repeated it).
+        let missing = isFileMissing
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: iconName)
+            Image(systemName: iconName(missing: missing))
                 .font(.system(size: 20))
-                .foregroundColor(iconColor)
+                .foregroundColor(iconColor(missing: missing))
                 .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.filename)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                status
+                status(missing: missing)
             }
 
             Spacer(minLength: 6)
 
-            controls
+            controls(missing: missing)
         }
         .padding(.vertical, 4)
     }
 
     @ViewBuilder
-    private var status: some View {
+    private func status(missing isFileMissing: Bool) -> some View {
         if item.isCompleted {
             Text(isFileMissing ? "File moved or deleted"
                  : OfflinePageSaver.isWebArchive(item.destinationURL) ? "Saved page · opens offline" : "Saved to Files")
@@ -404,7 +406,7 @@ struct DownloadRowView: View {
     }
 
     @ViewBuilder
-    private var controls: some View {
+    private func controls(missing isFileMissing: Bool) -> some View {
         HStack(spacing: 14) {
             if item.isActive {
                 if item.isPaused {
@@ -577,6 +579,8 @@ struct SiteSettingsView: View {
     var embedded: Bool = false
     /// Opened from a Private tab: changes apply to Private tabs only and are never saved.
     var isPrivate: Bool = false
+    /// The active tab's data store (the shared Private store in Private tabs, default store otherwise).
+    let dataStore: WKWebsiteDataStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var config: SitePermissionConfig
@@ -587,12 +591,20 @@ struct SiteSettingsView: View {
     @State private var isLoadingStorage = true
     @State private var clearedBanner = false
 
-    init(host: String, isHTTPS: Bool, siteSettingsManager: SiteSettingsManager, embedded: Bool = false, isPrivate: Bool = false) {
+    init(
+        host: String,
+        isHTTPS: Bool,
+        siteSettingsManager: SiteSettingsManager,
+        embedded: Bool = false,
+        isPrivate: Bool = false,
+        dataStore: WKWebsiteDataStore? = nil
+    ) {
         self.host = host
         self.isHTTPS = isHTTPS
         self.siteSettingsManager = siteSettingsManager
         self.embedded = embedded
         self.isPrivate = isPrivate
+        self.dataStore = dataStore ?? WKWebsiteDataStore.default()
         _config = State(initialValue: siteSettingsManager.config(forHost: host, isPrivate: isPrivate))
     }
 
@@ -652,8 +664,8 @@ struct SiteSettingsView: View {
 
                     if WebsiteDarkMode.isAvailable && !host.isEmpty {
                         Picker(selection: Binding(
-                            get: { darkModeStore.mode(forHost: host) },
-                            set: { darkModeStore.setMode($0, forHost: host) }
+                            get: { darkModeStore.mode(forHost: host, isPrivate: isPrivate) },
+                            set: { darkModeStore.setMode($0, forHost: host, isPrivate: isPrivate) }
                         )) {
                             ForEach(WebsiteDarkMode.SiteMode.allCases) { mode in
                                 Text(mode == .default
@@ -736,7 +748,7 @@ struct SiteSettingsView: View {
                     }
 
                     NavigationLink {
-                        CookieManagerView(embedded: true)
+                        CookieManagerView(embedded: true, dataStore: dataStore, isPrivate: isPrivate)
                     } label: {
                         Label("All Websites Cookies & Data", systemImage: "globe")
                     }
@@ -744,7 +756,7 @@ struct SiteSettingsView: View {
                     Text("Cookies & Storage Usage")
                 }
 
-                SiteContentBlockingToggleSection(host: host)
+                SiteContentBlockingToggleSection(host: host, isPrivate: isPrivate)
 
                 Section {
                     Button("Reset Permissions for This Site") {
@@ -774,7 +786,7 @@ struct SiteSettingsView: View {
 
     private func loadSiteStorage() async {
         isLoadingStorage = true
-        let store = WKWebsiteDataStore.default()
+        let store = dataStore
         let allCookies = await store.httpCookieStore.allCookies()
         let normalized = host.lowercased()
         cookies = allCookies.filter { cookie in
@@ -795,7 +807,7 @@ struct SiteSettingsView: View {
     }
 
     private func clearSiteStorage() async {
-        let store = WKWebsiteDataStore.default()
+        let store = dataStore
         for cookie in cookies {
             await store.httpCookieStore.deleteCookie(cookie)
         }
@@ -809,6 +821,7 @@ struct SiteSettingsView: View {
         if !matching.isEmpty {
             await store.removeData(ofTypes: types, for: matching)
         }
+        GoogleDarkTheme.clearCache(for: store)
         await loadSiteStorage()
         clearedBanner = true
     }

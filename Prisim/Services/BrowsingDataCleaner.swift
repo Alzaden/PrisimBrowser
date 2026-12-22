@@ -32,14 +32,27 @@ enum BrowsingDataCleaner {
     /// Removes website data of every type (cookies, storage, caches, service workers...) modified since
     /// `cutoff`, plus the app's own URL cache, shared cookies, history entries and Privacy Report days from that period.
     /// Mayo chats, downloads and site settings are only removed by "All Time" (see `BrowserSettingsView`).
-    static func clear(since cutoff: Date, historyManager: HistoryManager) async {
+    /// Site icons cached in that period and tabs closed in it (Recently Closed, with their back/forward lists) too.
+    static func clear(since cutoff: Date, historyManager: HistoryManager, tabManager: BrowserTabManager?) async {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let store = WKWebsiteDataStore.default()
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: cutoff)
+        await store.removeData(ofTypes: types, modifiedSince: cutoff)
+        await GoogleDarkTheme.reseedAfterClear(store, isPrivate: false)
+        if let privateStore = BrowserTab.existingSharedPrivateDataStore {
+            await privateStore.removeData(ofTypes: types, modifiedSince: cutoff)
+            await GoogleDarkTheme.reseedAfterClear(privateStore, isPrivate: true)
+        }
         HTTPCookieStorage.shared.removeCookies(since: cutoff)
         URLCache.shared.removeCachedResponses(since: cutoff)
         historyManager.removeEntries(since: cutoff)
         // Start Page Privacy Report: its per-day tracker hosts were never cleared with the rest.
         PrivacyReportStore.shared.removeData(since: cutoff)
+        tabManager?.clearRecentlyClosed(since: cutoff)
+        if cutoff == .distantPast {
+            FaviconStore.shared.removeAll()
+        } else {
+            FaviconStore.shared.removeAll(since: cutoff)
+        }
     }
 }
 
@@ -59,7 +72,7 @@ enum SiteDataForgetter {
     }
 
     /// True when a record/cookie domain belongs to `site` (the site itself or one of its subdomains).
-    static func domain(_ raw: String, belongsTo site: String) -> Bool {
+    nonisolated static func domain(_ raw: String, belongsTo site: String) -> Bool {
         let name = raw.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
         guard !name.isEmpty, !site.isEmpty else { return false }
         return name == site || name.hasSuffix("." + site)
@@ -79,7 +92,9 @@ enum SiteDataForgetter {
             host: host,
             dataStore: tab.webView.configuration.websiteDataStore,
             historyManager: historyManager,
-            siteSettingsManager: tab.siteSettingsManager
+            siteSettingsManager: tab.siteSettingsManager,
+            isPrivate: tab.isPrivate,
+            tabManager: tab.tabManager
         )
         tab.resetBlockedResources()
     }
@@ -88,15 +103,27 @@ enum SiteDataForgetter {
         host: String,
         dataStore: WKWebsiteDataStore,
         historyManager: HistoryManager?,
-        siteSettingsManager: SiteSettingsManager?
+        siteSettingsManager: SiteSettingsManager?,
+        isPrivate: Bool = false,
+        tabManager: BrowserTabManager? = nil
     ) async {
         let site = site(of: host)
         guard !site.isEmpty else { return }
+        // Regular tabs: its icons (memory and disk cache) and Recently Closed entries. Private tabs never save
+        // either, and leave regular browsing's data alone.
+        if !isPrivate {
+            FaviconStore.shared.removeIcons(belongingTo: site)
+            tabManager?.clearRecentlyClosed(belongingTo: site)
+        }
 
         // Website data records (local storage, IndexedDB, caches, service workers, cookies...).
-        let stores: [WKWebsiteDataStore] = dataStore === WKWebsiteDataStore.default()
-            ? [dataStore]
-            : [dataStore, WKWebsiteDataStore.default()]
+        // A Private tab clears only its own non-persistent store: the default store is never touched.
+        let stores: [WKWebsiteDataStore]
+        if isPrivate {
+            stores = [dataStore]
+        } else {
+            stores = dataStore === WKWebsiteDataStore.default() ? [dataStore] : [dataStore, WKWebsiteDataStore.default()]
+        }
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         for store in stores {
             let records = await store.dataRecords(ofTypes: types)
@@ -109,35 +136,53 @@ enum SiteDataForgetter {
             for cookie in cookies where domain(cookie.domain, belongsTo: site) {
                 await store.httpCookieStore.deleteCookie(cookie)
             }
+            // Its Google `PREF` cookie may be gone: the next Google load in this store checks and re-seeds `f6=400`.
+            GoogleDarkTheme.clearCache(for: store)
         }
-        if let cookies = HTTPCookieStorage.shared.cookies {
+        if !isPrivate, let cookies = HTTPCookieStorage.shared.cookies {
             for cookie in cookies where domain(cookie.domain, belongsTo: site) {
                 HTTPCookieStorage.shared.deleteCookie(cookie)
             }
         }
 
-        // History, and the "Forget in History" preference itself.
-        historyManager?.removeEntries(forHost: host)
-        historyManager?.setForgotten(false, host: host)
+        if !isPrivate {
+            // History, and the "Forget in History" preference itself.
+            historyManager?.removeEntries(forHost: host)
+            historyManager?.setForgotten(false, host: host)
+        }
 
-        // Per-site settings: permissions (saved and Private-tab overrides) and the Ad & Tracker Blocker switch.
+        // Per-site settings: saved settings only for regular tabs; in-memory Private overrides always.
         if let siteSettingsManager {
-            let keys = siteSettingsManager.siteConfigs.keys.filter { domain($0, belongsTo: site) }
-            for key in keys {
-                siteSettingsManager.resetSite(key)
+            if !isPrivate {
+                let keys = siteSettingsManager.siteConfigs.keys.filter { domain($0, belongsTo: site) }
+                for key in keys {
+                    siteSettingsManager.resetSite(key)
+                }
+            }
+            let privateKeys = siteSettingsManager.privateSiteConfigs.keys.filter { domain($0, belongsTo: site) }
+            for key in privateKeys {
+                siteSettingsManager.resetSite(key, isPrivate: true)
             }
             siteSettingsManager.resetSite(host, isPrivate: true)
             siteSettingsManager.resetSite(site, isPrivate: true)
         }
-        SiteContentBlocking.shared.removeSite(forHost: host)
+        SiteContentBlocking.shared.removeSite(forHost: host, isPrivate: isPrivate)
         // Website Dark Mode per-site overrides (keyed by host without `www.`).
         let darkMode = WebsiteDarkMode.shared
-        for key in darkMode.siteOverrides.keys where domain(key, belongsTo: site) {
-            darkMode.setMode(.default, forHost: key)
+        if isPrivate {
+            for key in darkMode.privateOverrides.keys where domain(key, belongsTo: site) {
+                darkMode.setMode(.default, forHost: key, isPrivate: true)
+            }
+        } else {
+            for key in darkMode.siteOverrides.keys where domain(key, belongsTo: site) {
+                darkMode.setMode(.default, forHost: key)
+            }
         }
 
-        for cleanup in additionalCleanup {
-            cleanup(host)
+        if !isPrivate {
+            for cleanup in additionalCleanup {
+                cleanup(host)
+            }
         }
     }
 }
@@ -155,7 +200,7 @@ enum CloseAllTabsAndClearData {
     static func run(tabManager: BrowserTabManager, historyManager: HistoryManager) async {
         // Close first, so no page can write anything back while its data is removed.
         tabManager.closeAllTabs()
-        await BrowsingDataCleaner.clear(since: .distantPast, historyManager: historyManager)
+        await BrowsingDataCleaner.clear(since: .distantPast, historyManager: historyManager, tabManager: tabManager)
         DiagnosticsManager.shared.record("Closed all tabs and cleared browsing data", category: "Tabs")
     }
 }

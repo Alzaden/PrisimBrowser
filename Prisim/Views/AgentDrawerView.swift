@@ -72,12 +72,13 @@ struct AgentDrawerView: View {
     @AppStorage(MayoThemeKeys.imageVersion) private var customImageVersion = 0
     @AppStorage("ag_disableAIInPrivateTabs") private var disableAIInPrivateTabs = true
     @State private var showUsage: Bool = false
-    @State private var showChatHistory: Bool = false
+    @State private var showSidebar: Bool = false
     @State private var showAddMacroAlert: Bool = false
     @State private var newMacroLabel: String = ""
     @State private var newMacroPrompt: String = ""
     @State private var copiedMessageID: UUID?
     @State private var expandedStepsID: UUID?
+    @State private var isContextExpanded = false
     @State private var threadHeight: CGFloat = 0
     @State private var micPressStartTime: Date?
     /// Prompt text before the latest edit, used to tell a Return key press from pasted multi-line text.
@@ -90,24 +91,61 @@ struct AgentDrawerView: View {
     var body: some View {
         // Resolved once per render and passed down, instead of re-resolving in every subview.
         let theme = self.theme
-        VStack(alignment: .leading, spacing: 12) {
-            header(theme)
-            contextRow(theme)
+        ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 10) {
+                header(theme)
 
-            if !controller.chatMessages.isEmpty {
-                chatThread(theme)
-                    .transition(.opacity)
+                if controller.isDisappearingChat {
+                    disappearingBanner(theme)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                contextRow(theme)
+
+                if !controller.chatMessages.isEmpty {
+                    chatThread(theme)
+                        .transition(.opacity)
+                }
+
+                if showsQuickActions {
+                    quickActionsRow(theme)
+                        .transition(.opacity)
+                }
+                composer(theme)
+                speechStatus
+
+                if showUsage && config.provider.isBridge {
+                    usagePanel
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .accessibilityHidden(showSidebar)
 
-            composer(theme)
-            speechStatus
+            if showSidebar {
+                Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            showSidebar = false
+                        }
+                    }
+                    .transition(.opacity)
+                    .accessibilityLabel("Dismiss Chats Sidebar")
+                    .accessibilityAddTraits(.isButton)
 
-            if showUsage && config.provider.isBridge {
-                usagePanel
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                HStack(spacing: 0) {
+                    chatsSidebar(theme)
+                        .frame(maxWidth: 272)
+                    Spacer(minLength: 40)
+                }
+                .transition(.move(edge: .leading))
+                .zIndex(2)
             }
         }
-        .padding(14)
+        .frame(minHeight: showSidebar ? 380 : nil, alignment: .top)
+        .clipShape(Self.panelShape)
         .background { glassBackground(theme) }
         .overlay {
             if theme.showSnowflakes {
@@ -117,10 +155,10 @@ struct AgentDrawerView: View {
             }
         }
         .overlay { glassBorder(theme) }
-        .shadow(color: theme.tint.opacity(colorScheme == .dark ? 0.35 : 0.22), radius: 22, x: 0, y: 8)
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.08), radius: 14, x: 0, y: 8)
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 18, x: 0, y: 6)
         .padding(.horizontal, 12)
-        .task(id: config.provider.rawValue) {
+        // Re-runs when the provider, credential or base URL changes; an unchanged config reuses the model cache.
+        .task(id: AgentTakeoverController.modelsCacheFingerprint(for: config)) {
             await controller.refreshModels(config: config)
         }
         .task(id: "\(themePresetRaw)|\(customImageVersion)") {
@@ -133,27 +171,23 @@ struct AgentDrawerView: View {
         .onAppear {
             copiedMessageID = nil
             previousPromptText = promptText
-            // `-AGSparkleShowHistory YES` (or the older `-AGMayoShowHistory YES`) opens Chat History for screenshots.
+            // `-AGSparkleShowHistory YES` (or the older `-AGMayoShowHistory YES`) opens the Chats Sidebar for screenshots.
             if UserDefaults.standard.bool(forKey: "AGSparkleShowHistory")
                 || UserDefaults.standard.bool(forKey: "AGMayoShowHistory") {
-                showChatHistory = true
+                showSidebar = true
             }
         }
-        .sheet(isPresented: $showChatHistory) {
-            MayoChatHistoryView(controller: controller) {
-                resetThreadUI()
-            }
-        }
-        .alert("New AI Prompt Macro", isPresented: $showAddMacroAlert) {
-            TextField("Short Label (e.g. TL;DR)", text: $newMacroLabel)
-            TextField("Full Prompt", text: $newMacroPrompt)
-            Button("Save") {
-                macroManager.addMacro(label: newMacroLabel, prompt: newMacroPrompt)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Saved prompts appear in the + menu of the Spark text bar.")
-        }
+        .compatTextFieldAlert(
+            "New AI Prompt Macro",
+            isPresented: $showAddMacroAlert,
+            message: "Saved prompts appear in the + menu of the Spark text bar.",
+            fields: [
+                CompatAlertTextField(placeholder: "Short Label (e.g. TL;DR)", text: $newMacroLabel),
+                CompatAlertTextField(placeholder: "Full Prompt", text: $newMacroPrompt),
+            ],
+            confirmTitle: "Save",
+            onConfirm: { macroManager.addMacro(label: newMacroLabel, prompt: newMacroPrompt) }
+        )
     }
 
     // MARK: - Glass
@@ -177,109 +211,82 @@ struct AgentDrawerView: View {
 
     /// See-through glass: a faded ultra-thin material, optional custom image, and theme tint.
     private func glassBackground(_ theme: MayoThemeResolved) -> some View {
-        ZStack {
-            if let bgImage = theme.backgroundImage {
-                GeometryReader { geo in
+        Self.panelShape
+            .fill(Color.clear)
+            .liquidGlass(.rounded(26), interactive: false, tint: theme.tint.opacity(0.08))
+            .overlay {
+                if let bgImage = theme.backgroundImage {
                     Image(uiImage: bgImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
+                        .opacity(1 - theme.imageDimming)
+                        .clipShape(Self.panelShape)
                 }
-                Self.panelShape
-                    .fill(Color.black.opacity(theme.imageDimming))
-                Self.panelShape
-                    .fill(theme.panelBaseColor.opacity(theme.panelBaseOpacity * 0.45))
-            } else {
-                Self.panelShape
-                    .fill(.ultraThinMaterial)
-                    .opacity(colorScheme == .dark ? 0.85 : 0.88)
-                Self.panelShape
-                    .fill(LinearGradient(
-                        colors: theme.tintWashColors,
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ))
-                Self.panelShape
-                    .fill(theme.panelBaseColor.opacity(theme.panelBaseOpacity))
             }
-        }
-        .clipShape(Self.panelShape)
     }
 
-    /// Rim using the active theme's palette: a hairline, plus a soft glow scaled by `rimGlow`.
     private func glassBorder(_ theme: MayoThemeResolved) -> some View {
-        ZStack {
-            if theme.rimGlow > 0 {
-                Self.panelShape
-                    .strokeBorder(theme.rimGradient, lineWidth: 2.5)
-                    .blur(radius: 5)
-                    .opacity((colorScheme == .dark ? 0.75 : 0.55) * theme.rimGlow)
-            }
-            Self.panelShape
-                .strokeBorder(theme.rimGradient, lineWidth: theme.rimGlow < 1 ? 1 : 1.25)
-                .opacity(colorScheme == .dark ? 0.9 : 0.8)
-        }
-        .allowsHitTesting(false)
+        Self.panelShape
+            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.28), lineWidth: 0.75)
+            .allowsHitTesting(false)
     }
 
     // MARK: - Header
 
     private func header(_ theme: MayoThemeResolved) -> some View {
-        HStack(spacing: 10) {
-            MayoBadge(gradient: theme.badgeGradient, tint: theme.tint)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Spark")
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(theme.textColor)
-                HStack(spacing: 4) {
-                    Image(systemName: browserUseEnabled ? "globe" : "bubble.left")
-                        .font(.system(size: 9, weight: .bold))
-                    Text(browserUseEnabled ? "Browser Use on" : "Chat only")
-                        .font(.caption.weight(browserUseEnabled ? .semibold : .regular))
-                }
-                .foregroundColor(browserUseEnabled ? theme.tint : theme.secondaryTextColor)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-
-            Spacer(minLength: 4)
-
-            headerButton("clock.arrow.circlepath", isActive: showChatHistory, label: "Chat History", theme: theme) {
+        HStack(spacing: 8) {
+            headerButton("sidebar.left", isActive: showSidebar, label: "Chats Sidebar", theme: theme) {
                 speechManager.stopRecording()
                 isPromptFocused = false
-                showChatHistory = true
-            }
-
-            if !controller.chatMessages.isEmpty {
-                headerButton("square.and.pencil", isActive: false, label: "New Chat", theme: theme) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        controller.clearChat()
-                    }
-                    resetThreadUI()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    showSidebar.toggle()
                 }
             }
 
-            if config.provider.isBridge {
-                headerButton(showUsage ? "chart.bar.fill" : "chart.bar", isActive: showUsage, label: "Usage Quota", theme: theme) {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        showUsage.toggle()
-                    }
-                    if showUsage {
-                        Task { await controller.refreshUsage(bridgeBaseURL: config.bridgeBaseURL, bridgeToken: config.bridgeToken) }
-                    }
-                }
-            }
+            MayoBadge(size: 26, gradient: theme.badgeGradient, tint: theme.tint)
 
-            headerButton("gearshape", isActive: false, label: "Spark AI Settings", theme: theme) {
-                onOpenSettings()
-            }
+            Text("Spark")
+                .font(.headline.weight(.semibold))
+                .foregroundColor(theme.textColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityAddTraits(.isHeader)
+
+            modelMenu(theme)
+
+            Spacer(minLength: 2)
 
             headerButton("xmark", isActive: false, label: "Close Spark", theme: theme) {
+                showSidebar = false
                 speechManager.stopRecording()
                 onDismiss()
             }
         }
+    }
+
+    private func disappearingBanner(_ theme: MayoThemeResolved) -> some View {
+        let badgeColor = Color.red
+        return HStack(spacing: 6) {
+            Image(systemName: "eye.slash.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(badgeColor)
+            Text("Disappearing Chat")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(badgeColor)
+            Spacer(minLength: 4)
+            Text("Not saved")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(badgeColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(badgeColor.opacity(colorScheme == .dark ? 0.26 : 0.14), in: Capsule())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(badgeColor.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Disappearing Chat, not saved to history")
     }
 
     private func headerButton(_ icon: String, isActive: Bool, label: String, theme: MayoThemeResolved, action: @escaping () -> Void) -> some View {
@@ -288,39 +295,357 @@ struct AgentDrawerView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(isActive ? theme.tint : theme.secondaryTextColor)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(.thinMaterial))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .liquidGlass(.circle, interactive: false)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
+    // MARK: - Chats Sidebar
+
+    private var sortedDisappearingSessions: [MayoChatSession] {
+        controller.disappearingSessions.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var sortedSavedSessions: [MayoChatSession] {
+        let pinned = controller.chatSessions.filter(\.isPinned).sorted { $0.updatedAt > $1.updatedAt }
+        let unpinned = controller.chatSessions.filter { !$0.isPinned }.sorted { $0.updatedAt > $1.updatedAt }
+        return pinned + unpinned
+    }
+
+    private func closeSidebar() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            showSidebar = false
+        }
+    }
+
+    private func chatsSidebar(_ theme: MayoThemeResolved) -> some View {
+        let disappearing = sortedDisappearingSessions
+        let saved = sortedSavedSessions
+        return VStack(alignment: .leading, spacing: 0) {
+            // Top bar
+            HStack(spacing: 8) {
+                Text("Chats")
+                    .font(.headline.weight(.semibold))
+                    .foregroundColor(theme.textColor)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {
+                    closeSidebar()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(theme.secondaryTextColor)
+                        .frame(width: 28, height: 28)
+                        .background(Color(.tertiarySystemFill).opacity(0.85), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close Chats Sidebar")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            // Primary actions: New Chat & New Disappearing Chat
+            VStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { controller.startNewChat() }
+                    resetThreadUI()
+                    closeSidebar()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 26, height: 26)
+                            .background(theme.badgeGradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Text("New Chat")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(theme.textColor)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill).opacity(colorScheme == .dark ? 0.55 : 0.72),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New Chat")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { controller.startDisappearingChat() }
+                    resetThreadUI()
+                    closeSidebar()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Color.red, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("New Disappearing Chat")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(theme.textColor)
+                                .lineLimit(1)
+                            Text("Not saved")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(.red)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.red.opacity(colorScheme == .dark ? 0.16 : 0.09),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New Disappearing Chat, not saved to disk")
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+
+            Divider()
+                .opacity(0.6)
+
+            // Open & Saved chats list
+            if disappearing.isEmpty && saved.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(theme.badgeGradient)
+                    Text("No chats yet")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(theme.textColor)
+                    Text("Start a chat or a disappearing chat above.")
+                        .font(.caption)
+                        .foregroundColor(theme.secondaryTextColor)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+            } else {
+                List {
+                    if !disappearing.isEmpty {
+                        Section {
+                            ForEach(disappearing) { session in
+                                sidebarSessionRow(session, isDisappearing: true, theme: theme)
+                            }
+                        } header: {
+                            Text("Disappearing")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.red)
+                                .textCase(nil)
+                                .padding(.horizontal, 4)
+                        }
+                    }
+
+                    if !saved.isEmpty {
+                        Section {
+                            ForEach(saved) { session in
+                                sidebarSessionRow(session, isDisappearing: false, theme: theme)
+                            }
+                        } header: {
+                            Text("Saved Chats")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(theme.secondaryTextColor)
+                                .textCase(nil)
+                                .padding(.horizontal, 4)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .compatHideScrollContentBackground()
+            }
+
+            Divider()
+                .opacity(0.6)
+
+            // Bottom footer: optional Usage Quota + Settings gear button
+            VStack(spacing: 4) {
+                if config.provider.isBridge {
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { showUsage.toggle() }
+                        if showUsage {
+                            Task { await controller.refreshUsage(bridgeBaseURL: config.bridgeBaseURL, bridgeToken: config.bridgeToken) }
+                        }
+                        closeSidebar()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "chart.bar")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(theme.secondaryTextColor)
+                                .frame(width: 24)
+                            Text(showUsage ? "Hide Usage" : "Usage Quota")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(theme.textColor)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showUsage ? "Hide Usage" : "Usage Quota")
+                }
+
+                Button {
+                    closeSidebar()
+                    onOpenSettings()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(theme.secondaryTextColor)
+                            .frame(width: 24)
+                        Text("Settings")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(theme.textColor)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Color(.tertiaryLabel))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Spark AI Settings")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background {
+            ZStack {
+                Rectangle().fill(.regularMaterial)
+                Color(.systemBackground).opacity(colorScheme == .dark ? 0.72 : 0.82)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color(.separator).opacity(0.45))
+                .frame(width: 0.75)
+        }
+    }
+
+    private func sidebarSessionRow(_ session: MayoChatSession, isDisappearing: Bool, theme: MayoThemeResolved) -> some View {
+        let isActive = session.id == controller.activeSessionID
+        let accent: Color = isDisappearing ? .red : theme.tint
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                controller.openSession(session.id)
+            }
+            resetThreadUI()
+            closeSidebar()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: isDisappearing ? "eye.slash.fill" : (session.isPinned ? "pin.fill" : "bubble.left"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(isActive ? accent : (isDisappearing ? .red : theme.secondaryTextColor))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        (isActive ? accent.opacity(colorScheme == .dark ? 0.28 : 0.15) : Color(.tertiarySystemFill).opacity(0.65)),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.title)
+                        .font(.subheadline.weight(isActive ? .semibold : .medium))
+                        .foregroundColor(theme.textColor)
+                        .lineLimit(1)
+                    if isDisappearing {
+                        Text("Disappearing · Not saved")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.red)
+                            .lineLimit(1)
+                    } else if !session.preview.isEmpty {
+                        Text(session.preview)
+                            .font(.caption2)
+                            .foregroundColor(theme.secondaryTextColor)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                isActive ? accent.opacity(colorScheme == .dark ? 0.2 : 0.1) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                withAnimation { controller.deleteSession(session.id) }
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        .contextMenu {
+            if !isDisappearing {
+                Button {
+                    withAnimation { controller.togglePin(session.id) }
+                } label: {
+                    Label(session.isPinned ? "Unpin" : "Pin", systemImage: session.isPinned ? "pin.slash" : "pin")
+                }
+            }
+            Button(role: .destructive) {
+                withAnimation { controller.deleteSession(session.id) }
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(session.title)\(isDisappearing ? ", disappearing, not saved" : (session.isPinned ? ", pinned" : ""))")
+        .accessibilityHint(isActive ? "Current chat" : "Opens this chat")
+    }
+
     // MARK: - Provider / model + page context
 
     private func contextRow(_ theme: MayoThemeResolved) -> some View {
-        HStack(spacing: 8) {
-            modelMenu(theme)
-                .layoutPriority(1)
-
-            HStack(spacing: 5) {
-                Image(systemName: "doc.text")
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { isContextExpanded.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
                     .font(.system(size: 10, weight: .semibold))
-                Text(pageContextLabel)
+                Text(isContextExpanded ? pageContextLabel : "Current page")
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(isContextExpanded ? 180 : 0))
             }
-            .foregroundColor(theme.textColor.opacity(0.78))
+            .foregroundColor(theme.secondaryTextColor)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color(.tertiarySystemFill), in: Capsule())
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Current tab: \(pageContextLabel)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.tertiarySystemFill).opacity(0.72), in: Capsule())
         }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Current tab: \(pageContextLabel)")
     }
 
     private func modelMenu(_ theme: MayoThemeResolved) -> some View {
         Menu {
+            Toggle(isOn: $browserUseEnabled) {
+                Label("Browser Use", systemImage: "globe")
+            }
+
+            Divider()
+
             Picker("Provider", selection: $bridgeMode) {
                 ForEach(AIProvider.allCases) { provider in
                     Label(provider.displayName, systemImage: provider.systemImage).tag(provider.rawValue)
@@ -461,9 +786,20 @@ struct AgentDrawerView: View {
 
                     copyButton(message)
                 }
+
+                if !message.isPending, let summary = controller.runSummaries[message.id] {
+                    Text(summary)
+                        .font(.caption2)
+                        .foregroundColor(theme.secondaryTextColor.opacity(0.8))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityLabel("Run summary: \(summary)")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
+        .padding(.trailing, 4)
     }
 
     /// Live progress: animated sparkle dots plus the controller's current status, with a Stop control.
@@ -477,6 +813,7 @@ struct AgentDrawerView: View {
                 .truncationMode(.tail)
             Spacer(minLength: 4)
             Button {
+                Haptics.medium()
                 controller.stopTakeover()
             } label: {
                 Image(systemName: "stop.fill")
@@ -488,7 +825,9 @@ struct AgentDrawerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Stop Spark Agent")
         }
-        .padding(.top, 2)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Color(.tertiarySystemFill).opacity(0.62), in: Capsule())
     }
 
     /// Compact, collapsible "Used the browser · N steps" line for Browser Use replies.
@@ -510,6 +849,9 @@ struct AgentDrawerView: View {
                         .rotationEffect(.degrees(expanded ? 180 : 0))
                 }
                 .foregroundColor(.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color(.tertiarySystemFill).opacity(0.65), in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(expanded ? "Hide browser steps" : "Show browser steps")
@@ -523,7 +865,8 @@ struct AgentDrawerView: View {
                             .lineLimit(2)
                     }
                 }
-                .padding(.leading, 13)
+                .padding(.leading, 12)
+                .padding(.vertical, 2)
                 .transition(.opacity)
             }
         }
@@ -554,6 +897,79 @@ struct AgentDrawerView: View {
     /// Parsed once per message and re-parsed only when its text changes (streaming updates).
     private func replyText(_ message: MayoChatMessage) -> AttributedString {
         markdownCache.attributed(for: message.id, text: message.text)
+    }
+
+    // MARK: - Quick actions
+
+    /// Built-in starter chips, shown ahead of the user's saved prompts.
+    private static let starterChips: [(label: String, prompt: String)] = [
+        ("Summarize", "Summarize this page"),
+        ("Fill form", "Fill out the form on this page"),
+        ("Explain", "Explain this page in simple terms")
+    ]
+
+    private static let continuePrompt = "Continue from where you left off."
+
+    /// Idle only: Continue (after a step limit / handoff) and, while the prompt is empty, the macro chips.
+    private var showsQuickActions: Bool {
+        !controller.isRunning && (controller.canContinue || trimmedPrompt.isEmpty)
+    }
+
+    /// Starter chips plus saved prompts, skipping saved ones that repeat a starter prompt.
+    private var quickChips: [(id: String, label: String, prompt: String)] {
+        let starters = Self.starterChips.map { (id: "starter-\($0.label)", label: $0.label, prompt: $0.prompt) }
+        let starterPrompts = Set(Self.starterChips.map { $0.prompt.lowercased() })
+        let saved = macroManager.macros
+            .filter { !starterPrompts.contains($0.prompt.lowercased()) }
+            .map { (id: $0.id.uuidString, label: $0.label, prompt: $0.prompt) }
+        return starters + saved
+    }
+
+    /// Compact (30 pt) horizontally scrolling row above the composer.
+    private func quickActionsRow(_ theme: MayoThemeResolved) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 6) {
+                if controller.canContinue {
+                    Button {
+                        // `triggerSubmit` gives the light haptic and sends with the current tab/settings.
+                        promptText = Self.continuePrompt
+                        triggerSubmit()
+                    } label: {
+                        Label("Continue", systemImage: "play.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .background(theme.badgeGradient, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Continue Spark from where it left off")
+                }
+                if trimmedPrompt.isEmpty {
+                    ForEach(quickChips, id: \.id) { chip in
+                        Button {
+                            // Same as a saved-prompt tap in the + menu: fill the composer for review.
+                            Haptics.light()
+                            promptText = chip.prompt
+                            isPromptFocused = true
+                        } label: {
+                            Text(chip.label)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(theme.textColor)
+                                .lineLimit(1)
+                                .padding(.horizontal, 11)
+                                .frame(height: 28)
+                                .background(Color(.tertiarySystemFill).opacity(0.65), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color(.separator).opacity(0.3), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Prompt: \(chip.label)")
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 30)
     }
 
     // MARK: - Composer
@@ -587,33 +1003,44 @@ struct AgentDrawerView: View {
 
             micButton
 
-            Button(action: triggerSubmit) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(trimmedPrompt.isEmpty ? Color(.tertiaryLabel) : .white)
+            Button {
+                if controller.isRunning {
+                    Haptics.medium()
+                    controller.stopTakeover()
+                } else {
+                    triggerSubmit()
+                }
+            } label: {
+                Image(systemName: controller.isRunning ? "stop.fill" : "arrow.up")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(controller.isRunning || !trimmedPrompt.isEmpty ? .white : Color(.tertiaryLabel))
                     .frame(width: 36, height: 36)
-                    .background {
-                        if trimmedPrompt.isEmpty {
-                            Circle().fill(Color(.quaternarySystemFill))
-                        } else {
-                            Circle().fill(theme.badgeGradient)
-                        }
-                    }
+                    .background(controller.isRunning || !trimmedPrompt.isEmpty ? AnyShapeStyle(theme.badgeGradient) : AnyShapeStyle(Color(.quaternarySystemFill)), in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(trimmedPrompt.isEmpty)
-            .accessibilityLabel("Run Spark Agent")
+            .disabled(!controller.isRunning && trimmedPrompt.isEmpty)
+            .accessibilityLabel(controller.isRunning ? "Stop Spark Agent" : "Run Spark Agent")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
-        .background((colorScheme == .dark ? Color.black : Color.white).opacity(colorScheme == .dark ? 0.35 : 0.6),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color(.secondarySystemBackground).opacity(colorScheme == .dark ? 0.62 : 0.78),
+                    in: Capsule())
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(isPromptFocused ? AnyShapeStyle(theme.badgeGradient) : AnyShapeStyle(Color(.separator).opacity(0.5)),
-                              lineWidth: isPromptFocused ? 1.5 : 1)
+            Capsule()
+                .strokeBorder(isPromptFocused ? AnyShapeStyle(theme.tint.opacity(0.75)) : AnyShapeStyle(Color(.separator).opacity(0.35)),
+                              lineWidth: isPromptFocused ? 1.25 : 0.75)
         )
         .animation(.easeInOut(duration: 0.15), value: isPromptFocused)
+        // Once per run, as it finishes: success or error. A user Stop leaves both messages nil (its own tap
+        // already gave a medium haptic), so it stays silent here.
+        .onChange(of: controller.isRunning) { running in
+            guard !running else { return }
+            if controller.errorMessage != nil {
+                Haptics.error()
+            } else if controller.completionMessage != nil {
+                Haptics.success()
+            }
+        }
     }
 
     /// `+` inside the text bar: Browser Use toggle, saved prompts, and Add Prompt.
@@ -850,6 +1277,7 @@ struct AgentDrawerView: View {
         guard !trimmedPrompt.isEmpty else { return }
         // Defense in depth: the browser also swaps the drawer for a notice in this case.
         guard !(isPrivate && disableAIInPrivateTabs) else { return }
+        Haptics.light()
         speechManager.stopRecording()
         isPromptFocused = false
         onSubmit()

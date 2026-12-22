@@ -53,11 +53,15 @@ enum StorageInspector {
         return lines.joined(separator: "\n")
     }
 
-    static func format(_ bytes: Int64) -> String {
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowsNonnumericFormatting = false  // "0 KB", not "Zero KB"
-        return formatter.string(fromByteCount: bytes)
+        return formatter
+    }()
+
+    static func format(_ bytes: Int64) -> String {
+        byteFormatter.string(fromByteCount: bytes)
     }
 
     // MARK: Measuring
