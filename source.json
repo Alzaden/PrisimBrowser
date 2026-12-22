@@ -32,7 +32,7 @@
           "buildVersion": "7",
           "date": "2026-12-22T02:15:00Z",
           "localizedDescription": "Prisim v1.0.5 (Build 7 — iOS 15.0+, iOS 15 is Beta)\n\nWhat's New in v1.0.5:\n• Disappearing Tabs & Spark Chat Retention: Ephemeral tabs that auto-close on switch/background with zero history/disk persistence, plus Clear Chats, Auto-Clear Chats (24h / 1m / forever), and Don't Save Chats.\n• Backup & Restore: Single-file JSON export/import for Bookmarks, Tab Groups, Userscripts, and Settings (Settings → Privacy → Backup & Restore).\n• Spark AI & Browser Use Overhaul: Pure-JS DOM engine (Shadow DOM, aria-modal, MathQuill, CodeMirror/Monaco), cross-origin iframe support, JS dialog capture, Unlimited/Custom Max Steps, one-tap Continue, and Translate with AI routing.\n• Tab Switcher & Safari Polish: Swipe-left-to-close + 5s Undo toast, + long-press Recently Closed, Duplicate & Close Duplicates, Start Page Mini Preview, Editable Favorites, pure optical top blur, Open Copied Link banner, and Home Screen Quick Actions.\n\n⚠️ How to Update Without Losing Data:\nDo NOT delete Prisim before updating! Keep the app installed and sideload the new IPA right over it — iOS updates it in place so you won't lose your tabs, cookies, bookmarks, history, extensions, or settings.",
-          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5/Prisim-v1.0.5-Liquid-Glass.ipa",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5/Prisim-v1.0.5.ipa",
           "size": 7426078,
           "minOSVersion": "15.0"
         },

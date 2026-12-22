@@ -104,7 +104,7 @@ Add the official repo source for one-tap installs and automatic updates:
 
 ### Option 2: Manual Sideload (`.ipa`)
 Download the unsigned `v1.0.5` build from **[GitHub Releases](https://github.com/Alzaden/PrisimBrowser/releases/latest)** and install via **Feather**, **ESign**, **Scarlet**, **AltStore**, or **SideStore** (**iOS 15+** supported; **iOS 15 is Beta**):
-- **[Prisim-v1.0.5-Liquid-Glass.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5/Prisim-v1.0.5-Liquid-Glass.ipa)** — Liquid Glass UI (with customizable Frosted Glass fallback on iOS 15–25)
+- **[Prisim-v1.0.5.ipa](https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5/Prisim-v1.0.5.ipa)** — Liquid Glass UI (with customizable Frosted Glass fallback on iOS 15–25)
 
 > **⚠️ Updating an existing install?** Do **not** delete Prisim first—just sideload the new `.ipa` right over the existing app. iOS updates it in place so all your tabs, bookmarks, cookies, history, extensions, and settings stay intact.
 
