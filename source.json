@@ -28,6 +28,15 @@
       ],
       "versions": [
         {
+          "version": "1.0.5.1",
+          "buildVersion": "8",
+          "date": "2026-12-25T01:26:00Z",
+          "localizedDescription": "Prisim v1.0.5.1 (Build 8 — iOS 15.0+, iOS 15 is Beta)\n\nWhat changed from v1.0.5:\n• Extensions (iOS 18.4+): Extension pages & options open in tabs (with a settings gear), MV3 local importScripts() shim, cross-store crash fix, and Private/Disappearing support.\n• UI: 1-tap Settings gear on the Start Page, hourglass icon for Disappearing Tabs, removed old Tab Groups menu, and History 300-visit limit note.\n• Performance: Smoother tab wake previews, smaller Private preview RAM, faster Tab Switcher thumbnails, smarter saves, no bar bounce on load, cached pasteboard checks, and smaller IPA (~5.6 MB).\n• Fixes: Popup translation handler, Disappearing Time Machine tabs, .webarchive from extension tabs, and stopped stray loads on closed tabs.\n\n⚠️ Don't delete Prisim — sideload over your existing install to keep all your data.",
+          "downloadURL": "https://github.com/Alzaden/PrisimBrowser/releases/download/v1.0.5.1/Prisim-v1.0.5.1.ipa",
+          "size": 5587203,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.0.5",
           "buildVersion": "7",
           "date": "2026-12-22T02:15:00Z",
@@ -105,6 +114,17 @@
     }
   ],
   "news": [
+    {
+      "title": "Prisim v1.0.5.1 Released",
+      "identifier": "prisim-v1-0-5-1",
+      "caption": "Extension pages in tabs, MV3 importScripts() shim, Start Page Settings gear, hourglass Disappearing icon, faster tab wake & thumbnails, and smaller IPA.",
+      "date": "2026-12-25T01:26:00Z",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/Alzaden/PrisimBrowser/main/docs/screenshots/lg-browser.png",
+      "appID": "com.alzaden.prisim",
+      "url": "https://github.com/Alzaden/PrisimBrowser/releases/tag/v1.0.5.1",
+      "notify": true
+    },
     {
       "title": "Prisim v1.0.5 Released",
       "identifier": "prisim-v1-0-5",
