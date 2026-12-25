@@ -89,6 +89,9 @@ final class TabSessionStore {
     }
 
     private nonisolated static let ioQueue = DispatchQueue(label: "com.alzaden.prisim.tab-persistence", qos: .utility)
+    /// Reads previews for what's on screen (Tab Switcher cards, tab swipes), apart from the low-priority writes.
+    private nonisolated static let previewReadQueue = DispatchQueue(label: "com.alzaden.prisim.tab-preview-read",
+                                                                    qos: .userInitiated)
 
     private var saveTask: Task<Void, Never>?
     private var observers: [UUID: AnyCancellable] = [:]
@@ -101,9 +104,9 @@ final class TabSessionStore {
     private nonisolated(unsafe) static var writtenStates: [UUID: Int] = [:]
     /// Main-side mirror of the tab IDs whose interaction state was queued for writing (for the sleeping-tab skip).
     private var writtenStateIDs = Set<UUID>()
-    /// Sleeping tabs whose saved state (`savedInteractionStateVersion`) was already serialized and compared, so
-    /// ordinary saves skip them until the state is replaced (sleep / wake / clear) or the tab wakes.
-    private var checkedSleepingStates: [UUID: String] = [:]
+    /// The state last read per tab (see `stateKey`), so ordinary saves only read a live tab again after its address,
+    /// title or history changed, and a sleeping one after its saved state was replaced (sleep / wake / clear).
+    private var checkedStates: [UUID: String] = [:]
     /// Pending `protectedDataDidBecomeAvailable` observer (`saveAfterUnlock`).
     private var unlockObserver: NSObjectProtocol?
 
@@ -195,9 +198,10 @@ final class TabSessionStore {
 
     /// Reads and downscales (off the main thread) small card thumbnails of the saved previews of `ids`.
     /// Uses ImageIO thumbnailing so cold cards decode fast and stay small in `TabCardThumbnailCache`.
-    nonisolated static func loadCardThumbnails(for ids: [UUID], maxPixelSize: CGFloat = 600,
+    /// Runs on `previewReadQueue`, so visible cards never wait for queued writes.
+    nonisolated static func loadCardThumbnails(for ids: [UUID], maxPixelSize: CGFloat,
                                                completion: @escaping @MainActor ([UUID: UIImage]) -> Void) {
-        ioQueue.async {
+        previewReadQueue.async {
             guard let dir = snapshotDirectory else {
                 Task { @MainActor in completion([:]) }
                 return
@@ -221,9 +225,10 @@ final class TabSessionStore {
     }
 
     /// Reads (and decodes, off the main thread) the saved previews of `ids`, then hands the ones found to
-    /// `completion` on the main actor. Runs on the write queue, so a preview still being written is read after it.
+    /// `completion` on the main actor. An in-memory preview is only dropped once its file is written
+    /// (`dropWrittenSnapshots`), so the file read here is never an older one.
     nonisolated static func loadSnapshots(for ids: [UUID], completion: @escaping @MainActor ([UUID: UIImage]) -> Void) {
-        ioQueue.async {
+        previewReadQueue.async {
             var images: [UUID: UIImage] = [:]
             for id in ids {
                 guard let image = loadSnapshot(for: id) else { continue }
@@ -238,9 +243,41 @@ final class TabSessionStore {
     /// so they're kept.
     func dropPersistedSnapshots(of tabs: [BrowserTab], manager: BrowserTabManager) {
         saveNow(for: manager)
-        for tab in tabs where !tab.isPrivate && tab.snapshot != nil {
-            guard writtenSnapshots[tab.id] == tab.snapshotVersion else { continue }
-            tab.snapshot = nil
+        dropWrittenSnapshots(of: tabs)
+    }
+
+    /// Off-screen regular tabs that keep their decoded full-size preview (about 5 MB each) in memory, most recently
+    /// shown first. Older ones are read back from disk, downsampled, when their card is shown.
+    static let recentPreviewLimit = BrowserTabManager.isLowMemoryDevice ? 2 : 6
+
+    /// Drops the previews beyond `recentPreviewLimit` that are on disk. Private tabs' previews are never written, so
+    /// older ones are only shrunk in memory; Disappearing tabs close once off screen.
+    private func trimPreviews(for manager: BrowserTabManager) {
+        let older = manager.tabs
+            .filter { !$0.isPrivate && !$0.isDisappearing && !$0.isFrontmost && $0.snapshot != nil }
+            .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
+            .dropFirst(Self.recentPreviewLimit)
+        if !older.isEmpty { dropWrittenSnapshots(of: Array(older)) }
+        manager.tabs
+            .filter { $0.isPrivate && !$0.isDisappearing && !$0.isFrontmost && $0.snapshot != nil }
+            .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
+            .dropFirst(Self.recentPreviewLimit)
+            .forEach { $0.compactPrivatePreview() }
+    }
+
+    /// Drops the in-memory previews of `tabs` once every queued write has finished, skipping any that failed to reach
+    /// disk, was captured again, or whose tab is back on screen.
+    private func dropWrittenSnapshots(of tabs: [BrowserTab]) {
+        let written = tabs.filter {
+            !$0.isPrivate && !$0.isDisappearing && $0.snapshot != nil && writtenSnapshots[$0.id] == $0.snapshotVersion
+        }.map { (tab: $0, version: $0.snapshotVersion) }
+        guard !written.isEmpty else { return }
+        Self.afterPendingWrites { [weak self] in
+            guard let self else { return }
+            for (tab, version) in written
+            where !tab.isFrontmost && tab.snapshotVersion == version && self.writtenSnapshots[tab.id] == version {
+                tab.snapshot = nil
+            }
         }
     }
 
@@ -280,7 +317,16 @@ final class TabSessionStore {
             try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled, let self, let manager else { return }
             self.saveNow(for: manager)
+            self.trimPreviews(for: manager)
         }
+    }
+
+    /// Identifies a tab's current interaction state without reading it. Scrolling alone doesn't change a live tab's key:
+    /// its position is saved when the app leaves the foreground, which reads every live tab.
+    private static func stateKey(of tab: BrowserTab, url: String?) -> String {
+        tab.hasLiveInteractionState
+            ? "live|\(tab.liveInteractionStateVersion)|\(url ?? "")"
+            : "saved|\(tab.savedInteractionStateVersion)|\(url ?? "")"
     }
 
     /// Writes the current regular tabs (skipped when nothing changed since the last write). With
@@ -328,27 +374,26 @@ final class TabSessionStore {
         }
         writtenSnapshots = writtenSnapshots.filter { keep.contains($0.key) }
 
-        // Capture back/forward + scroll state of every saved tab on main (a few KB each). Plist wrapping and
+        // Capture back/forward + scroll state of every changed tab on main (a few KB each). Plist wrapping and
         // hashing run on `ioQueue`, off the main thread; only changed states are written. Written on each save,
         // not just on suspension, so a force-quit or crash still restores history.
         var stateCandidates: [(id: UUID, url: String, state: Data)] = []
         let urls = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.url) })
         for tab in regular {
-            // A sleeping tab's state only changes when it's replaced: skip every unchanged one on each debounced
-            // save (main thread).
-            let sleepingKey = tab.hasLiveInteractionState ? nil : "\(tab.savedInteractionStateVersion)|\(urls[tab.id] ?? "")"
-            if !includingInteractionStates, let sleepingKey, checkedSleepingStates[tab.id] == sleepingKey,
-               writtenStateIDs.contains(tab.id) {
+            // Reading a live tab's state is a synchronous serialization on the main thread: skip every unchanged tab
+            // on each debounced save.
+            let key = Self.stateKey(of: tab, url: urls[tab.id])
+            if !includingInteractionStates, checkedStates[tab.id] == key, writtenStateIDs.contains(tab.id) {
                 continue
             }
             guard let url = urls[tab.id], let state = tab.currentInteractionState as? Data else { continue }
-            checkedSleepingStates[tab.id] = sleepingKey
+            checkedStates[tab.id] = key
             writtenStateIDs.insert(tab.id)
             stateCandidates.append((tab.id, url, state))
         }
         let staleStates = writtenStateIDs.contains { !keep.contains($0) }
         writtenStateIDs.formIntersection(keep)
-        checkedSleepingStates = checkedSleepingStates.filter { keep.contains($0.key) }
+        checkedStates = checkedStates.filter { keep.contains($0.key) }
         if !stateCandidates.isEmpty || staleStates {
             let candidates = stateCandidates
             let force = includingInteractionStates
@@ -384,7 +429,7 @@ final class TabSessionStore {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         self?.writtenStateIDs.subtract(failed)
-                        for id in failed { self?.checkedSleepingStates.removeValue(forKey: id) }
+                        for id in failed { self?.checkedStates.removeValue(forKey: id) }
                     }
                 }
             }

@@ -17,6 +17,8 @@ struct FavoritesStartView: View {
     var leadingInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var trailingInset: CGFloat = 0
+    /// Opens Browser Settings from the gear at the top right (no gear when nil).
+    var onOpenSettings: (() -> Void)? = nil
 
     @ObservedObject private var report = PrivacyReportStore.shared
     @ObservedObject private var background = StartPageBackgroundStore.shared
@@ -58,19 +60,31 @@ struct FavoritesStartView: View {
             ZStack {
                 StartPageBackground(isPrivate: tab.isPrivate)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 30) {
-                        if tab.isPrivate { privateBrowsingCard }
-                        if showFavorites { favoritesSection }
-                        if !frequent.isEmpty { frequentSection(frequent) }
-                        if showPrivacy { privacyReportSection }
-                        editButton
+                    VStack(spacing: 0) {
+                        // Scrolls with the page, so it never covers a tile, and sits at the page's own edge even
+                        // where the column below is narrower (unfolded iPhone Duo).
+                        if let onOpenSettings {
+                            settingsButton(onOpenSettings)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .padding(.trailing, trailingInset + 20)
+                                .padding(.top, 4)
+                                .padding(.bottom, 8)
+                        }
+                        VStack(alignment: .leading, spacing: 30) {
+                            if tab.isPrivate { privateBrowsingCard }
+                            if showFavorites { favoritesSection }
+                            if !frequent.isEmpty { frequentSection(frequent) }
+                            if showPrivacy { privacyReportSection }
+                            editButton
+                        }
+                        .padding(.leading, leadingInset + 20)
+                        .padding(.trailing, trailingInset + 20)
+                        .padding(.top, onOpenSettings == nil ? 28 : 0)
+                        .frame(maxWidth: 640)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.leading, leadingInset + 20)
-                    .padding(.trailing, trailingInset + 20)
-                    .padding(.top, topInset + 28)
+                    .padding(.top, topInset)
                     .padding(.bottom, bottomInset + 28)
-                    .frame(maxWidth: 640)
-                    .frame(maxWidth: .infinity)
                 }
                 .compatScrollDismissesKeyboardImmediately()
                 .hidesTopScrollEdgeEffect()
@@ -88,6 +102,28 @@ struct FavoritesStartView: View {
             }
             .accessibilityIdentifier("StartPage")
         }
+    }
+
+    /// Same compact glass circle as the Favorites pencil, in a 44 pt tap target.
+    private func settingsButton(_ action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.primary)
+                .frame(width: 32, height: 32)
+                // Not interactive: inside the label, it must not compete with the button for the touch.
+                .liquidGlass(.circle, interactive: false)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The 44 pt target is 6 pt wider than the circle on each side: keep the circle on the page margin.
+        .padding(.horizontal, -6)
+        .accessibilityLabel("Browser Settings")
+        .accessibilityIdentifier("StartPageSettingsButton")
     }
 
     // MARK: Sections

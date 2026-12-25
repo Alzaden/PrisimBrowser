@@ -36,6 +36,9 @@ struct WebViewContainer: UIViewRepresentable {
     /// above the floating bottom bar. Both default to false: the page runs edge-to-edge under the chrome.
     var obscureTop: Bool = false
     var obscureBottom: Bool = false
+    /// Height of the obscured bottom edge when `obscureBottom` is set (nil: `bottomInset`). `BrowserView` keeps it at the
+    /// expanded bar's height while the bar is collapsed, so the page's viewport isn't resized in the middle of a scroll.
+    var obscuredBottomInset: CGFloat? = nil
     /// Runs when the user pulls to refresh; defaults to reloading the hosted web view.
     var onPullToRefresh: (() -> Void)? = nil
     /// Two-finger pinch in on a fully zoomed-out page (Settings → Tabs & Gestures); nil turns the gesture off.
@@ -73,7 +76,10 @@ struct WebViewContainer: UIViewRepresentable {
         container.setPullToRefreshEnabled(pullToRefresh)
         container.setPinchHandler(onPinchToTabs)
         container.setTouchDownHandler(onTouchDown)
-        container.apply(top: topInset, leading: leadingInset, bottom: bottomInset, trailing: trailingInset,
+        // Pages without an obscured bottom edge keep following the bar's real height (`obscureBottom` is iOS 26+ only).
+        let bottom = WebViewHostView.supportsObscuredInsets && obscureBottom
+            ? (obscuredBottomInset ?? bottomInset) : bottomInset
+        container.apply(top: topInset, leading: leadingInset, bottom: bottom, trailing: trailingInset,
                         extendUnderTopEdge: extendUnderTopEdge,
                         obscureTop: obscureTop, obscureBottom: obscureBottom)
     }
@@ -150,7 +156,7 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
     private var refreshTimeout: DispatchWorkItem?
 
     /// iOS 26 exposes WebKit's obscured insets publicly.
-    private static var supportsObscuredInsets: Bool {
+    static var supportsObscuredInsets: Bool {
         if #available(iOS 26.0, *) { return true }
         return false
     }
@@ -412,13 +418,12 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         guard let webView, webView.superview === self else { return }
         let fitsAboveBottom = Self.shrinksFrameAboveBottomChrome
         if Self.usesViewportInsets { applyViewportInsets() }
-        let indicatorTarget = UIEdgeInsets(top: top, left: 0,
-                                           bottom: fitsAboveBottom ? 0 : bottom, right: 0)
-        // An edge WebKit already treats as obscured gets no extra content inset (never double-pad it).
-        // `obscureTop` / `obscureBottom` are always false before iOS 26 (see `apply`).
-        let target = UIEdgeInsets(top: obscureTop ? 0 : indicatorTarget.top, left: 0,
-                                  bottom: obscureBottom ? 0 : indicatorTarget.bottom, right: 0)
+        // Obscured edges keep their content inset: `obscuredContentInsets` only moves the layout viewport (fixed /
+        // sticky bars, `dvh`), not the scroll range. Without the inset, a page scrolled all the way up still had its
+        // first `top` points hidden under its own header.
+        let target = UIEdgeInsets(top: top, left: 0, bottom: fitsAboveBottom ? 0 : bottom, right: 0)
         let scrollView = webView.scrollView
+        let wasAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top + 1
 
         if #available(iOS 26.0, *) {
             // Assigned unconditionally (not only when the getter reads non-zero): until an app sets this explicitly,
@@ -438,13 +443,13 @@ final class WebViewHostView: UIView, UIGestureRecognizerDelegate {
         }
 
         // iOS 15–25 never reach the block above: the viewport-inset / frame-shrinking paths are unchanged.
-        if scrollView.verticalScrollIndicatorInsets != indicatorTarget {
-            scrollView.verticalScrollIndicatorInsets = indicatorTarget
+        if scrollView.verticalScrollIndicatorInsets != target {
+            scrollView.verticalScrollIndicatorInsets = target
         }
-        guard scrollView.contentInset != target else { return }
-        let wasAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top + 1
-        scrollView.contentInset = target
-        if wasAtTop {
+        let insetChanged = scrollView.contentInset != target
+        if insetChanged { scrollView.contentInset = target }
+        // iOS 26+: also after an obscured-inset change alone (a header found after load), a page at the top stays there.
+        if wasAtTop, insetChanged || (Self.supportsObscuredInsets && scrollView.contentOffset.y > -target.top + 0.5) {
             scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: -target.top)
         }
     }

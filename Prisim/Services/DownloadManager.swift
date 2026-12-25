@@ -941,11 +941,6 @@ final class DownloadManager: NSObject, ObservableObject {
         downloads.removeAll { $0.id == item.id }
     }
 
-    /// Stops an in-flight download (URLSession or WebKit) and removes it from the list, deleting any partial file.
-    func cancelDownload(_ item: DownloadItem) {
-        removeDownload(item)
-    }
-
     /// Whether `item` is a running URLSession transfer that can be paused right now.
     func canPause(_ item: DownloadItem) -> Bool {
         item.isSessionDownload && item.isActive && !item.isPaused && sessionTasks[item.id] != nil

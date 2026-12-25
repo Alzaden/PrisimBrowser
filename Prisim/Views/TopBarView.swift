@@ -9,7 +9,7 @@ enum SafariBarPart {
     case duoTopBar     // iPhone Duo unfolded: top toolbar + horizontal tab strip
 }
 
-/// Safari-style browser chrome: rounded address pill (gear page menu, centered domain, Spark, reload) and, in the
+/// Safari-style browser chrome: rounded address pill (page menu, centered domain, Spark, reload) and, in the
 /// bottom layout, Safari iOS 26's floating Back and Tabs circles; the top layout keeps the 5-button toolbar.
 struct TopBarView: View {
     @ObservedObject var tab: BrowserTab
@@ -83,6 +83,8 @@ struct TopBarView: View {
     @AppStorage(PageTranslationBridge.autoTranslateKey) private var autoTranslatePages = PageTranslationBridge.autoTranslateDefault
     @AppStorage(PageTranslationBridge.targetLanguageKey) private var translateTargetLanguage = PageTranslationBridge.defaultTargetLanguageCode
 
+    /// Offers Paste in the pill's long-press menu without asking the pasteboard service on every redraw.
+    @ObservedObject private var pasteboardStatus = PasteboardTextStatus.shared
     @State private var urlInput: String = ""
     /// "Forget This Site" (page menu) waiting for confirmation.
     @State private var showForgetSiteConfirmation = false
@@ -323,7 +325,7 @@ struct TopBarView: View {
     private static let morph = Animation.spring(response: 0.42, dampingFraction: 0.82)
 
     /// Safari (iOS 26) "Compact" tab bar: a circular glass Back button, the floating glass address capsule
-    /// (gear page menu · domain · Spark AI in place of dictation · reload) and a circular glass Tabs button.
+    /// (page menu · domain · Spark AI in place of dictation · reload) and a circular glass Tabs button.
     /// Scrolling down morphs it into the small centred domain pill; editing turns it into a search field riding
     /// the keyboard.
     private var glassBottomBar: some View {
@@ -416,26 +418,64 @@ struct TopBarView: View {
         .accessibilityLabel(label)
     }
 
+    /// `glassCircleButton` with a press-and-hold menu. A `Menu` with a primary action, not `.contextMenu`: on top of
+    /// interactive glass, the glass takes the long press and the context menu never opens.
+    private func glassCircleMenu<Items: View>(_ icon: String, label: String, enabled: Bool = true, hint: String,
+                                              @ViewBuilder items: () -> Items,
+                                              action: @escaping () -> Void) -> some View {
+        Menu(content: items) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.6))
+                .frame(width: Self.glassHeight, height: Self.glassHeight)
+                .contentShape(Circle())
+        } primaryAction: {
+            action()
+        }
+        .compatFixedMenuOrder()
+        .disabled(!enabled)
+        .liquidGlass(.circle)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+    }
+
+    private static let historyMenuHint = "Press and hold for tab history"
+
     private var backCircle: some View {
-        glassCircleButton("chevron.backward", label: "Back", enabled: tab.canGoBackOrToOpener) { Haptics.light(); tab.goBack() }
-            .contextMenu { backHistoryMenu }
+        glassCircleMenu("chevron.backward", label: "Back", enabled: tab.canGoBackOrToOpener,
+                        hint: Self.historyMenuHint) {
+            backHistoryMenu
+        } action: {
+            Haptics.light(); tab.goBack()
+        }
     }
 
     private var forwardCircle: some View {
-        glassCircleButton("chevron.forward", label: "Forward", enabled: tab.canGoForward) { Haptics.light(); tab.goForward() }
-            .contextMenu { forwardHistoryMenu }
+        glassCircleMenu("chevron.forward", label: "Forward", enabled: tab.canGoForward,
+                        hint: Self.historyMenuHint) {
+            forwardHistoryMenu
+        } action: {
+            Haptics.light(); tab.goForward()
+        }
     }
 
-    /// Long-press on Back: recent pages in this tab, like Safari.
+    /// Long-press on Back: recent pages in this tab, like Safari. A tab opened from another one has nothing behind
+    /// its first page, so it offers the tab it came from instead of an empty menu.
     @ViewBuilder
     private var backHistoryMenu: some View {
-        if let list = tab.liveWebView?.backForwardList {
+        if let list = tab.liveWebView?.backForwardList, !list.backList.isEmpty {
             ForEach(Array(list.backList.reversed().prefix(12).enumerated()), id: \.offset) { _, item in
                 Button {
                     tab.liveWebView?.go(to: item)
                 } label: {
                     Text(item.title?.isEmpty == false ? item.title! : (item.url.host ?? item.url.absoluteString))
                 }
+            }
+        } else if tab.openerTab != nil {
+            Button {
+                tab.goBack()
+            } label: {
+                Label("Return to Previous Tab", systemImage: "arrow.uturn.backward")
             }
         }
     }
@@ -470,7 +510,7 @@ struct TopBarView: View {
                 HStack(spacing: 5) {
                     if tab.isDisappearing {
                         HStack(spacing: 3) {
-                            Image(systemName: "flame.fill")
+                            Image(systemName: "hourglass")
                                 .font(.system(size: 10, weight: .bold))
                             Text("Temp")
                                 .font(.system(size: 10, weight: .bold))
@@ -718,38 +758,41 @@ struct TopBarView: View {
                                 forwardCircle
                                     .transition(.scale.combined(with: .opacity))
                             }
-                            glassCircleButton("book", label: "Bookmarks") {
-                                onOpenBookmarks()
-                            }
-                            .contextMenu {
+                            glassCircleMenu("book", label: "Bookmarks", hint: "Press and hold for library options") {
                                 Button(action: onOpenBookmarks) { Label("Bookmarks", systemImage: "book") }
                                 Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
                                 Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
                                 Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+                            } action: {
+                                onOpenBookmarks()
                             }
 
                             addressCapsule
                                 .liquidGlassID("address", in: glassNamespace)
 
                             HStack(spacing: 2) {
-                                Button(action: onNewTab) {
+                                Menu {
+                                    Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square") }
+                                    Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
+                                    Button(action: onNewDisappearingTab) { Label("New Disappearing Tab", systemImage: "hourglass") }
+                                } label: {
                                     Image(systemName: "plus")
                                         .font(.system(size: 17, weight: .medium))
                                         .foregroundColor(.primary)
                                         .frame(width: 38, height: Self.glassHeight)
                                         .contentShape(Rectangle())
+                                } primaryAction: {
+                                    onNewTab()
                                 }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button(action: onNewTab) { Label("New Tab", systemImage: "plus.square") }
-                                    Button(action: onNewPrivateTab) { Label("New Private Tab", systemImage: "hand.raised") }
-                                    Button(action: onNewDisappearingTab) { Label("New Disappearing Tab", systemImage: "flame") }
-                                }
+                                .compatFixedMenuOrder()
                                 .accessibilityLabel("New Tab")
+                                .accessibilityHint("Press and hold for new tab options")
 
                                 Divider().frame(height: 18).opacity(0.4)
 
-                                Button(action: onOpenTabSwitcher) {
+                                Menu {
+                                    tabsMenuContent
+                                } label: {
                                     ZStack {
                                         Image(systemName: "square")
                                             .font(.system(size: 18, weight: .medium))
@@ -761,10 +804,12 @@ struct TopBarView: View {
                                     .foregroundColor(.primary)
                                     .frame(width: 40, height: Self.glassHeight)
                                     .contentShape(Rectangle())
+                                } primaryAction: {
+                                    onOpenTabSwitcher()
                                 }
-                                .buttonStyle(.plain)
-                                .contextMenu { tabsMenuContent }
+                                .compatFixedMenuOrder()
                                 .accessibilityLabel("Tabs")
+                                .accessibilityHint("Press and hold for tab options")
                             }
                             .padding(.horizontal, 4)
                             .liquidGlass(.capsule)
@@ -877,7 +922,7 @@ struct TopBarView: View {
         Button(action: onExpand) {
             HStack(spacing: 5) {
                 if tab.isDisappearing {
-                    Image(systemName: "flame.fill").foregroundColor(.orange)
+                    Image(systemName: "hourglass").foregroundColor(.orange)
                         .font(.system(size: 10, weight: .semibold))
                 } else if tab.isPrivate {
                     Image(systemName: "hand.raised.fill")
@@ -998,7 +1043,7 @@ struct TopBarView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if tab.isDisappearing {
-                                    Image(systemName: "flame.fill").foregroundColor(.orange)
+                                    Image(systemName: "hourglass").foregroundColor(.orange)
                                         .font(.system(size: 12, weight: .semibold))
                                 } else if tab.isPrivate {
                                     Image(systemName: "hand.raised.fill")
@@ -1062,7 +1107,7 @@ struct TopBarView: View {
     /// Safari-style long-press menu on the address pill.
     @ViewBuilder
     private var pillPasteMenu: some View {
-        if UIPasteboard.general.hasStrings {
+        if pasteboardStatus.hasStrings {
             Button {
                 if let s = UIPasteboard.general.string { go(to: s) }
             } label: {
@@ -1084,9 +1129,9 @@ struct TopBarView: View {
         }
     }
 
-    // MARK: - Page Menu (gear)
+    // MARK: - Page Menu (ellipsis)
 
-    /// The gear menu holds every page, library and settings action: Share / Copy Link / Bookmark as a compact row,
+    /// The page menu holds every page, library and settings action: Share / Copy Link / Bookmark as a compact row,
     /// Page Tools (Reading & Display, Tools & Extensions), Site & Security, the library (Bookmarks, History,
     /// Downloads), Task Manager and Settings.
     private var pageMenu: some View {
@@ -1128,7 +1173,7 @@ struct TopBarView: View {
                 Button(action: onOpenSettings) { Label("Browser Settings", systemImage: "gearshape") }
             }
         } label: {
-            Image(systemName: tab.isDesktopMode ? "desktopcomputer" : "gearshape")
+            Image(systemName: tab.isDesktopMode ? "desktopcomputer" : "ellipsis")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundColor(tab.isTranslatedPage || tab.isDesktopMode || tab.isHidingDistractions ? .accentColor : .primary)
                 .frame(width: isBottomBar ? 36 : 32, height: 36)
@@ -1379,12 +1424,19 @@ struct TopBarView: View {
     private func glassToolbarItem(_ action: ToolbarAction) -> some View {
         switch action {
         case .back:
-            glassToolbarButton("chevron.backward", enabled: tab.canGoBackOrToOpener, label: "Back") { Haptics.light(); tab.goBack() }
-                .contextMenu { backHistoryMenu }
+            glassToolbarMenu("chevron.backward", enabled: tab.canGoBackOrToOpener, label: "Back",
+                             hint: Self.historyMenuHint) {
+                backHistoryMenu
+            } action: {
+                Haptics.light(); tab.goBack()
+            }
         case .forward:
             if tab.canGoForward {
-                glassToolbarButton("chevron.forward", enabled: true, label: "Forward") { Haptics.light(); tab.goForward() }
-                    .contextMenu { forwardHistoryMenu }
+                glassToolbarMenu("chevron.forward", enabled: true, label: "Forward", hint: Self.historyMenuHint) {
+                    forwardHistoryMenu
+                } action: {
+                    Haptics.light(); tab.goForward()
+                }
             }
         case .spark:
             Button(action: onToggleAgentDrawer) {
@@ -1401,15 +1453,7 @@ struct TopBarView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Spark AI")
         case .bookmarks:
-            Button(action: onOpenBookmarks) {
-                Image(systemName: "book")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundColor(.primary)
-                    .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
+            glassToolbarMenu("book", enabled: true, label: "Bookmarks", hint: "Press and hold for library options") {
                 BookmarkToggleMenuItem(
                     tab: tab, bookmarksManager: bookmarksManager,
                     savedIcon: "bookmark.slash", unsavedIcon: "bookmark"
@@ -1419,8 +1463,9 @@ struct TopBarView: View {
                 Button(action: onOpenReadingList) { Label("Reading List", systemImage: "eyeglasses") }
                 Button(action: onOpenHistory) { Label("History", systemImage: "clock") }
                 Button(action: onOpenDownloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+            } action: {
+                onOpenBookmarks()
             }
-            .accessibilityLabel("Bookmarks")
         case .tabs:
             Menu {
                 tabsMenuContent
@@ -1467,6 +1512,25 @@ struct TopBarView: View {
         .accessibilityLabel(label)
     }
 
+    /// `glassToolbarButton` with a press-and-hold menu (see `glassCircleMenu` for why it isn't a `.contextMenu`).
+    private func glassToolbarMenu<Items: View>(_ icon: String, enabled: Bool, label: String, hint: String,
+                                               @ViewBuilder items: () -> Items,
+                                               action: @escaping () -> Void) -> some View {
+        Menu(content: items) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(enabled ? .primary : .secondary.opacity(0.6))
+                .frame(maxWidth: .infinity, minHeight: Self.glassHeight)
+                .contentShape(Rectangle())
+        } primaryAction: {
+            action()
+        }
+        .compatFixedMenuOrder()
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+    }
+
     private var toolbarRow: some View {
         HStack(spacing: 0) {
             ForEach(toolbarActions) { action in
@@ -1483,11 +1547,18 @@ struct TopBarView: View {
     private func toolbarItem(_ action: ToolbarAction) -> some View {
         switch action {
         case .back:
-            toolbarButton("chevron.left", enabled: tab.canGoBackOrToOpener, label: "Back") { Haptics.light(); tab.goBack() }
+            toolbarHistoryMenu("chevron.left", enabled: tab.canGoBackOrToOpener, label: "Back") {
+                backHistoryMenu
+            } action: {
+                Haptics.light(); tab.goBack()
+            }
         case .forward:
             if tab.canGoForward {
-                toolbarButton("chevron.right", enabled: true, label: "Forward") { Haptics.light(); tab.goForward() }
-                    .contextMenu { forwardHistoryMenu }
+                toolbarHistoryMenu("chevron.right", enabled: true, label: "Forward") {
+                    forwardHistoryMenu
+                } action: {
+                    Haptics.light(); tab.goForward()
+                }
             }
         case .spark:
             Button(action: onToggleAgentDrawer) {
@@ -1554,6 +1625,24 @@ struct TopBarView: View {
         }
         .disabled(!enabled)
         .accessibilityLabel(label)
+    }
+
+    /// Back / Forward in the classic toolbar: a tap navigates, press and hold lists the tab's history.
+    private func toolbarHistoryMenu<Items: View>(_ icon: String, enabled: Bool, label: String,
+                                                 @ViewBuilder items: () -> Items,
+                                                 action: @escaping () -> Void) -> some View {
+        Menu(content: items) {
+            Image(systemName: icon)
+                .font(.system(size: 21, weight: .regular))
+                .frame(maxWidth: .infinity, minHeight: toolbarMinHeight)
+                .contentShape(Rectangle())
+        } primaryAction: {
+            action()
+        }
+        .compatFixedMenuOrder()
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityHint(Self.historyMenuHint)
     }
 
     // MARK: - Autocomplete

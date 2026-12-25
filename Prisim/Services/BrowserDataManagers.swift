@@ -197,7 +197,8 @@ final class HistoryManager: ObservableObject {
 
     private static let storageKey = "ag_history_v1"
     private static let forgetSitesKey = "ag_historyForgetSites"
-    private let maxEntries = 300
+    /// The oldest visits beyond this are dropped (stated in Settings → Privacy → History).
+    static let maxEntries = 300
 
     init() {
         load()
@@ -331,8 +332,8 @@ final class HistoryManager: ObservableObject {
             ),
             at: 0
         )
-        if entries.count > maxEntries {
-            entries = Array(entries.prefix(maxEntries))
+        if entries.count > Self.maxEntries {
+            entries = Array(entries.prefix(Self.maxEntries))
         }
     }
 

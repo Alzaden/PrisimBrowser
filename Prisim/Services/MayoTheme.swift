@@ -37,11 +37,6 @@ enum MayoThemePreset: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Preview swatch color shown in Settings -> Customization.
-    var swatchColor: Color {
-        palette.accent
-    }
-
     /// Muted accent / base colors for the preset (unused for `.custom`, which reads the user's colors).
     var palette: (accent: Color, deep: Color, darkBase: Color, lightBase: Color) {
         switch self {
@@ -108,10 +103,6 @@ struct MayoThemeResolved {
     let imageDimming: Double
     /// Strength of the soft blurred glow behind the rim hairline (presets keep it faint for clean glass contrast).
     var rimGlow: Double = 1
-
-    var rimGradient: AngularGradient {
-        AngularGradient(colors: rimColors, center: .center)
-    }
 
     /// A built-in preset: a neutral glass panel with a faint wash of the preset's muted accent, a hairline rim
     /// (light edge + a touch of accent) and system text colors, adapting to Light and Dark mode.

@@ -1,10 +1,10 @@
 #!/bin/bash
 # Builds Prisim for the Simulator, captures verification screenshots
 # (top bar / bottom bar × light / dark, plus the tab overview), then builds the
-# unsigned Release IPA at ~/Desktop/Prisim.ipa.
+# unsigned Release IPA at build/verify/Prisim.ipa (never on the Desktop: ~/Desktop/Prisim.ipa is the published one).
 #
 # Usage:  bash scripts/build_and_verify.sh
-# Output: build/verify/*.png, build/verify/*.log, ~/Desktop/Prisim.ipa
+# Output: build/verify/*.png, build/verify/*.log, build/verify/Prisim.ipa
 
 set -uo pipefail
 
@@ -12,7 +12,7 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 UDID="AA2D6322-BFEF-44B3-B52A-C0278E998271"
 BUNDLE_ID="com.alzaden.prisim"
 OUT="$PROJECT_DIR/build/verify"
-IPA="$HOME/Desktop/Prisim.ipa"
+IPA="$OUT/Prisim.ipa"
 
 cd "$PROJECT_DIR"
 mkdir -p "$OUT"

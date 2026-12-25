@@ -290,20 +290,6 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
     var defaultModel: String { defaultModels.first?.id ?? "auto" }
 
-    /// Keychain account (and legacy UserDefaults key) holding this provider's API key (nil for the bridges).
-    /// See `SecretStore`.
-    var apiKeyStorageKey: String? {
-        switch self {
-        case .deepseek: return "deepseekAPIKey"
-        case .openai: return "openaiAPIKey"
-        case .anthropic: return "anthropicAPIKey"
-        case .google: return "googleAPIKey"
-        case .openrouter: return "openrouterAPIKey"
-        case .ollama: return "ollamaAPIKey" // Optional for this provider.
-        case .prisimFree, .appleOnDevice, .mac, .server: return nil
-        }
-    }
-
     var apiKeyPlaceholder: String {
         switch self {
         case .deepseek, .openai: return "sk-..."
@@ -1143,7 +1129,10 @@ final class AgentTakeoverController: ObservableObject {
     private var loopTask: Task<Void, Never>?
     /// The web view the current run is driving (nil when idle). `BrowserView` keeps its tab mounted (in the window,
     /// so WebKit doesn't throttle it) and awake even if the user switches tabs meanwhile.
-    private(set) weak var drivenWebView: WKWebView?
+    /// Follows the driven tab: moving between an extension page and the web gives it a new web view.
+    var drivenWebView: WKWebView? { drivenTab?.liveWebView ?? lastDrivenWebView }
+    private weak var drivenTab: BrowserTab?
+    private weak var lastDrivenWebView: WKWebView?
     /// Identifies the current run so a cancelled run's cleanup can't clobber a newer run's state.
     private var runID = UUID()
     /// Run whose `done` "I'm read-only / can't click" refusal was already bounced back once (Browser Use ON).
@@ -1270,13 +1259,6 @@ final class AgentTakeoverController: ObservableObject {
         chatMessages = session.messages
     }
 
-    func renameSession(_ id: UUID, to title: String) {
-        let trimmedTitle = title.trimmed
-        guard !trimmedTitle.isEmpty, let index = chatSessions.firstIndex(where: { $0.id == id }) else { return }
-        chatSessions[index].title = trimmedTitle
-        scheduleSave()
-    }
-
     func togglePin(_ id: UUID) {
         guard let index = chatSessions.firstIndex(where: { $0.id == id }) else { return }
         chatSessions[index].isPinned.toggle()
@@ -1290,14 +1272,6 @@ final class AgentTakeoverController: ObservableObject {
             return
         }
         chatSessions.removeAll { $0.id == id }
-        scheduleSave()
-    }
-
-    func deleteAllSessions() {
-        if activeSessionID != nil { clearChat() }
-        chatSessionsLoaded = true
-        disappearingSessions = []
-        chatSessions = []
         scheduleSave()
     }
 
@@ -1711,7 +1685,8 @@ final class AgentTakeoverController: ObservableObject {
         stepCount = 0
         stepLogs = []
         // Set before `isRunning` publishes, so the view that keeps the driven tab mounted sees both together.
-        drivenWebView = webView
+        drivenTab = BrowserTabRegistry.tab(for: webView)
+        lastDrivenWebView = webView
         isRunning = true
         statusText = config.browserUseEnabled ? "Analyzing page..." : "Spark is thinking..."
 
@@ -1731,7 +1706,7 @@ final class AgentTakeoverController: ObservableObject {
         loopTask = nil
         runID = UUID()
         if let driven = drivenWebView { AgentFrameTracker.existing(for: driven)?.activeRunID = nil }
-        drivenWebView = nil
+        clearDrivenWebView()
         if isRunning {
             recordRunSummary()
             isRunning = false
@@ -1744,12 +1719,38 @@ final class AgentTakeoverController: ObservableObject {
         }
     }
 
+    private func clearDrivenWebView() {
+        drivenTab = nil
+        lastDrivenWebView = nil
+    }
+
+    /// The web view a browser-use run must act on now: `webView`, or the driven tab's new one if the tab swapped it
+    /// (extension page ↔ web). The run's JS dialog handling moves along. A stopped run keeps what it had.
+    private func currentDrivenWebView(_ webView: WKWebView) -> WKWebView {
+        guard !Task.isCancelled, let live = drivenTab?.liveWebView, live !== webView else { return webView }
+        AgentFrameTracker.existing(for: webView)?.activeRunID = nil
+        AgentFrameTracker.tracker(for: live).activeRunID = runID
+        lastDrivenWebView = live
+        return live
+    }
+
+    /// Waits for the page to settle, in the tab's new web view if the action made it swap; returns the one to use.
+    private func settleFollowingSwap(_ webView: WKWebView) async -> WKWebView {
+        let current = currentDrivenWebView(webView)
+        await waitForDOMSettle(in: current)
+        let settled = currentDrivenWebView(current)
+        if settled !== current { await waitForDOMSettle(in: settled) }
+        return settled
+    }
+
     func dismissBanner() {
         completionMessage = nil
         errorMessage = nil
     }
 
-    private func runLoop(runID thisRun: UUID, goal: String, conversation: String, webView: WKWebView, config: AgentRunConfig) async {
+    private func runLoop(runID thisRun: UUID, goal: String, conversation: String, webView initialWebView: WKWebView, config: AgentRunConfig) async {
+        // Replaced when the driven tab swaps its web view (see `currentDrivenWebView`).
+        var webView = initialWebView
         defer {
             if let tracker = AgentFrameTracker.existing(for: webView), tracker.activeRunID == thisRun {
                 tracker.activeRunID = nil
@@ -1757,7 +1758,7 @@ final class AgentTakeoverController: ObservableObject {
             // Only the run that is still current may flip the shared state back to idle.
             if runID == thisRun {
                 recordRunSummary()
-                drivenWebView = nil
+                clearDrivenWebView()
                 isRunning = false
                 if let index = activeReplyIndex {
                     if chatMessages[index].text.isEmpty { chatMessages[index].text = "Stopped." }
@@ -1815,6 +1816,7 @@ final class AgentTakeoverController: ObservableObject {
             if maxSteps > 0 && step >= maxSteps { break }
             step += 1
             stepCount = step
+            webView = currentDrivenWebView(webView)
             statusText = maxSteps > 0 ? "Reading page (step \(step) of \(maxSteps))..." : "Reading page (step \(step))..."
 
             let escalated = unchangedSnapshotCount >= 2 || loopDetector.consecutiveNoEffect >= 2
@@ -1942,6 +1944,12 @@ final class AgentTakeoverController: ObservableObject {
                 let result = await executeAction(action, step: step, reasoning: reasoning, webView: webView)
                 // Stopped (or replaced by a newer run) while the action awaited: touch nothing shared.
                 if Task.isCancelled { return }
+                let drivenNow = currentDrivenWebView(webView)
+                if drivenNow !== webView {
+                    webView = drivenNow
+                    batchAborted = true
+                    batchAbortReason = "page_navigated_or_loading"
+                }
                 let line = "Step \(step) [\(index)] \(summary): \(result.status)"
                 history.append(line)
                 if result.failed {
@@ -2052,9 +2060,9 @@ final class AgentTakeoverController: ObservableObject {
             if let failure = Self.actionFailure(from: reply) { return failedResult(summary, "failed(\(failure))") }
             let navigated = (reply["navigateStarted"] as? Bool) == true
             if navigated { try? await Task.sleep(nanoseconds: 350_000_000) }
-            await waitForDOMSettle(in: webView)
-            let after = await probeDOM(in: webView, refId: targetId, frame: frame)
-            let noEffect = Self.hasNoEffect(before: before, after: after, kind: "click")
+            let settled = await settleFollowingSwap(webView)
+            let after = await probeDOM(in: settled, refId: targetId, frame: settled === webView ? frame : nil)
+            let noEffect = settled === webView && Self.hasNoEffect(before: before, after: after, kind: "click")
             let detail = "Clicked element #\(refLabel(targetId))"
             logStep(AgentStepLog(step: step, action: "Click", detail: detail, reasoning: reasoning), status: detail)
             return ActionExecutionResult(summary: summary, status: noEffect ? "failed(no_effect)" : "ok", failed: noEffect, noEffect: noEffect, abortRemaining: noEffect, doneMessage: nil, waitedForSettle: true)
@@ -2133,9 +2141,10 @@ final class AgentTakeoverController: ObservableObject {
                 webView.load(URLRequest(url: url))
             }
             try? await Task.sleep(nanoseconds: 350_000_000)
-            await waitForDOMSettle(in: webView)
-            let after = await probeDOM(in: webView, refId: 0)
-            let noEffect = Self.hasNoEffect(before: before, after: after, kind: "navigate")
+            // Leaving (or opening) an extension page replaced the tab's web view: `webView` is a dead one then.
+            let settled = await settleFollowingSwap(webView)
+            let after = await probeDOM(in: settled, refId: 0)
+            let noEffect = settled === webView && Self.hasNoEffect(before: before, after: after, kind: "navigate")
             let detail = "Navigated to \(destination.prefix(80))"
             logStep(AgentStepLog(step: step, action: "Navigate", detail: detail, reasoning: reasoning), status: detail)
             return ActionExecutionResult(summary: summary, status: noEffect ? "failed(no_effect)" : "ok", failed: noEffect, noEffect: noEffect, abortRemaining: true, doneMessage: nil, waitedForSettle: true)
@@ -2343,7 +2352,7 @@ final class AgentTakeoverController: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let raw: Any?
             do {
-                raw = try await webView.callAsyncJavaScript(script, arguments: [:], in: entry.frame, in: .defaultClient)
+                raw = try await webView.callAsyncJavaScript(script, arguments: [:], in: entry.frame, contentWorld: .defaultClient)
             } catch {
                 if Self.isInvalidFrameTarget(error) { tracker.invalidate(id: entry.id) }
                 continue
@@ -2692,13 +2701,6 @@ final class AgentTakeoverController: ObservableObject {
         return .success(reply)
     }
 
-    private func performClick(id: Int, in webView: WKWebView, frame: WKFrameInfo? = nil) async -> [String: Any]? {
-        switch await performClickResult(id: id, in: webView, frame: frame) {
-        case .success(let reply): return reply
-        case .failure: return nil
-        }
-    }
-
     /// Runs Spark's scripts in WebKit's isolated client world: the page shares the DOM but not our JS globals,
     /// so it can't monkey-patch `querySelector`/`JSON.stringify` to spoof or intercept snapshots and actions.
     @discardableResult
@@ -2714,11 +2716,12 @@ final class AgentTakeoverController: ObservableObject {
 
     /// Async-body variant (iOS 15.0+): the script may `await` (typing verification, scroll settling) and its
     /// `return` value is delivered once the promise resolves. Same isolated `.defaultClient` world; `frame`
-    /// targets a tracked subframe (nil = main frame).
+    /// targets a tracked subframe (nil = main frame). Keep the `contentWorld:` label: the `in:in:` spelling is the
+    /// completion-handler overload, which returns `Void` immediately and drops the script's result.
     @discardableResult
     private func evaluateAsyncIsolated(_ body: String, in webView: WKWebView, frame: WKFrameInfo? = nil) async throws -> Any? {
         do {
-            return try await webView.callAsyncJavaScript(body, arguments: [:], in: frame, in: .defaultClient)
+            return try await webView.callAsyncJavaScript(body, arguments: [:], in: frame, contentWorld: .defaultClient)
         } catch {
             invalidateFrameIfGone(error, frame: frame, in: webView)
             throw error
@@ -2794,7 +2797,7 @@ final class AgentTakeoverController: ObservableObject {
             let raw: Any?
             do {
                 raw = try await webView.callAsyncJavaScript(
-                    Self.domProbeScript, arguments: ["refId": refId], in: frame, in: .defaultClient
+                    Self.domProbeScript, arguments: ["refId": refId], in: frame, contentWorld: .defaultClient
                 )
             } catch {
                 invalidateFrameIfGone(error, frame: frame, in: webView)
@@ -2905,7 +2908,7 @@ final class AgentTakeoverController: ObservableObject {
         for attempt in 0..<2 {
             do {
                 let value = try await webView.callAsyncJavaScript(
-                    Self.domSettleScript, arguments: [:], in: nil, in: .defaultClient
+                    Self.domSettleScript, arguments: [:], in: nil, contentWorld: .defaultClient
                 )
                 if (value as? Bool) == true { return }
             } catch {

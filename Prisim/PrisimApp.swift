@@ -83,7 +83,7 @@ enum HomeScreenQuickAction: String, CaseIterable {
         switch self {
         case .newTab: return "plus"
         case .newPrivateTab: return "hand.raised"
-        case .newDisappearingTab: return "flame"
+        case .newDisappearingTab: return "hourglass"
         case .openCopiedLink: return "link"
         }
     }

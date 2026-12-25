@@ -798,6 +798,12 @@ final class ContentBlockerManager: ObservableObject {
 
     /// Synchronously attaches the current rules/scripts to a tab if it hasn't been configured yet.
     func configure(_ tab: BrowserTab, userscripts: [WKUserScript]) {
+        // An extension's own pages (options, ...) get no rules or userscripts, like its popup: they can call the
+        // extension's privileged APIs.
+        guard tab.extensionPageHost == nil else {
+            tab.contentBlocker = self
+            return
+        }
         let controller = tab.webViewConfiguration.userContentController
         let key = ObjectIdentifier(controller)
         lastUserscripts = userscripts
@@ -1940,9 +1946,6 @@ final class ScriptletEngine {
         cache.removeAllObjects()
     }
 
-    /// Number of sites with scriptlet rules (diagnostics).
-    var siteCount: Int { sites.count + annoyanceSites.count }
-
     /// The user-script source for `host`, or nil when no rule targets it (or the table isn't loaded yet).
     func source(forHost rawHost: String, includeAnnoyances: Bool) -> String? {
         guard isLoaded else { return nil }
@@ -2963,8 +2966,12 @@ enum InputAutoZoom {
         var tags = document.querySelectorAll('meta[name="viewport" i]');
         for (var i = 0; i < tags.length; i++) fix(tags[i]);
       }
-      scan();
-      new MutationObserver(function (records) {
+      // Only <head> is watched, once it exists: watching the whole document ran this for every node a page ever added.
+      // A viewport tag the parser put in <body>, or a replaced <head>, is caught when the document has been parsed
+      // and again when it has loaded.
+      var watched = null;
+      var observer = new MutationObserver(function (records) {
+        if (document.head !== watched) return watch();
         for (var i = 0; i < records.length; i++) {
           var r = records[i];
           if (r.type === 'attributes') { if (r.target.nodeName === 'META') return scan(); continue; }
@@ -2973,7 +2980,21 @@ enum InputAutoZoom {
             if (node.nodeName === 'META' || (node.querySelector && node.querySelector('meta'))) return scan();
           }
         }
-      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+      });
+      function watch() {
+        var head = document.head;
+        if (!head) {
+          observer.observe(document, { childList: true, subtree: true });
+        } else if (head !== watched) {
+          observer.disconnect();
+          watched = head;
+          observer.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+        }
+        scan();
+      }
+      watch();
+      document.addEventListener('DOMContentLoaded', watch);
+      window.addEventListener('load', watch);
     })();
     """#
 }

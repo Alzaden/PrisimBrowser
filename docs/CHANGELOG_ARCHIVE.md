@@ -5,6 +5,71 @@
 
 ---
 
+## Prisim 1.0.5 → 1.0.5.1 (build 8) — Consolidated Changes
+
+**Branch:** `liquid-glass` (`/Users/fares/AGBrowser`).
+- `MARKETING_VERSION = 1.0.5.1`, `CURRENT_PROJECT_VERSION = 8`, `com.alzaden.prisim`, unsigned `Release-iphoneos`, `minOS 15.0+`.
+- Rebuilt stripped Desktop IPA: `~/Desktop/Prism Development (LiquidGlass).ipa` (**`5.33 MB`**, stripped binary **`7.14 MB` / `7,483,144 bytes`**, SHA-256 `3efbc01eeda60c907b61ba8557a9b53645f909a072e3901b41bbc31337bedb5a`, dSYM in `build/dsyms/20261224_201909/`).
+
+### 1. Bug Fixes
+- **Extension settings / options pages (`#2`, `BrowserTab.swift`, `WebExtensionManager.swift`, `ExtensionsSettingsView.swift`, `ContentBlockerManager.swift`):**
+  - Added `"webkit-extension"` to `inBrowserSchemes` and implemented `BrowserTab.adoptConfiguration(for:)` so tabs swap cleanly between extension and web `WKWebView` configurations.
+  - Content rules and userscripts no longer run on extension pages (matching popup isolation).
+  - Opening settings from an extension popup closes the popup and Settings sheet so the new tab is visible.
+  - Added a direct gear button to each extension's row in Settings → Extensions.
+  - Fixed a crash when opening an extension page in a Private tab while a regular one is open (`WebExtensionManager.unlinkPageWithOtherDataStore`).
+  - Extension-opened tabs inherit Private / Disappearing state when "Allow Extensions in Private Mode" is on (otherwise regular).
+  - Added safe MV3 `importScripts()` handling: backs up `manifest.original.json` before rewriting (aborts if backup fails), inlines plain-string local imports with a shim, and logs missing/remote/computed imports in Diagnostics.
+- **Media stops on tab close (`BrowserTab.swift`):**
+  - Every tab close path (`closeTab`, `closeAll(in:)`, `closeAllTabs`, `closeAllPrivateTabs`, Split View close, Auto-Close, Keep Active) now runs `teardownForClose()` after `rememberClosedTab` to pause/close media and release the `WKWebView`.
+- **Edge-to-edge layout & scroll fixes (`BrowserTab.swift`, `WebViewContainer.swift`):**
+  - Fixed sticky headers clipping under the status bar (e.g., `myaccount.google.com`) by preserving `contentInset` on obscured edges.
+  - Fixed full-screen DOM apps (`krillion.io`) hiding bottom inputs behind the Liquid Glass bar: `obscuresBottom` now implies `obscuresTop`; handles full-height DOM apps, translucent bars, and `viewport-fit=cover` pages; re-samples at `0.4s`, `1.5s`, and `4s` after load and on in-page URL changes.
+  - Fixed fresh pages occasionally loading ~62 pt scrolled up under the status bar when page JS calls `scrollTo(0, 0)` during/after load: watches `contentOffset` for up to 3 s (stops on user touch) and corrects literal `0` to `-contentInset.top`.
+- **Spark AI `callAsyncJavaScript` (`AgentTakeoverController.swift`):**
+  - Fixed all 4 calls (`in: .defaultClient` → `contentWorld: .defaultClient`) at lines 2369, 2738, 2813, and 2924 so DOM settle, DOM probe, async isolated eval, and cross-origin iframe snapshots return real values instead of `()`.
+  - Spark now re-reads `tab.webView` when navigating between extension and web pages.
+- **Disappearing Tabs & Split View (`BrowserTab.swift`, `BrowserView.swift`, `PowerFeatures.swift`):**
+  - Every link opened from a Disappearing Tab (`openTab`, `addTab`, `openSplitViewWithNewTab`, background links, Time Machine, Reading List, extension pop-ups) now inherits `isDisappearing`.
+  - Split View no longer discards a Disappearing Tab on focus change or pane swap; it is discarded when Split View ends or the app backgrounds.
+- **Translation pop-ups (`PageTranslationService.swift`, `BrowserTab.swift`):**
+  - Shared `PageTranslationMessageHandler.shared` routes by `message.webView` so `target=_blank` pop-ups and sleeping tabs no longer break translation in the opener.
+- **Offline pages from extension tabs (`PowerFeatures.swift`):**
+  - Routes through the normal configuration-swap path instead of loading straight into an extension web view.
+- **Early-launch unfiltered tabs (`BrowserView.swift`):**
+  - Calls `installTabConfigurator()` before any launch suspension and in `performQuickAction(_:)`; moved the 0.8 s diagnostics prompt sleep into its own `Task`.
+- **Minor fixes:**
+  - Fixed `updatePrompt != nil` typo to `updatePrompt = nil` (`BrowserView.swift`).
+  - Updated Settings → Privacy → History footer to match `HistoryManager.maxEntries = 300` (`BrowserDataManagers.swift`, `BrowserSettingsView.swift`).
+
+### 2. UX & Polish
+- **Chrome icons (`TopBarView.swift`, `TabSwitcherView.swift`, `BrowserTab.swift`, `PrisimApp.swift`):**
+  - Page Menu icon changed from `gearshape` to `ellipsis` (still `desktopcomputer` in desktop mode); `gearshape` reserved for Browser Settings.
+  - Added a 1-tap `gearshape` Browser Settings button at the top right of the Start Page (`FavoritesStartView.onOpenSettings`, wired at all 3 call sites in `BrowserView.swift`).
+  - Disappearing Tabs icon changed from `flame`/`flame.fill` to orange `hourglass` everywhere (excluded `LiquidGlass.swift:222`).
+- **Long-press Back/Forward history (`#3`, `TopBarView.swift`):**
+  - Switched Back/Forward (circle buttons + toolbar) and Duo/toolbar glass buttons (Bookmarks, New Tab, Tabs) from `.contextMenu` to `Menu { } label: { } primaryAction: { }`.
+  - Back with an empty back list and an opener tab offers `"Return to Previous Tab"`.
+
+### 3. Performance, Size & Cleanup
+- **App size cut nearly in half (`scripts/build_dev_ipas.sh`):**
+  - Enabled `DEBUG_INFORMATION_FORMAT=dwarf-with-dsym`, `DEPLOYMENT_POSTPROCESSING=YES`, `STRIP_INSTALLED_PRODUCT=YES`, `STRIP_STYLE=non-global` and added `save_dsym()` to archive UUID-verified, token-free dSYMs to `build/dsyms/<timestamp>/`.
+  - IPA dropped from `7.43 MB` → **`5.33 MB`**; binary from `23.19 MB` → **`7.14 MB`**.
+  - Updated token extraction to scan newest backup in `build/ipa_backups/` with a 1024-byte window and require exactly 1 match.
+  - Guarded `scripts/build_and_verify.sh` to output into `build/verify/` instead of `~/Desktop/Prisim.ipa`.
+- **8 jitter / slowness optimizations:**
+  1. Same-host navigations keep the prior `pageEdgeLayout` until first sample (skipped while dragging/decelerating).
+  2. Obscured-bottom pages hold expanded `obscuredContentInsets.bottom` during bar collapse (Focus Mode defers until scroll stops).
+  3. Tabs button opens on snapshot or 120 ms timeout.
+  4. Cached `UIPasteboard.general.hasStrings` (refreshes on activation / `changedNotification`).
+  5. Waking tabs keep their preview until 0.15 s after commit (10 s cap, incl. Split View).
+  6. Private previews beyond the 6 most recent (2 on low-RAM) shrink to 600 px in memory only.
+  7. Debounced saves read `interactionState` only for dirty tabs (all live tabs on backgrounding).
+  8. Input-zoom `MutationObserver` watches `<head>` only (with `DOMContentLoaded` and `load` scans).
+- **Cleanup:** Removed unreferenced dead code (`prefetchCardThumbnails`, `closeAllPrivateTabs`, `loadCardThumbnail`, `ManageTabGroupsView`, `TabSwipeCapsuleOffset`, orphaned `siriColors` / `groupMenuToggle`, etc.), fixed stale comments, updated `PROJECT_MEMORY.md`.
+
+---
+
 ## Prisim 1.0.4.1 → 1.0.5 (build 7) — Consolidated Changes
 
 **Branch:** `liquid-glass` (`/Users/fares/AGBrowser`) is now the **sole active dev branch**. The non-LiquidGlass (`main`) dev build and `build/wt-main` worktree are retired (backups in `build/retired_main_backup/`; the `main` git branch ref is kept intact).

@@ -1192,20 +1192,6 @@ enum WebViewScripts {
         """
     }
 
-    /// Restores all translated text nodes back to their original text without reloading.
-    static let restoreOriginalScript: String = #"""
-    (function() {
-        const entries = window.__agTranslateEntries || [];
-        for (const entry of entries) {
-            if (entry.node && entry.node.isConnected) {
-                entry.node.nodeValue = entry.orig;
-            }
-        }
-        window.__agTranslateEntries = null;
-        return true;
-    })();
-    """#
-
     /// Highlights matching text on the page and returns {count, current}.
     static func findInPageScript(query: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: [query])) ?? Data("[\"\"]".utf8)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Page menu (gear) section
+// MARK: - Page menu section
 
 /// Page-menu items for the current site: the per-site Ad & Tracker Blocker switch, the blocked-tracker count
 /// (with the blocked hosts as a sub-menu) and "Forget This Site".
@@ -50,7 +50,7 @@ struct PageShieldMenuSection: View {
     }
 }
 
-/// Small count badge for the page-menu (gear) icon. Draws nothing at zero.
+/// Small count badge for the page-menu icon. Draws nothing at zero.
 struct BlockedCountBadge: View {
     let count: Int
 

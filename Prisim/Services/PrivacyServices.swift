@@ -205,6 +205,31 @@ enum SecurePasteboard {
     }
 }
 
+/// Whether the pasteboard holds text, cached for views: `UIPasteboard.hasStrings` is a synchronous call to the pasteboard
+/// service, too slow to repeat on every redraw. Refreshed when the app becomes active (copied in another app) and when
+/// the pasteboard changes in Prisim. Never reads the copied text, so it can't trigger the "Allow Paste" prompt.
+@MainActor
+final class PasteboardTextStatus: ObservableObject {
+    static let shared = PasteboardTextStatus()
+
+    @Published private(set) var hasStrings: Bool
+
+    private init() {
+        hasStrings = UIPasteboard.general.hasStrings
+        // Lives as long as the app, so the observers are never removed.
+        for name in [UIApplication.didBecomeActiveNotification, UIPasteboard.changedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in PasteboardTextStatus.shared.refresh() }
+            }
+        }
+    }
+
+    private func refresh() {
+        let current = UIPasteboard.general.hasStrings
+        if hasStrings != current { hasStrings = current }
+    }
+}
+
 // MARK: - Open Copied Link
 
 /// "Open Copied Link" offer: notices a newly copied web link (copied in Prisim or in another app) without ever reading

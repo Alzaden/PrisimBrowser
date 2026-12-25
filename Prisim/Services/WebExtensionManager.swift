@@ -210,6 +210,7 @@ final class WebExtensionManager: ObservableObject {
         if !manifest.sanitizer.removedPermissions.isEmpty {
             log("\(item.name): removed unsupported permissions \(manifest.sanitizer.removedPermissions.joined(separator: ", "))")
         }
+        logBackgroundNotes(manifest.sanitizer, name: item.name)
         do {
             let info = try await runtime.load(item, folder: destination)
             if let name = info.name, !name.isEmpty { item.name = name }
@@ -299,6 +300,35 @@ final class WebExtensionManager: ObservableObject {
 
     func delete(atOffsets offsets: IndexSet) {
         offsets.map { extensions[$0].id }.forEach { delete(id: $0) }
+    }
+
+    /// The configuration for a tab's web view showing pages at `webkit-extension://<host>/...`; nil if no loaded
+    /// extension lives there.
+    @available(iOS 18.4, *)
+    func pageConfiguration(forHost host: String) -> WKWebViewConfiguration? {
+        existingRuntime?.pageConfiguration(forHost: host)
+    }
+
+    /// WebKit relates an extension page's configuration to another open page of that extension, and raises an exception
+    /// (a crash) in `WKWebView.init` when the two have different data stores: a Private or Disappearing tab next to a
+    /// regular one. Drops the relation in that case; each page then gets its own process. Returns false when the
+    /// configuration can't be used safely.
+    static func unlinkPageWithOtherDataStore(_ configuration: WKWebViewConfiguration) -> Bool {
+        let getter = NSSelectorFromString("_relatedWebView")
+        let setter = NSSelectorFromString("_setRelatedWebView:")
+        guard configuration.responds(to: getter), configuration.responds(to: setter) else {
+            return configuration.websiteDataStore.isPersistent
+        }
+        guard let related = configuration.perform(getter)?.takeUnretainedValue() as? WKWebView,
+              related.configuration.websiteDataStore !== configuration.websiteDataStore else { return true }
+        _ = configuration.perform(setter, with: nil)
+        return true
+    }
+
+    /// The options page of a loaded extension, if it has one.
+    func optionsPageURL(for id: String) -> URL? {
+        if #available(iOS 18.4, *) { return existingRuntime?.optionsPageURL(id: id) }
+        return nil
     }
 
     /// Performs the extension's toolbar action for the active tab (opens its popup if it has one).
@@ -416,6 +446,7 @@ final class WebExtensionManager: ObservableObject {
         if item.sanitizedPermissions == nil {
             let folder = folderURL(for: item)
             let report = await Task.detached(priority: .utility) { ManifestSanitizer.sanitize(at: folder) }.value
+            logBackgroundNotes(report, name: item.name)
             item.sanitizedPermissions = report.removedPermissions
             item.sidePanelPath = report.sidePanelPath
             item.newTabOverridePath = report.newTabOverridePath
@@ -445,6 +476,14 @@ final class WebExtensionManager: ObservableObject {
         } catch {
             loadErrors[item.id] = error.localizedDescription
             DiagnosticsManager.shared.recordError("Web extension failed to load: \(error.localizedDescription)", category: "WebExtensions")
+        }
+    }
+
+    /// Records how the extension's service worker was adapted, so a background that can't work isn't a silent failure.
+    fileprivate func logBackgroundNotes(_ report: ManifestSanitizerReport, name: String) {
+        for note in report.backgroundNotes {
+            log("\(name): \(note)")
+            DiagnosticsManager.shared.record("\(name): \(note)", category: "WebExtensions")
         }
     }
 
@@ -905,6 +944,11 @@ enum ZipExtractor {
     }
 }
 
+extension Notification.Name {
+    /// An extension page was opened in a tab from a sheet; the sheets covering the tab close.
+    static let prisimExtensionPageDidOpen = Notification.Name("PrisimExtensionPageDidOpen")
+}
+
 // MARK: - WebKit runtime (iOS 18.4+)
 
 @available(iOS 18.4, *)
@@ -921,6 +965,8 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
     private var isPrivateWindowOpen = false
     private var tabAdapters: [UUID: ExtensionTabAdapter] = [:]
     private let gapBridge: ExtensionGapBridge
+    /// The action popup / side panel sheet on screen, if any.
+    private weak var presentedPopup: UIViewController?
     fileprivate private(set) var allowsPrivate: Bool
 
     init(manager: WebExtensionManager) {
@@ -930,10 +976,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         let bridge = ExtensionGapBridge()
         let configuration = WKWebExtensionController.Configuration.default()
         let webViewConfiguration = configuration.webViewConfiguration ?? WKWebViewConfiguration()
-        webViewConfiguration.userContentController.addUserScript(PrisimExtensionGapShim.userScript)
-        webViewConfiguration.userContentController.addScriptMessageHandler(
-            bridge, contentWorld: .page, name: PrisimExtensionGapShim.handlerName
-        )
+        Self.installGapShim(bridge, on: webViewConfiguration.userContentController)
         configuration.webViewConfiguration = webViewConfiguration
         self.gapBridge = bridge
         self.controller = WKWebExtensionController(configuration: configuration)
@@ -941,6 +984,23 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         bridge.runtime = self
         controller.delegate = self
     }
+
+    private static func installGapShim(_ bridge: ExtensionGapBridge, on contentController: WKUserContentController) {
+        contentController.addUserScript(PrisimExtensionGapShim.userScript)
+        contentController.addScriptMessageHandler(bridge, contentWorld: .page, name: PrisimExtensionGapShim.handlerName)
+    }
+
+    /// See `WebExtensionManager.pageConfiguration(forHost:)`. The content controller is the tab's own: the one WebKit
+    /// hands out is shared with the extension's popup and background page, and tabs add handlers to theirs.
+    func pageConfiguration(forHost host: String) -> WKWebViewConfiguration? {
+        guard let configuration = context(forHost: host)?.context.webViewConfiguration else { return nil }
+        let contentController = WKUserContentController()
+        Self.installGapShim(gapBridge, on: contentController)
+        configuration.userContentController = contentController
+        return configuration
+    }
+
+    func optionsPageURL(id: String) -> URL? { contexts[id]?.optionsPageURL }
 
     // MARK: Loading
 
@@ -951,6 +1011,9 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
             return (existing.webExtension.displayName, existing.webExtension.version)
         }
         let baseURL = URL(fileURLWithPath: folder.path, isDirectory: true)
+        // Extensions installed by an older build may still have manifest keys that are rewritten now.
+        let report = await Task.detached(priority: .userInitiated) { ManifestSanitizer.sanitize(at: baseURL) }.value
+        manager?.logBackgroundNotes(report, name: item.name)
         let webExtension = try await WKWebExtension(resourceBaseURL: baseURL)
         // Toggled again while loading.
         if let existing = contexts[item.id] {
@@ -1069,7 +1132,8 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
         guard let path = (path ?? manager?.item(forID: id)?.sidePanelPath), !path.isEmpty else {
             throw Self.error("This extension has no side panel.")
         }
-        guard let configuration = context.webViewConfiguration else {
+        guard let configuration = context.webViewConfiguration,
+              WebExtensionManager.unlinkPageWithOtherDataStore(configuration) else {
             throw Self.error("The extension isn't loaded.")
         }
         guard let presenter = Self.topViewController() else {
@@ -1089,6 +1153,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
             sheet.prefersGrabberVisible = true
         }
         nav.presentationController?.delegate = popup
+        presentedPopup = nav
         presenter.present(nav, animated: true)
     }
 
@@ -1210,8 +1275,29 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
             completionHandler(nil, Self.error("No browser window is available."))
             return
         }
-        tabManager.addTab(url: configuration.url ?? URL(string: "about:blank"), isPrivate: false)
-        completionHandler(activeAdapter(), nil)
+        // Without an address the extension usually sets one next (`tabs.update`, see `ExtensionTabAdapter.loadURL`).
+        let url = configuration.url ?? URL(string: "about:blank")!
+        // The window the extension asked for, else the kind of the visible tab. Disappearing tabs are listed in the
+        // regular window, so only the visible tab tells them apart. Without access to Private Browsing, extension
+        // pages can't load in either kind (and the extension must not be handed such a tab): a regular tab.
+        let active = tabManager.activeTab
+        let requestedPrivate = (configuration.window as? ExtensionWindowAdapter)?.isPrivate ?? active.isPrivate
+        let isPrivate = allowsPrivate && requestedPrivate
+        let isDisappearing = allowsPrivate && !isPrivate && active.isDisappearing
+        guard configuration.shouldBeActive else {
+            let tab = tabManager.openTab(url: url, isPrivate: isPrivate, openedBy: nil, isDisappearing: isDisappearing,
+                                         inBackground: true)
+            completionHandler(adapter(for: tab), nil)
+            return
+        }
+        let tab = tabManager.addTab(url: url, isPrivate: isPrivate, isDisappearing: isDisappearing)
+        completionHandler(adapter(for: tab), nil)
+        // The popup (and the Settings sheet it was opened from) would otherwise stay on top of the new tab.
+        if let popup = presentedPopup, popup.presentingViewController != nil {
+            popup.dismiss(animated: true) {
+                NotificationCenter.default.post(name: .prisimExtensionPageDidOpen, object: nil)
+            }
+        }
     }
 
     func webExtensionController(
@@ -1276,6 +1362,7 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
             sheet.prefersGrabberVisible = true
         }
         nav.presentationController?.delegate = popup
+        presentedPopup = nav
         presenter.present(nav, animated: true)
         completionHandler(nil)
     }
@@ -1326,7 +1413,8 @@ final class WebExtensionRuntime: NSObject, WKWebExtensionControllerDelegate {
 
 // MARK: - Window / tab adapters
 
-/// The browser's single window of regular tabs (Private tabs aren't exposed to extensions).
+/// The browser's window of regular tabs, or its Private window. Private tabs (and Disappearing ones, which are listed
+/// in the regular window) are only exposed to extensions while "Allow Extensions in Private Mode" is on.
 @available(iOS 18.4, *)
 @MainActor
 final class ExtensionWindowAdapter: NSObject, WKWebExtensionWindow {
@@ -1389,7 +1477,7 @@ final class ExtensionTabAdapter: NSObject, WKWebExtensionTab {
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         guard let tab else { return completionHandler(WebExtensionRuntime.error("The tab was closed.")) }
-        tab.webView.load(URLRequest(url: url))
+        tab.loadFromExtension(url)
         completionHandler(nil)
     }
 
@@ -1483,12 +1571,248 @@ struct ManifestSanitizerReport: Sendable {
     var removedPermissions: [String] = []
     var sidePanelPath: String?
     var newTabOverridePath: String?
+    /// What happened to a service worker that uses `importScripts()` (diagnostics).
+    var backgroundNotes: [String] = []
+}
+
+/// The files a classic service worker loads with `importScripts()`. An event page has no `importScripts()`, so
+/// `ManifestSanitizer` lists those files ahead of the worker in `background.scripts` instead: they run in the same
+/// order and share the same global scope.
+enum ServiceWorkerImports {
+    struct Resolved {
+        /// Paths from the extension's root, in the order they run (a file's own imports come before it).
+        var files: [String] = []
+        /// Imports that aren't readable files of the extension (remote or missing).
+        var unresolved: [String] = []
+        /// Some call's argument isn't a plain string, so the file is only known while the worker runs.
+        var hasDynamicCall = false
+    }
+
+    /// Defines `importScripts()` in the event page. Listed first in `background.scripts`.
+    static let shimName = "prisim-import-scripts.js"
+
+    static func resolve(worker: String, root: URL) -> Resolved {
+        var result = Resolved()
+        guard let workerPath = path(worker, relativeTo: "") else { return result }
+        // `importScripts()` resolves against the worker's address, also inside an imported file.
+        let directory = workerPath.split(separator: "/").dropLast().joined(separator: "/")
+        var seen: Set<String> = [workerPath]
+
+        func visit(_ source: Data) {
+            let calls = scan(source)
+            if calls.isDynamic { result.hasDynamicCall = true }
+            for raw in calls.paths {
+                guard let file = path(raw, relativeTo: directory), !seen.contains(file) else {
+                    if path(raw, relativeTo: directory) == nil { result.unresolved.append(raw) }
+                    continue
+                }
+                seen.insert(file)
+                guard let data = contents(of: file, in: root) else {
+                    result.unresolved.append(raw)
+                    continue
+                }
+                visit(data)
+                result.files.append(file)
+            }
+        }
+        if let source = contents(of: workerPath, in: root) { visit(source) }
+        return result
+    }
+
+    /// Succeeds for the files that already ran and throws for any other, as a real worker does for a file it can't
+    /// load. Nil when the paths can't be encoded.
+    static func shimSource(worker: String, files: [String]) -> String? {
+        guard let workerPath = path(worker, relativeTo: ""),
+              let data = try? JSONSerialization.data(withJSONObject: ["worker": workerPath, "files": files],
+                                                     options: [.sortedKeys, .withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return """
+        // Added by Prisim: this extension's service worker runs as an event page, which has no importScripts().
+        // The files it imports are listed before it in manifest.json (the original is manifest.original.json).
+        (function () {
+          'use strict';
+          if (typeof self.importScripts === 'function') { return; }
+          var info = \(json);
+          var base = new URL(encodeURI('/' + info.worker), location.href);
+          self.importScripts = function () {
+            for (var i = 0; i < arguments.length; i++) {
+              var url = new URL(String(arguments[i]), base);
+              var path = url.pathname;
+              try { path = decodeURIComponent(path); } catch (e) {}
+              if (url.protocol === base.protocol && url.host === base.host && info.files.indexOf(path.slice(1)) >= 0) { continue; }
+              throw new DOMException("importScripts: '" + arguments[i] + "' could not be loaded.", 'NetworkError');
+            }
+          };
+        })();
+
+        """
+    }
+
+    /// `raw` as a path from the extension's root; nil when it's another origin's address.
+    private static func path(_ raw: String, relativeTo directory: String) -> String? {
+        let bare = String(raw.prefix { $0 != "?" && $0 != "#" })
+        let decoded = bare.removingPercentEncoding ?? bare
+        guard !decoded.isEmpty, !decoded.hasPrefix("//"), !decoded.contains(":"), !decoded.contains("\\") else { return nil }
+        var parts = decoded.hasPrefix("/") ? [] : directory.split(separator: "/").map(String.init)
+        for part in decoded.split(separator: "/").map(String.init) where part != "." {
+            // Like a URL, `..` never climbs above the root.
+            if part == ".." { _ = parts.popLast() } else { parts.append(part) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
+    }
+
+    private static func contents(of path: String, in root: URL) -> Data? {
+        let base = root.resolvingSymlinksInPath().path
+        let file = root.appendingPathComponent(path, isDirectory: false).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(base.hasSuffix("/") ? base : base + "/") else { return nil }
+        return try? Data(contentsOf: file)
+    }
+
+    /// Words after which a `/` starts a regular expression, not a division.
+    private static let wordsBeforeRegex: Set<String> = [
+        "return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "do", "else", "instanceof", "yield", "await",
+    ]
+
+    /// The string arguments of every `importScripts(...)` call, skipping comments, strings, templates and regular
+    /// expressions, so a commented-out call doesn't count.
+    static func scan(_ source: Data) -> (paths: [String], isDynamic: Bool) {
+        guard source.range(of: Data("importScripts".utf8)) != nil else { return ([], false) }
+        let bytes = [UInt8](source)
+        let count = bytes.count
+        var paths: [String] = []
+        var isDynamic = false
+
+        func at(_ i: Int) -> UInt8 { i < count ? bytes[i] : 0 }
+        func isWord(_ c: UInt8) -> Bool {
+            (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39)
+                || c == 0x5F || c == 0x24 || c >= 0x80
+        }
+        func isSpace(_ c: UInt8) -> Bool { c == 0x20 || (c >= 0x09 && c <= 0x0D) }
+        /// The index after a comment starting at `i`, or nil when there's none.
+        func afterComment(_ i: Int) -> Int? {
+            guard at(i) == 0x2F else { return nil }
+            var j = i + 2
+            if at(i + 1) == 0x2F {
+                while j < count, bytes[j] != 0x0A, bytes[j] != 0x0D { j += 1 }
+                return j
+            }
+            guard at(i + 1) == 0x2A else { return nil }
+            while j < count, !(bytes[j] == 0x2A && at(j + 1) == 0x2F) { j += 1 }
+            return min(count, j + 2)
+        }
+        func skipBlank(_ i: Int) -> Int {
+            var j = i
+            while j < count {
+                if isSpace(bytes[j]) { j += 1 } else if let next = afterComment(j) { j = next } else { break }
+            }
+            return j
+        }
+        /// The index after a quoted string starting at `i` (an unterminated one ends with its line).
+        func afterString(_ i: Int) -> Int {
+            var j = i + 1
+            while j < count, bytes[j] != bytes[i], bytes[j] != 0x0A { j += bytes[j] == 0x5C ? 2 : 1 }
+            return min(count, j + 1)
+        }
+        func afterRegex(_ i: Int) -> Int {
+            var j = i + 1
+            var inClass = false
+            while j < count, bytes[j] != 0x0A {
+                let c = bytes[j]
+                if c == 0x5C { j += 2; continue }
+                if c == 0x5B { inClass = true } else if c == 0x5D { inClass = false }
+                j += 1
+                if c == 0x2F, !inClass { break }
+            }
+            return min(count, j)
+        }
+        func readArguments(from start: Int) {
+            var j = skipBlank(start)
+            while j < count, bytes[j] != 0x29 {
+                let quote = bytes[j]
+                guard quote == 0x22 || quote == 0x27 || quote == 0x60 else { isDynamic = true; return }
+                var end = j + 1
+                while end < count, bytes[end] != quote {
+                    // An escape or `${...}`: not a plain path.
+                    if bytes[end] == 0x5C || (quote == 0x60 && bytes[end] == 0x24) { isDynamic = true; return }
+                    end += 1
+                }
+                let text = String(decoding: bytes[min(j + 1, end)..<end], as: UTF8.self)
+                j = skipBlank(end + 1)
+                guard at(j) == 0x2C || at(j) == 0x29 else { isDynamic = true; return }
+                paths.append(text)
+                if at(j) == 0x2C { j = skipBlank(j + 1) }
+            }
+        }
+
+        var i = 0
+        var regexAllowed = true
+        var previousWord = ""
+        var depth = 0
+        /// Brace depths at which a template's `${` was opened.
+        var templates: [Int] = []
+        /// Skips template text from `i`; stops after the closing backtick or a `${`.
+        func afterTemplateText(_ start: Int) -> Int {
+            var j = start
+            while j < count {
+                if bytes[j] == 0x5C { j += 2; continue }
+                if bytes[j] == 0x60 { regexAllowed = false; return j + 1 }
+                if bytes[j] == 0x24, at(j + 1) == 0x7B {
+                    templates.append(depth)
+                    regexAllowed = true
+                    return j + 2
+                }
+                j += 1
+            }
+            return count
+        }
+
+        while i < count {
+            let c = bytes[i]
+            if isSpace(c) { i += 1; continue }
+            if let next = afterComment(i) { i = next; continue }
+            if isWord(c) {
+                var end = i
+                while end < count, isWord(bytes[end]) { end += 1 }
+                let word = end - i <= 16 ? String(decoding: bytes[i..<end], as: UTF8.self) : ""
+                if word == "importScripts", previousWord != "function" {
+                    let next = skipBlank(end)
+                    if at(next) == 0x28 { readArguments(from: next + 1) }
+                }
+                regexAllowed = wordsBeforeRegex.contains(word)
+                previousWord = word
+                i = end
+                continue
+            }
+            previousWord = ""
+            switch c {
+            case 0x22, 0x27:
+                i = afterString(i)
+                regexAllowed = false
+            case 0x60:
+                i = afterTemplateText(i + 1)
+            case 0x2F where regexAllowed:
+                i = afterRegex(i)
+                regexAllowed = false
+            case 0x7D where templates.last == depth:
+                templates.removeLast()
+                i = afterTemplateText(i + 1)
+            default:
+                if c == 0x7B { depth += 1 } else if c == 0x7D { depth -= 1 }
+                regexAllowed = !(c == 0x29 || c == 0x5D || c == 0x7D)
+                i += 1
+            }
+        }
+        return (paths, isDynamic)
+    }
 }
 
 /// Rewrites `manifest.json` before `WKWebExtension` loads it, dropping keys WebKit on iOS rejects or can't honor:
 /// Chrome-only permissions, `side_panel` and `chrome_url_overrides`. Manifests that aren't plain JSON (comments,
-/// trailing commas) are left untouched so WebKit can report its own error.
+/// trailing commas) are left untouched so WebKit can report its own error. The manifest as shipped is kept next to it
+/// (`backupName`).
 enum ManifestSanitizer {
+    static let backupName = "manifest.original.json"
+
     static let unsupportedPermissions: Set<String> = [
         "browsingData", "bookmarks", "history", "downloads", "sidePanel", "tabGroups", "offscreen",
         "nativeMessaging", "contentSettings", "privacy", "management", "fontSettings", "sessions", "topSites",
@@ -1523,13 +1847,61 @@ enum ManifestSanitizer {
             report.newTabOverridePath = (overrides as? [String: Any])?["newtab"] as? String
             changed = true
         }
+        // A service worker background never starts in an app's web views (WebKit fails with "undefined is not an
+        // object" before running it), leaving the extension without a background. Run the same file as an event page.
+        if var background = json["background"] as? [String: Any],
+           let worker = background.removeValue(forKey: "service_worker") as? String {
+            if background["scripts"] == nil, background["page"] == nil {
+                // Module workers can't call `importScripts()`.
+                let isModule = background["type"] as? String == "module"
+                background["scripts"] = isModule ? [worker] : eventPageScripts(worker: worker, root: root, report: &report)
+            }
+            background.removeValue(forKey: "preferred_environment")
+            background["persistent"] = false
+            json["background"] = background
+            changed = true
+        }
 
         if changed,
            JSONSerialization.isValidJSONObject(json),
            let output = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+            let backup = root.appendingPathComponent(backupName, isDirectory: false)
+            if !FileManager.default.fileExists(atPath: backup.path) {
+                do {
+                    try data.write(to: backup, options: .atomic)
+                } catch {
+                    // Never replace the only copy; tried again on the extension's next load.
+                    report.backgroundNotes.append("manifest.json was left unchanged because it couldn't be backed up")
+                    return report
+                }
+            }
             try? output.write(to: url, options: .atomic)
         }
         return report
+    }
+
+    /// `background.scripts` standing in for a classic service worker, with the files it imports listed before it.
+    private static func eventPageScripts(worker: String, root: URL, report: inout ManifestSanitizerReport) -> [String] {
+        let imports = ServiceWorkerImports.resolve(worker: worker, root: root)
+        var scripts = [worker]
+        if !imports.files.isEmpty {
+            let shim = root.appendingPathComponent(ServiceWorkerImports.shimName, isDirectory: false)
+            if let source = ServiceWorkerImports.shimSource(worker: worker, files: imports.files),
+               (try? Data(source.utf8).write(to: shim, options: .atomic)) != nil {
+                scripts = [ServiceWorkerImports.shimName] + imports.files + [worker]
+                report.backgroundNotes.append("background loads \(imports.files.count) importScripts() file(s) ahead of the service worker")
+            } else {
+                report.backgroundNotes.append("importScripts() support couldn't be added; the background may not work")
+            }
+        }
+        if !imports.unresolved.isEmpty {
+            report.backgroundNotes.append("importScripts() names files that aren't in the extension, so the background may not work: "
+                + imports.unresolved.prefix(5).joined(separator: ", "))
+        }
+        if imports.hasDynamicCall {
+            report.backgroundNotes.append("importScripts() is called with a computed address, which isn't supported; parts of the background may not work")
+        }
+        return scripts
     }
 }
 

@@ -295,6 +295,15 @@ struct BrowserView: View {
     }
 
     @State private var bottomChromeHeight: CGFloat = 100
+    /// Bottom edge kept clear of the bar on pages with an obscured bottom edge (`PageEdgeLayout.obscuresBottom`). Stays
+    /// at the expanded bar's height while the bar is collapsed: following it re-laid out those pages mid-scroll.
+    @State private var obscuredChromeHeight: CGFloat = 100
+    /// Focus Mode's pending change of `obscuredChromeHeight`, waiting for scrolling to stop.
+    @State private var obscuredChromeTask: Task<Void, Never>?
+    /// Bumped by every request to open the Tab Switcher (see `showTabSwitcherAfterPreview`).
+    @State private var tabSwitcherRequest = 0
+    /// The Tabs button never waits longer than this for the page's preview.
+    private static let tabSwitcherPreviewTimeout: TimeInterval = 0.12
     @State private var topChromeHeight: CGFloat = 104
     /// Live offsets of a tab swipe (the address capsule dragged sideways, Safari iOS 26). They change on every frame
     /// of the drag, so they live in `TabSwipeState`, which only the sliding layers observe: this view (and the whole
@@ -451,7 +460,8 @@ struct BrowserView: View {
     private func webViews(topInset: CGFloat, leadingInset: CGFloat = 0,
                           bottomInset: CGFloat, trailingInset: CGFloat = 0,
                           extendUnderTopEdge: Bool = false,
-                          activeEdgeLayout: PageEdgeLayout = .edgeToEdge) -> some View {
+                          activeEdgeLayout: PageEdgeLayout = .edgeToEdge,
+                          obscuredBottomInset: CGFloat? = nil) -> some View {
         if tabManager.isSplitViewActive,
            let primary = tabManager.splitPrimaryTab, let secondary = tabManager.splitSecondaryTab {
             splitWebViews(primary: primary, secondary: secondary,
@@ -462,7 +472,8 @@ struct BrowserView: View {
             singleWebViews(topInset: topInset, leadingInset: leadingInset,
                            bottomInset: bottomInset, trailingInset: trailingInset,
                            extendUnderTopEdge: extendUnderTopEdge,
-                           activeEdgeLayout: activeEdgeLayout)
+                           activeEdgeLayout: activeEdgeLayout,
+                           obscuredBottomInset: obscuredBottomInset)
         }
     }
 
@@ -470,6 +481,7 @@ struct BrowserView: View {
                                   bottomInset: CGFloat, trailingInset: CGFloat = 0,
                                   extendUnderTopEdge: Bool = false,
                                   edgeLayout: PageEdgeLayout = .edgeToEdge,
+                                  obscuredBottomInset: CGFloat? = nil,
                                   onTouchDown: (() -> Void)? = nil) -> some View {
         WebViewContainer(
             webView: tab.webView,
@@ -480,6 +492,7 @@ struct BrowserView: View {
             extendUnderTopEdge: extendUnderTopEdge,
             obscureTop: edgeLayout.obscuresTop,
             obscureBottom: edgeLayout.obscuresBottom,
+            obscuredBottomInset: obscuredBottomInset,
             onPullToRefresh: { [weak tab] in
                 guard let tab else { return }
                 if tab.pageError != nil {
@@ -543,6 +556,7 @@ struct BrowserView: View {
                 guard tabManager.activeTabID != tab.id else { return }
                 DispatchQueue.main.async { focusSplitPane(pane) }
             }
+            WakingTabPreview(tab: tab).id(tab.id)
             // The SwiftUI overlays below are keyed by tab: Swap Panes then rebuilds them for the tab now in this slot
             // instead of reusing the other tab's (the Start Page kept the other slot's stale, much narrower layout).
             // The web view container is deliberately not keyed: two live containers for one `WKWebView` would keep
@@ -565,7 +579,8 @@ struct BrowserView: View {
                 topInset: topInset,
                 leadingInset: leadingInset,
                 bottomInset: bottomInset,
-                trailingInset: trailingInset
+                trailingInset: trailingInset,
+                onOpenSettings: { openSettings(.customization) }
             )
             .simultaneousGesture(TapGesture().onEnded { focusSplitPane(pane) })
             .id(tab.id)
@@ -592,7 +607,8 @@ struct BrowserView: View {
     private func singleWebViews(topInset: CGFloat, leadingInset: CGFloat = 0,
                                 bottomInset: CGFloat, trailingInset: CGFloat = 0,
                                 extendUnderTopEdge: Bool = false,
-                                activeEdgeLayout: PageEdgeLayout = .edgeToEdge) -> some View {
+                                activeEdgeLayout: PageEdgeLayout = .edgeToEdge,
+                                obscuredBottomInset: CGFloat? = nil) -> some View {
         let activeID = tabManager.activeTab.id
         return ZStack {
             ForEach(mountedTabs) { tab in
@@ -600,10 +616,12 @@ struct BrowserView: View {
                 webViewContainer(for: tab, topInset: topInset, leadingInset: leadingInset,
                                  bottomInset: bottomInset, trailingInset: trailingInset,
                                  extendUnderTopEdge: extendUnderTopEdge,
-                                 edgeLayout: tab.id == activeID ? activeEdgeLayout : .edgeToEdge)
+                                 edgeLayout: tab.id == activeID ? activeEdgeLayout : .edgeToEdge,
+                                 obscuredBottomInset: obscuredBottomInset)
                     .opacity(tab.id == activeID ? 1 : 0)
                     .allowsHitTesting(tab.id == activeID)
             }
+            WakingTabPreview(tab: tabManager.activeTab).id(tabManager.activeTab.id)
             // Offline / failed-load panel for the visible tab, edge-to-edge with inner safe-area insets.
             BrowserErrorPanelView(
                 tab: tabManager.activeTab,
@@ -622,7 +640,8 @@ struct BrowserView: View {
                 topInset: topInset,
                 leadingInset: leadingInset,
                 bottomInset: bottomInset,
-                trailingInset: trailingInset
+                trailingInset: trailingInset,
+                onOpenSettings: { openSettings(.customization) }
             )
         }
     }
@@ -770,7 +789,8 @@ struct BrowserView: View {
                     topInset: topInset,
                     leadingInset: leadingInset,
                     bottomInset: bottomInset,
-                    trailingInset: trailingInset
+                    trailingInset: trailingInset,
+                    onOpenSettings: { openSettings(.customization) }
                 )
             }
         )
@@ -812,7 +832,42 @@ struct BrowserView: View {
                .compactMap({ $0 }).first(where: { $0.id != tabManager.activeTabID }) {
             other.captureSnapshot()
         }
-        tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
+        showTabSwitcherAfterPreview()
+    }
+
+    /// Opens the Tab Switcher once the active page's preview is captured, or after a short timeout: a hung page answers
+    /// late or never, and the Tabs button must not feel dead meanwhile (its card then updates when the preview arrives).
+    private func showTabSwitcherAfterPreview() {
+        tabSwitcherRequest += 1
+        let request = tabSwitcherRequest
+        // Only the first of the two opens it: a late one must not reopen a switcher the user already closed.
+        let open = {
+            guard tabSwitcherRequest == request else { return }
+            tabSwitcherRequest += 1
+            showTabSwitcher = true
+        }
+        tabManager.activeTab.captureSnapshot { open() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.tabSwitcherPreviewTimeout) { open() }
+    }
+
+    /// Follows the bar's height for pages with an obscured bottom edge, except while it's collapsed. Focus Mode hides the
+    /// whole bar, so the page does get that space, once scrolling has stopped.
+    private func updateObscuredChromeHeight(_ height: CGFloat) {
+        obscuredChromeTask?.cancel()
+        obscuredChromeTask = nil
+        guard chromeCollapsed else {
+            if obscuredChromeHeight != height { obscuredChromeHeight = height }
+            return
+        }
+        guard chromeHiddenForFocus else { return }
+        obscuredChromeTask = Task { @MainActor in
+            while let scrollView = tabManager.activeTab.liveWebView?.scrollView,
+                  scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating {
+                guard (try? await Task.sleep(nanoseconds: 150_000_000)) != nil else { return }
+            }
+            guard !Task.isCancelled, chromeHiddenForFocus else { return }
+            obscuredChromeHeight = height
+        }
     }
 
     /// "Open Copied Link" banner, shown only while the address bar is focused (never floating during normal browsing).
@@ -837,6 +892,8 @@ struct BrowserView: View {
 
     /// Home Screen Quick Action. Open Copied Link reads the pasteboard here only, because the user chose it.
     private func performQuickAction(_ action: HomeScreenQuickAction) {
+        // On a cold launch this can run before the launch `.task` has started.
+        installTabConfigurator()
         showTabSwitcher = false
         switch action {
         case .newTab:
@@ -871,7 +928,7 @@ struct BrowserView: View {
         let active = tabManager.activeTab
         if BrowsingPrefs.openBookmarksInNewTab, !active.showsFavoritesPage, !active.urlString.isEmpty {
             if let archive {
-                tabManager.addTab(url: nil, isPrivate: active.isPrivate)
+                tabManager.addTab(url: nil, isPrivate: active.isPrivate, isDisappearing: active.isDisappearing)
                 tabManager.activeTab.openOfflineArchive(archive)
             } else if let url = URL(string: item.urlString) {
                 tabManager.openTab(url: url, isPrivate: active.isPrivate, openedBy: active)
@@ -1181,7 +1238,8 @@ struct BrowserView: View {
                                                bottomInset: bottomChromeHeight,
                                                trailingInset: trailing,
                                                extendUnderTopEdge: true,
-                                               activeEdgeLayout: edge),
+                                               activeEdgeLayout: edge,
+                                               obscuredBottomInset: max(obscuredChromeHeight, bottomChromeHeight)),
                                       proxy, topInset: top, bottomInset: bottomChromeHeight)
                         .clipShape(RoundedRectangle(cornerRadius: isTabSwiping ? Self.tabSwipeCornerRadius : 0,
                                                     style: .continuous))
@@ -1202,7 +1260,8 @@ struct BrowserView: View {
                     // the strip behind the clock takes its colour; a fixed bottom bar / full-height app stays above
                     // the floating bar, which floats over a matching strip. Normal scrolling pages get neither.
                     if !tabManager.isSplitViewActive, !isTabSwiping, edge.obscuresTop || edge.obscuresBottom {
-                        PageEdgeStrips(tab: tabManager.activeTab, topHeight: top, bottomHeight: bottomChromeHeight)
+                        PageEdgeStrips(tab: tabManager.activeTab, topHeight: top,
+                                       bottomHeight: max(obscuredChromeHeight, bottomChromeHeight))
                             .allowsHitTesting(false)
                             .ignoresSafeArea()
                     }
@@ -1253,7 +1312,9 @@ struct BrowserView: View {
                     // keep the page's viewport stable underneath instead of re-laying it out on every keystroke.
                     guard !barRaised, !isAddressBarFocused else { return }
                     // Focus Mode hides the whole bar, so the page gets the full height (a 0 height is real then).
-                    if h > 0 || chromeHiddenForFocus, abs(h - bottomChromeHeight) > 0.5 { bottomChromeHeight = h }
+                    guard h > 0 || chromeHiddenForFocus else { return }
+                    if abs(h - bottomChromeHeight) > 0.5 { bottomChromeHeight = h }
+                    updateObscuredChromeHeight(h)
                 }
             } else {
                 // Safari "Single Tab" layout: address bar on top, toolbar on the bottom.
@@ -1442,6 +1503,10 @@ struct BrowserView: View {
             }
             .overlay { appLockOverlay }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .prisimExtensionPageDidOpen)) { _ in
+            showBrowserSettings = false
+            showExtensions = false
+        }
         .sheet(isPresented: $showTaskManager) { taskManagerSheet }
         .onChange(of: aiEnabled) { enabled in
             // Turning Spark off closes the drawer and halts any in-flight run (its status pill is hidden too).
@@ -1582,6 +1647,8 @@ struct BrowserView: View {
             #if DEBUG || PRISIM_BENCH
             PerfBench.mark("first-frame")
             #endif
+            // Before anything below can suspend: a tab opened early must not load unfiltered.
+            installTabConfigurator()
             // Gap API bridge: extensions' `chrome.bookmarks` / `chrome.history` read Prisim's own stores.
             WebExtensionManager.shared.bookmarksManager = bookmarksManager
             WebExtensionManager.shared.historyManager = historyManager
@@ -1597,16 +1664,19 @@ struct BrowserView: View {
                 WebViewPrewarmer.prewarm()
             }
             // First launch: the one-time diagnostics alert, after the first frame (and after App Lock, if on).
+            // In its own task, so its delay never holds up the first page load.
             if !diagnosticsPromptShown {
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                presentDiagnosticsPromptIfNeeded()
-                #if DEBUG
-                // `-AGAnswerDiagnosticsPrompt share|off`: answers the alert after 4 s (no touch injection in simctl).
-                if let answer = UserDefaults.standard.string(forKey: "AGAnswerDiagnosticsPrompt"), showDiagnosticsPrompt {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    answerDiagnosticsPrompt(share: answer != "off")
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    presentDiagnosticsPromptIfNeeded()
+                    #if DEBUG
+                    // `-AGAnswerDiagnosticsPrompt share|off`: answers the alert after 4 s (no touch injection in simctl).
+                    if let answer = UserDefaults.standard.string(forKey: "AGAnswerDiagnosticsPrompt"), showDiagnosticsPrompt {
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        answerDiagnosticsPrompt(share: answer != "off")
+                    }
+                    #endif
                 }
-                #endif
             }
             // 24-hour auto-report (opt-in only): the report's subsystem snapshot comes from this view's managers.
             DiagnosticsManager.shared.healthProvider = { [tabManager, contentBlocker, userscriptManager, downloadManager] in
@@ -1641,11 +1711,6 @@ struct BrowserView: View {
                 WebsiteDarkMode.shared.clearPrivateOverrides()
                 downloadManager.purgePrivateDownloads()
                 biometricAuth.lock()
-            }
-            // Every tab created from now on is configured (callbacks + rules + userscripts) before its first request.
-            tabManager.tabConfigurator = { tab in
-                wire(tab)
-                contentBlocker.configure(tab, userscripts: userscriptManager.buildWKUserScripts())
             }
             wireTabCallbacks()
             let applyAll: () -> Void = {
@@ -1719,7 +1784,7 @@ struct BrowserView: View {
             // Launch argument `-AGOpenTabSwitcher YES` (used by scripts/build_and_verify.sh for screenshots).
             if UserDefaults.standard.bool(forKey: "AGOpenTabSwitcher") {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                tabManager.activeTab.captureSnapshot { showTabSwitcher = true }
+                showTabSwitcherAfterPreview()
             }
             // Launch arguments `-AGOpenAgentDrawer YES` / `-AGOpenSettingsTab <customization|ai|privacy|extensions>`
             // (used by scripts/build_and_verify.sh for screenshots).
@@ -2014,6 +2079,16 @@ struct BrowserView: View {
             }
         } else {
             StatusBarStyleStore.shared.style = effectiveChromeColorScheme == .dark ? .lightContent : .default
+        }
+    }
+
+    /// Every tab created from now on is configured (callbacks + rules + userscripts) before its first request, and
+    /// joins the tabs that reload once the filter lists are ready.
+    private func installTabConfigurator() {
+        guard tabManager.tabConfigurator == nil else { return }
+        tabManager.tabConfigurator = { tab in
+            wire(tab)
+            contentBlocker.configure(tab, userscripts: userscriptManager.buildWKUserScripts())
         }
     }
 
@@ -2640,7 +2715,7 @@ private struct TabSwipePreview: View {
                       liveWV.superview == nil || liveWV.superview?.tag == LiveTabSwipeWebView.containerTag,
                       !tab.showsFavoritesPage {
                 LiveTabSwipeWebView(webView: liveWV)
-            } else if let snapshot = tab.snapshot ?? diskImage {
+            } else if let snapshot = tab.snapshot ?? diskImage ?? tab.cachedCardThumbnail() {
                 Color(.systemBackground)
                 Image(uiImage: snapshot)
                     .resizable()
@@ -2659,6 +2734,40 @@ private struct TabSwipePreview: View {
             if !Task.isCancelled { diskImage = image }
         }
         .onDisappear { diskImage = nil }
+    }
+}
+
+/// The saved preview of a tab that is waking up, over its still-empty web view until the page has committed and painted
+/// (`BrowserTab.isAwaitingWakePaint`); otherwise a woken tab flashed blank. Laid out like `TabSwipePreview`, so a tab
+/// swipe hands over without a jump. Touches pass through.
+private struct WakingTabPreview: View {
+    @ObservedObject var tab: BrowserTab
+    @State private var diskImage: UIImage?
+
+    var body: some View {
+        ZStack {
+            if tab.isAwaitingWakePaint, !tab.showsFavoritesPage, tab.pageError == nil,
+               let image = tab.snapshot ?? diskImage ?? tab.cachedCardThumbnail() {
+                // The clear base takes the page's size; the image fills it from the top without affecting layout.
+                Color(.systemBackground)
+                    .overlay(alignment: .top) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    }
+                    .clipped()
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: tab.isAwaitingWakePaint)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: tab.isAwaitingWakePaint) {
+            // Private and Disappearing previews exist only in memory (`diskPreview` returns nil for them).
+            let image = tab.isAwaitingWakePaint ? await tab.diskPreview() : nil
+            if !Task.isCancelled, tab.isAwaitingWakePaint { diskImage = image }
+        }
+        .onChange(of: tab.isAwaitingWakePaint) { waking in
+            if !waking { diskImage = nil }
+        }
     }
 }
 
@@ -2691,12 +2800,6 @@ final class TabSwipeState: ObservableObject {
 struct TabSwipeSlide: ViewModifier {
     @ObservedObject var state: TabSwipeState
     func body(content: Content) -> some View { content.offset(x: state.offset) }
-}
-
-/// Slides the address capsule with a tab swipe (`TopBarView`), without re-evaluating the bar per frame.
-struct TabSwipeCapsuleOffset: ViewModifier {
-    @ObservedObject var state: TabSwipeState
-    func body(content: Content) -> some View { content.offset(x: state.capsuleOffset) }
 }
 
 /// The neighbouring tab's preview beside the sliding page; nothing while no swipe is in progress.
@@ -2781,7 +2884,7 @@ private struct DiagnosticsAndUpdateAlerts: ViewModifier {
             }
             .alert(
                 updatePrompt?.title ?? "Update Available",
-                isPresented: Binding(get: { updatePrompt != nil }, set: { if !$0 { updatePrompt != nil } }),
+                isPresented: Binding(get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }),
                 presenting: updatePrompt
             ) { _ in
                 Button("Update Now") { respond(.updateNow) }

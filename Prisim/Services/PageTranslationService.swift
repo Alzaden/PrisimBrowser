@@ -496,19 +496,33 @@ enum AIPrivacyGate {
     }
 }
 
+/// The one receiver of translation messages, for every tab. A pop-up shares its opener's content controller, so a
+/// handler per tab replaced the opener's (its translation then hung); messages go to the tab that owns the web view
+/// they came from instead. Holds no tab.
+@MainActor
+final class PageTranslationMessageHandler: NSObject, WKScriptMessageHandler {
+    static let shared = PageTranslationMessageHandler()
+    /// Controllers that already have the handler. It's never taken off again: other tabs may share the controller.
+    private let controllers = NSHashTable<WKUserContentController>.weakObjects()
+
+    func install(on controller: WKUserContentController) {
+        guard !controllers.contains(controller) else { return }
+        controllers.add(controller)
+        // Adding a name twice raises an exception.
+        controller.removeScriptMessageHandler(forName: PageTranslationBridge.handlerName, contentWorld: PageTranslationBridge.world)
+        controller.add(self, contentWorld: PageTranslationBridge.world, name: PageTranslationBridge.handlerName)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == PageTranslationBridge.handlerName else { return }
+        BrowserTabRegistry.tab(for: message.webView)?.handleTranslationScriptMessage(message.body)
+    }
+}
+
 /// Isolated `WKContentWorld` DOM walker, `MutationObserver`, session cache, and `NLLanguageRecognizer` helper.
 enum PageTranslationBridge {
     static let world = WKContentWorld.world(name: "PageTranslator")
     static let handlerName = "prisimPageTranslator"
-
-    /// Weak wrapper so `WKUserContentController` never retains `BrowserTab`.
-    final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-        weak var target: WKScriptMessageHandler?
-        init(target: WKScriptMessageHandler) { self.target = target }
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            target?.userContentController(userContentController, didReceive: message)
-        }
-    }
 
     static let targetLanguageKey = "ag_translateTargetLanguage"
     static let defaultTargetLanguageCode = "en"

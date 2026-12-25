@@ -7,10 +7,10 @@ set -euo pipefail
 
 ROOT_DIR="/Users/fares/AGBrowser"
 BACKUP_ROOT="$ROOT_DIR/build/ipa_backups"
+DSYM_ROOT="$ROOT_DIR/build/dsyms"
 PLACEHOLDER="<YOUR-PRISIM-FREE-AI-TOKEN>"
 TOKEN_REL="Prisim/Services/AgentTakeoverController.swift"
-REF_IPA_PRIMARY="$ROOT_DIR/build/release-1.0.4.1/Prisim-v1.0.4.1-Liquid-Glass.ipa"
-REF_IPA_FALLBACK="$ROOT_DIR/build/release-1.0.4/Prisim-v1.0.4-Liquid-Glass.ipa"
+REF_IPA_NAME="Prism Development (LiquidGlass).ipa"
 
 SKIP_BACKUP=0
 PATCHED_FILES=()
@@ -29,8 +29,8 @@ Options:
 
 Environment:
   PRISIM_FREE_AI_TOKEN   Optional live 48-hex token override (never logged).
-                         If unset, extracts silently from build/release-1.0.4.1/
-                         (fallback build/release-1.0.4/).
+                         If unset, extracts silently from the newest dev IPA in
+                         build/ipa_backups/<timestamp>/ that contains it.
 EOF
 }
 
@@ -84,31 +84,46 @@ get_live_token_to_env() {
     fi
     return 0
   fi
-  local ref_ipa=""
-  if [[ -f "$REF_IPA_PRIMARY" ]]; then
-    ref_ipa="$REF_IPA_PRIMARY"
-  elif [[ -f "$REF_IPA_FALLBACK" ]]; then
-    ref_ipa="$REF_IPA_FALLBACK"
-  else
-    echo "ERROR: No reference IPA found and PRISIM_FREE_AI_TOKEN is unset." >&2
-    exit 1
-  fi
-  PRISIM_FREE_AI_TOKEN="$(python3 - "$ref_ipa" <<'PY'
-import re, sys, zipfile
-ipa = sys.argv[1]
-with zipfile.ZipFile(ipa, "r") as zf:
-    data = zf.read("Payload/Prisim.app/Prisim")
-needle = b"ai.prisimbrowser.online"
-idx = data.find(needle)
-if idx == -1:
-    sys.exit("ERROR: ai.prisimbrowser.online not found in reference IPA")
-window = data[max(0, idx - 256): idx + len(needle) + 256]
-m = re.search(rb"\b([0-9a-f]{48})\b", window)
-if not m:
-    sys.exit("ERROR: Could not locate 48-hex token near endpoint in reference IPA")
-sys.stdout.write(m.group(1).decode("ascii"))
+  # Newest backup first. Only file names and match counts are ever reported (stderr), never the token.
+  PRISIM_FREE_AI_TOKEN="$(python3 - "$BACKUP_ROOT" "$REF_IPA_NAME" <<'PY'
+import pathlib, re, sys, zipfile
+root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+NEEDLE = b"ai.prisimbrowser.online"
+WINDOW = 1024
+TOKEN = re.compile(rb"(?<![0-9A-Za-z])[0-9a-f]{48}(?![0-9A-Za-z])")
+ipas = sorted(root.glob("*/" + name), key=lambda p: p.parent.name, reverse=True)
+if not ipas:
+    sys.exit(f"ERROR: No reference IPA in {root} and PRISIM_FREE_AI_TOKEN is unset.")
+for ipa in ipas:
+    label = ipa.parent.name
+    try:
+        with zipfile.ZipFile(ipa) as zf:
+            data = zf.read("Payload/Prisim.app/Prisim")
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        print(f"Skipping backup {label}: {type(error).__name__}", file=sys.stderr)
+        continue
+    # Keyed by offset: overlapping windows around several endpoint strings must not count one token twice.
+    found = {}
+    for hit in re.finditer(re.escape(NEEDLE), data):
+        start = max(0, hit.start() - WINDOW)
+        for m in TOKEN.finditer(data, start, hit.end() + WINDOW):
+            found[m.start()] = m.group(0)
+    if not found:
+        # E.g. a build made from the sanitized source: an older backup may still have it.
+        print(f"Skipping backup {label}: no token near the endpoint", file=sys.stderr)
+        continue
+    if len(found) != 1:
+        sys.exit(f"ERROR: Expected exactly 1 token candidate near the endpoint in backup {label}, found {len(found)}")
+    sys.stdout.write(next(iter(found.values())).decode("ascii"))
+    break
+else:
+    sys.exit("ERROR: No backup IPA contains the token; set PRISIM_FREE_AI_TOKEN.")
 PY
 )"
+  if [[ ! "$PRISIM_FREE_AI_TOKEN" =~ ^[0-9a-f]{48}$ ]]; then
+    echo "ERROR: Token lookup returned an unexpected format." >&2
+    exit 1
+  fi
   export PRISIM_FREE_AI_TOKEN
 }
 
@@ -146,6 +161,37 @@ backup_ipa() {
   echo "Backed up $(basename "$src") -> $BACKUP_ROOT/$stamp/"
 }
 
+# Keeps the build's .dSYM (for symbolicating crash logs of the stripped app). xcodebuild writes it from the unstripped
+# binary, then strips the app. Fails before the old IPA is replaced if the dSYM is missing, belongs to another build or
+# contains the live token.
+save_dsym() {
+  local app="$1"
+  local dsym="$2"
+  local dest="$3"
+  local binary="$app/Prisim"
+  local app_uuid dsym_uuid
+  if [[ ! -d "$dsym" ]]; then
+    echo "ERROR: Missing dSYM at $dsym." >&2
+    exit 1
+  fi
+  app_uuid="$(xcrun dwarfdump --uuid "$binary" | awk '{print $2}' | sort)"
+  dsym_uuid="$(xcrun dwarfdump --uuid "$dsym" | awk '{print $2}' | sort)"
+  if [[ -z "$app_uuid" || "$app_uuid" != "$dsym_uuid" ]]; then
+    echo "ERROR: dSYM UUID doesn't match the app binary." >&2
+    exit 1
+  fi
+  python3 - "$dsym" <<'PY'
+import os, pathlib, sys
+token = os.environ.get("PRISIM_FREE_AI_TOKEN", "").encode("ascii")
+if token and any(token in p.read_bytes() for p in pathlib.Path(sys.argv[1]).rglob("*") if p.is_file()):
+    sys.exit("ERROR: The dSYM contains the live token; not saving it.")
+PY
+  mkdir -p "$dest"
+  rm -rf "$dest/Prisim.app.dSYM"
+  cp -R "$dsym" "$dest/"
+  echo "Saved dSYM -> $dest/ (stripped app binary: $(stat -f %z "$binary") bytes)"
+}
+
 build_one() {
   local workdir="$ROOT_DIR"
   local out_ipa="$HOME/Desktop/Prism Development (LiquidGlass).ipa"
@@ -169,6 +215,10 @@ build_one() {
     CODE_SIGN_IDENTITY="" \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGNING_ALLOWED=NO \
+    DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
+    DEPLOYMENT_POSTPROCESSING=YES \
+    STRIP_INSTALLED_PRODUCT=YES \
+    STRIP_STYLE=non-global \
     build > "/tmp/prisim-build-glass-$$.log" 2>&1 || {
       echo "ERROR: xcodebuild failed for liquid-glass. Tail of /tmp/prisim-build-glass-$$.log:" >&2
       tail -n 60 "/tmp/prisim-build-glass-$$.log" >&2
@@ -180,6 +230,8 @@ build_one() {
     echo "ERROR: Missing built app at $app_path" >&2
     exit 1
   fi
+
+  save_dsym "$app_path" "$app_path.dSYM" "$DSYM_ROOT/$STAMP"
 
   cp -R "$app_path" "$stage/Payload/"
   rm -f "$out_ipa"

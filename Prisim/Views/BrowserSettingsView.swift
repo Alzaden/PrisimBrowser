@@ -1908,8 +1908,8 @@ struct BrowserSettingsView: View {
             Text("History")
         } footer: {
             Text(historyRetentionDays == 0
-                 ? "History is kept until you delete it. To forget a single site, use \"Forget in History\" in the page menu."
-                 : "Visits older than \(HistoryRetention(rawValue: historyRetentionDays)?.title.lowercased() ?? "the chosen period") are deleted automatically. Single sites can also be forgotten from the page menu.")
+                 ? "Prisim keeps your \(HistoryManager.maxEntries) most recent visits. Older ones are removed automatically. To forget a single site, use \"Forget in History\" in the page menu."
+                 : "Visits older than \(HistoryRetention(rawValue: historyRetentionDays)?.title.lowercased() ?? "the chosen period") are deleted automatically, and only the \(HistoryManager.maxEntries) most recent are kept. Single sites can also be forgotten from the page menu.")
         }
 
         Section {

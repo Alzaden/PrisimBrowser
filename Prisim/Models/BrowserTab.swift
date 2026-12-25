@@ -87,7 +87,9 @@ struct PageEdgeLayout: Equatable {
     var topBarColor: UIColor?
     /// Opaque colour of a full-width fixed bottom bar touching the bottom edge.
     var bottomBarColor: UIColor?
-    /// Keep the header below the status bar (top obscured inset).
+    /// Keep the header below the status bar (top obscured inset). Always set together with `obscuresBottom`: with only
+    /// the bottom obscured, the shortened layout viewport still starts below the status bar, so its last ~62 pt (a
+    /// bottom bar or input box) end up under the floating bar.
     var obscuresTop = false
     /// Keep bottom-fixed UI / a full-height app above the floating bottom bar (bottom obscured inset).
     var obscuresBottom = false
@@ -269,6 +271,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var storedConfiguration: WKWebViewConfiguration?
     private let disappearingDataStore: WKWebsiteDataStore?
 
+    /// Host of the extension whose pages (`webkit-extension://<host>/...`) this tab's configuration was made for; nil
+    /// for an ordinary tab. WebKit cancels extension pages in any other web view, and web pages in this one, so the
+    /// web view is swapped when the tab moves between the two (`adoptConfiguration(for:)`).
+    private(set) var extensionPageHost: String?
+    /// Set once the user closed the tab: nothing may load in it any more.
+    private var isClosed = false
+
     var hasWebConfiguration: Bool { storedConfiguration != nil }
     var webViewConfiguration: WKWebViewConfiguration {
         if let storedConfiguration { return storedConfiguration }
@@ -389,17 +398,19 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     /// The page's sampled background; fills side safe-area strips (status column, landscape notch) beside the page.
     @Published var pageBackgroundColor: UIColor?
     /// iOS 26+, bottom-bar layout: Safari-style top / bottom edge treatment for the current document (see
-    /// `PageEdgeLayout`). Sampled on `didFinish` plus one settle pass; reset on every committed document.
+    /// `PageEdgeLayout`). Sampled on `didFinish` plus a few settle passes. Reset when another site commits; a document
+    /// of the same site keeps the previous one until its own first sample, so the insets don't collapse and come back.
     @Published var pageEdgeLayout: PageEdgeLayout = .edgeToEdge
-    /// Colour for the solid status-bar strip; nil on normal scrolling pages (seamless edge-to-edge).
-    var topEdgeBarColor: UIColor? { pageEdgeLayout.obscuresTop ? pageEdgeLayout.topBarColor : nil }
-    var bottomEdgeBarColor: UIColor? { pageEdgeLayout.bottomBarColor }
-    var usesObscuredTopInset: Bool { pageEdgeLayout.obscuresTop }
-    var usesObscuredBottomInset: Bool { pageEdgeLayout.obscuresBottom }
+    /// True while `pageEdgeLayout` still belongs to the same site's previous document.
+    private var edgeLayoutCarriedOver = false
+    /// `edgeSettleGeneration` that already has a re-check waiting for scrolling to stop.
+    private var edgeScrollRecheckGeneration: UInt64?
     /// Bumped when a new document commits: drops edge samples (and the settle pass) taken from the previous one.
     private var edgeSampleToken: UInt64 = 0
-    /// Last captured page preview, shown in the tab overview. May be dropped on a memory warning (regular tabs
-    /// reload it from disk, see `diskPreview()`).
+    private var edgeSettleGeneration: UInt64 = 0
+    /// Last captured page preview, shown in the tab overview. Regular tabs drop it beyond the most recent few
+    /// (`TabSessionStore.recentPreviewLimit`) and on a memory warning, then read it back from disk (`cardThumbnail`,
+    /// `diskPreview()`).
     @Published var snapshot: UIImage?
     private var previewRead: Task<UIImage?, Never>?
     private var missingVersion: Int?
@@ -420,36 +431,34 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         if image == nil { missingVersion = version }
         return image
     }
-    private var thumbnailRead: Task<UIImage?, Never>?
 
-    /// The Tab Switcher card's thumbnail when the full preview isn't in memory (restored tab, or dropped on a memory
-    /// warning), already decoded: lets a card draw its page on its first frame instead of popping in after a disk read.
-    var cachedCardThumbnail: UIImage? {
+    /// The Tab Switcher card's thumbnail when the full preview isn't in memory (restored tab, or dropped by the preview
+    /// cap or a memory warning), already decoded: lets a card draw its page on its first frame instead of popping in
+    /// after a disk read. nil when the cached one is smaller than `maxPixelSize`.
+    func cachedCardThumbnail(maxPixelSize: CGFloat = 0) -> UIImage? {
         guard !isPrivate, !isDisappearing else { return nil }
-        return TabCardThumbnailCache.image(for: id, version: snapshotVersion)
+        return TabCardThumbnailCache.image(for: id, version: snapshotVersion, maxPixelSize: maxPixelSize)
     }
 
-    /// Reads (off the main thread) a small, decoded card thumbnail of the saved preview and keeps it in the bounded
-    /// `TabCardThumbnailCache`. Private and Disappearing tabs never have one (their previews are never on disk).
-    func loadCardThumbnail() async -> UIImage? {
+    /// `cachedCardThumbnail`, else the saved preview read from disk, downsampled to `maxPixelSize` (longest side).
+    func cardThumbnail(maxPixelSize: CGFloat) async -> UIImage? {
         guard !isPrivate, !isDisappearing, snapshot == nil, missingVersion != snapshotVersion else { return nil }
-        if let cached = cachedCardThumbnail { return cached }
-        if let thumbnailRead { return await thumbnailRead.value }
+        if let cached = cachedCardThumbnail(maxPixelSize: maxPixelSize) { return cached }
         let version = snapshotVersion
-        let read = Task { [id] in
-            await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
-                TabSessionStore.loadCardThumbnails(for: [id]) { continuation.resume(returning: $0[id]) }
+        let image = await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+            TabSessionStore.loadCardThumbnails(for: [id], maxPixelSize: maxPixelSize) { [id] in
+                continuation.resume(returning: $0[id])
             }
         }
-        thumbnailRead = read
-        let image = await read.value
-        thumbnailRead = nil
-        if let image, !isDisappearing, !isPrivate {
-            TabCardThumbnailCache.store(image, for: id, version: version)
-        } else if image == nil {
+        guard let image else {
             missingVersion = version
+            return nil
         }
-        return version == snapshotVersion ? image : nil
+        // Not for a tab closed meanwhile (its cache entry is already evicted) or captured again.
+        if version == snapshotVersion, tabManager?.tabs.contains(where: { $0 === self }) == true {
+            TabCardThumbnailCache.store(image, for: id, version: version, maxPixelSize: maxPixelSize)
+        }
+        return image
     }
 
     /// Bumped by `captureSnapshot` for every new preview (not when one is restored, dropped or reloaded), so
@@ -495,6 +504,36 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var savedInteractionStateVersion = 0
     /// A restored tab whose interaction state is on disk (`TabSessionStore`), read lazily when the tab wakes.
     var hasPersistedInteractionState = false
+    /// Bumped when the live web view's history probably changed (address, title, a navigation), so
+    /// `TabSessionStore` reads `interactionState` (a synchronous serialization on the main thread) only then.
+    private(set) var liveInteractionStateVersion = 0
+    private func noteInteractionStateChanged() { liveInteractionStateVersion &+= 1 }
+    /// True from waking a sleeping tab until its page is on screen: `BrowserView` keeps the saved preview over the
+    /// still-empty web view meanwhile.
+    @Published private(set) var isAwaitingWakePaint = false
+    private var wakePreviewGeneration: UInt64 = 0
+    /// A page that never commits doesn't stay hidden behind its old preview for longer than this.
+    private static let wakePreviewTimeout: TimeInterval = 10
+
+    private func beginWakePreview() {
+        wakePreviewGeneration &+= 1
+        if !isAwaitingWakePaint { isAwaitingWakePaint = true }
+        endWakePreview(after: Self.wakePreviewTimeout)
+    }
+
+    /// `delay`: WebKit paints the first frame shortly after the commit.
+    private func endWakePreview(after delay: TimeInterval = 0) {
+        guard isAwaitingWakePaint else { return }
+        guard delay > 0 else {
+            isAwaitingWakePaint = false
+            return
+        }
+        let generation = wakePreviewGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.wakePreviewGeneration == generation else { return }
+            self.endWakePreview()
+        }
+    }
     /// True while this background tab's media is suspended by `suspendMediaInBackground`.
     private var mediaSuspended = false
     /// True while that replayed load is in flight: if it turns out to be a download, it is dropped, not re-downloaded.
@@ -524,6 +563,14 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     /// When the app itself (address bar, bookmarks, fallbacks) last started a load.
     private var appLoadAt: CFTimeInterval = 0
     private var loadGeneration: UInt64 = 0
+    /// Whether the main-frame navigation being loaded starts at the top of its page: false for back / forward and for
+    /// reloading a scrolled page, where WebKit puts the old scroll position back. See `beginFreshPageTopAlignment`.
+    private var nextCommitStartsAtTop = true
+    /// Set while a woken tab's saved state (which has its own scroll position) is loading.
+    private var isRestoringScrollPosition = false
+    /// Watches a freshly committed page for a scroll to offset 0; nil the rest of the time, so scrolling costs nothing.
+    private var freshPageTopObservation: NSKeyValueObservation?
+    private var freshPageCommittedAt: CFTimeInterval = 0
     /// Whether this is the tab currently shown on screen (maintained by `BrowserTabManager`).
     var isFrontmost: Bool = false {
         didSet {
@@ -595,6 +642,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         isDisappearing: Bool = false,
         deferInitialLoad: Bool = false,
         popupConfiguration: WKWebViewConfiguration? = nil,
+        popupExtensionHost: String? = nil,
         id: UUID = UUID(),
         deferConfiguration: Bool = false
     ) {
@@ -606,6 +654,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             : nil
 
         storedConfiguration = popupConfiguration
+        extensionPageHost = popupConfiguration == nil ? nil : popupExtensionHost
         if !deferConfiguration && popupConfiguration == nil {
             storedConfiguration = Self.makeConfiguration(isPrivate: isPrivate, isDisappearing: isDisappearing, dedicatedStore: disappearingDataStore)
         }
@@ -655,12 +704,54 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         privateDataStore = nil
     }
 
+    /// Makes sure the tab's web view can show `url`: an extension's own page needs a web view built from that
+    /// extension's configuration, everything else an ordinary one. Drops the current web view (and its back/forward
+    /// list, which belongs to the other kind) when they differ.
+    private func adoptConfiguration(for url: URL) {
+        let host = url.scheme?.lowercased() == Self.webExtensionScheme ? url.host?.lowercased() : nil
+        guard host != extensionPageHost else { return }
+        let configuration: WKWebViewConfiguration
+        if let host {
+            // Extension not loaded (disabled, or an address from an earlier launch): the load fails like in WebKit.
+            guard #available(iOS 18.4, *), !(isPrivate || isDisappearing) || WebExtensionManager.allowsPrivateAccess,
+                  let extensionConfiguration = WebExtensionManager.shared.pageConfiguration(forHost: host) else { return }
+            if isPrivate || isDisappearing {
+                extensionConfiguration.websiteDataStore = webViewConfiguration.websiteDataStore
+            }
+            guard WebExtensionManager.unlinkPageWithOtherDataStore(extensionConfiguration) else { return }
+            configuration = extensionConfiguration
+        } else {
+            configuration = Self.makeConfiguration(
+                isPrivate: isPrivate, isDisappearing: isDisappearing, dedicatedStore: disappearingDataStore
+            )
+        }
+        let hadWebView = loadedWebView != nil
+        if let old = loadedWebView { tearDownWebView(old) }
+        savedInteractionState = nil
+        hasPersistedInteractionState = false
+        extensionPageHost = host
+        storedConfiguration = configuration
+        // An ordinary configuration needs its content rules and scripts before the first request.
+        tabManager?.tabConfigurator?(self)
+        // Views host `tab.webView` per tab without observing each tab; have them pick up the new instance.
+        if hadWebView { tabManager?.objectWillChange.send() }
+    }
+
+    /// `tabs.update({url})` from an extension.
+    func loadFromExtension(_ url: URL) {
+        pendingInitialURL = nil
+        isReplayingSavedAddress = false
+        isSleeping = false
+        appLoad(url)
+    }
+
     /// Starts the deferred initial navigation (no-op if already started or the user navigated elsewhere).
     func startInitialLoadIfNeeded() {
         guard let url = pendingInitialURL else { return }
         pendingInitialURL = nil
         let replaying = replaysSavedAddress
         replaysSavedAddress = false
+        adoptConfiguration(for: url)
         if webView.url == nil && !webView.isLoading {
             isReplayingSavedAddress = replaying
             if restoreInteractionState(for: url) { return }
@@ -685,8 +776,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         guard let state else { return false }
         if showsFavoritesPage { showsFavoritesPage = false }
         appLoadAt = CACurrentMediaTime()
+        isRestoringScrollPosition = true
         webView.interactionState = state
         let restored = webView.backForwardList.currentItem != nil || webView.isLoading || webView.url != nil
+        if !restored { isRestoringScrollPosition = false }
         if restored {
             DiagnosticsManager.shared.record("Tab woke from saved interaction state", category: "Tabs")
         }
@@ -730,6 +823,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.noteInteractionStateChanged()
                     let t = wv.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let newTitle = t.isEmpty ? (wv.url?.host ?? (self.isPrivate ? "Private Tab" : "New Tab")) : t
                     if self.title != newTitle { self.title = newTitle }
@@ -743,6 +837,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.noteInteractionStateChanged()
                     // A URL that turned out to be a download never becomes the tab's address (or saved session).
                     if let current = wv.url, !self.isDownloadOnly(current), current.absoluteString != self.urlString {
                         let newURLString = current.absoluteString
@@ -754,6 +849,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                             if self.userOptedOutOfAutoTranslateURL != newURLString {
                                 self.userOptedOutOfAutoTranslateURL = nil
                             }
+                            // In-page route change: the new screen may have other edge bars.
+                            if self.isFrontmost { self.schedulePageEdgeSettlePasses() }
                             Task { @MainActor [weak self, weak wv] in
                                 try? await Task.sleep(nanoseconds: 350_000_000)
                                 guard let self, let wv,
@@ -780,6 +877,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             webView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.noteInteractionStateChanged()
                     let value = wv.canGoBack
                     if self.canGoBack != value { self.canGoBack = value }
                 }
@@ -787,6 +885,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             webView.observe(\.canGoForward, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.noteInteractionStateChanged()
                     let value = wv.canGoForward
                     if self.canGoForward != value { self.canGoForward = value }
                 }
@@ -858,16 +957,33 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Loads `url` right away when possible, or seeds Google's `PREF=f6=400` dark-theme cookie once per session/store first.
     private func loadPage(_ url: URL) {
+        guard !isClosed else { return }
+        adoptConfiguration(for: url)
         if showsFavoritesPage { showsFavoritesPage = false }
         loadGeneration &+= 1
         let generation = loadGeneration
         let store = webViewConfiguration.websiteDataStore
         if GoogleDarkTheme.prepareIfNeeded(for: url, store: store, isPrivate: isPrivate, completion: { [weak self] in
             guard let self, self.loadGeneration == generation, !self.isSleeping else { return }
+            self.isRestoringScrollPosition = false
             self.webView.load(URLRequest(url: url))
         }) {
+            // Replaces a restore still in flight (WebKit doesn't always report that one as cancelled).
+            isRestoringScrollPosition = false
             webView.load(URLRequest(url: url))
         }
+    }
+
+    /// Shows a saved `.webarchive` (`openOfflineArchive`). Like `loadPage`, it swaps an extension page's web view for an
+    /// ordinary one first (WebKit cancels anything else in it) and supersedes a load still waiting for its cookie.
+    func loadOfflineArchive(_ data: Data, fileURL: URL) {
+        guard !isClosed else { return }
+        appLoadAt = CACurrentMediaTime()
+        adoptConfiguration(for: fileURL)
+        if showsFavoritesPage { showsFavoritesPage = false }
+        loadGeneration &+= 1
+        isRestoringScrollPosition = false
+        webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: fileURL)
     }
 
     /// HTTPS-Only fallback: load the page over plain HTTP after the user confirmed it.
@@ -988,6 +1104,26 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
                     }
                 }
             }
+        }
+    }
+
+    /// Longest side, in pixels, of an older Private tab's preview (see `compactPrivatePreview`).
+    private static let compactPreviewPixels: CGFloat = 600
+
+    /// Private previews are never written to disk, so an older one can't be dropped and read back like a regular tab's:
+    /// it's shrunk in memory instead. `snapshotVersion` stays: this isn't a new capture.
+    func compactPrivatePreview() {
+        guard isPrivate, !isFrontmost, let full = snapshot else { return }
+        let longest = max(full.size.width, full.size.height)
+        guard longest * full.scale > Self.compactPreviewPixels + 1 else { return }
+        let width = (full.size.width * Self.compactPreviewPixels / longest).rounded()
+        Task { @MainActor [weak self] in
+            let small = await Task.detached(priority: .utility) {
+                Self.downscaledSnapshot(full, width: width, scale: 1)
+            }.value
+            // Not for a tab that's back on screen or was captured again meanwhile.
+            guard let self, !self.isFrontmost, self.snapshot === full else { return }
+            self.snapshot = small
         }
     }
 
@@ -1298,7 +1434,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    fileprivate func handleTranslationScriptMessage(_ body: Any) {
+    /// A `PageTranslationMessageHandler` message from this tab's own web view.
+    func handleTranslationScriptMessage(_ body: Any) {
         guard !AIPrivacyGate.blocksAI(isPrivate: isPrivate) else { return }
         guard let dict = body as? [String: Any],
               let type = dict["type"] as? String,
@@ -1434,13 +1571,6 @@ struct MediaDownloadOffer: Identifiable, Equatable {
     var isStarted = false
 }
 
-extension BrowserTab: WKScriptMessageHandler {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == PageTranslationBridge.handlerName else { return }
-        handleTranslationScriptMessage(message.body)
-    }
-}
-
 extension BrowserTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         navigationInFlight = true
@@ -1456,9 +1586,11 @@ extension BrowserTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         navigationInFlight = false
+        noteInteractionStateChanged()
         // Finish the loading bar right away (WebKit's own isLoading / estimatedProgress KVO can trail didFinish).
         progressState.update(1, force: true)
         pageFinishedAt = CACurrentMediaTime()
+        settleFreshPageTopAlignment(webView)
         // A page whose own scripts rewrote the root style gets the zoom back once it has settled.
         if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
         if let url = webView.url?.absoluteString {
@@ -1470,7 +1602,7 @@ extension BrowserTab: WKNavigationDelegate {
         #endif
         if isFrontmost, needsPageBackgroundSampling {
             syncPageBackgroundColor(webView)
-            schedulePageEdgeSettlePass()
+            schedulePageEdgeSettlePasses()
         }
         detectPageLanguageIfNeeded(webView)
         if SponsorBlock.isEnabled { SponsorBlock.refresh(in: self) }
@@ -1485,18 +1617,58 @@ extension BrowserTab: WKNavigationDelegate {
 
     func resetPageEdgeLayout() {
         edgeSampleToken &+= 1
+        edgeLayoutCarriedOver = false
         if pageEdgeLayout != .edgeToEdge { pageEdgeLayout = .edgeToEdge }
     }
 
-    /// One delayed re-sample (~400 ms) so SPAs that mount their header / bottom bar after `didFinish` are caught.
-    /// Never runs per scroll frame.
-    private func schedulePageEdgeSettlePass() {
+    /// A document of the same site committed: samples of the previous one are dropped, but its edges stay until this
+    /// document's first sample. (Dropping them re-laid out the page twice on every in-site navigation.)
+    private func carryOverPageEdgeLayout() {
+        edgeSampleToken &+= 1
+        edgeLayoutCarriedOver = pageEdgeLayout != .edgeToEdge
+    }
+
+    private static func isScrolling(_ webView: WKWebView) -> Bool {
+        webView.scrollView.isDragging || webView.scrollView.isDecelerating
+    }
+
+    /// One edge sample for the current document, put off while the user scrolls: changing the obscured insets then
+    /// re-lays out the page under the finger.
+    private func resamplePageEdges(token: UInt64, generation: UInt64) {
+        guard edgeSampleToken == token, edgeSettleGeneration == generation,
+              isFrontmost, !showsFavoritesPage, needsPageBackgroundSampling,
+              let webView = loadedWebView, webView.url != nil else { return }
+        if Self.isScrolling(webView) {
+            resamplePageEdgesAfterScrolling()
+        } else {
+            syncPageBackgroundColor(webView)
+        }
+    }
+
+    /// Checks back shortly until scrolling has stopped, then samples once. At most one check is pending.
+    private func resamplePageEdgesAfterScrolling() {
+        let token = edgeSampleToken
+        let generation = edgeSettleGeneration
+        guard edgeScrollRecheckGeneration != generation else { return }
+        edgeScrollRecheckGeneration = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            if self.edgeScrollRecheckGeneration == generation { self.edgeScrollRecheckGeneration = nil }
+            self.resamplePageEdges(token: token, generation: generation)
+        }
+    }
+
+    /// A few delayed re-samples so SPAs that mount their header / bottom bar after `didFinish` (or after an in-page
+    /// route change) are caught. A newer call replaces the pending passes. Never runs per scroll frame.
+    private func schedulePageEdgeSettlePasses() {
         guard Self.samplesPageEdges else { return }
         let token = edgeSampleToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.edgeSampleToken == token, self.isFrontmost, !self.showsFavoritesPage,
-                  self.needsPageBackgroundSampling, let webView = self.loadedWebView, webView.url != nil else { return }
-            self.syncPageBackgroundColor(webView)
+        edgeSettleGeneration &+= 1
+        let generation = edgeSettleGeneration
+        for delay in [0.4, 1.5, 4.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.resamplePageEdges(token: token, generation: generation)
+            }
         }
     }
 
@@ -1517,18 +1689,24 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     /// Read-only page sampler: the page background, plus (iOS 26 bottom-bar layout) Safari's edge heuristics:
-    /// - `cover`: `<meta name="viewport">` has `viewport-fit=cover`.
-    /// - `top` / `bottom`: opaque computed background of a visible, full-width (>= 70% of `innerWidth`), 28–160 pt tall
-    ///   `position: fixed|sticky` element within 8 px of the top / bottom edge. Found by hit-testing three points just
+    /// - `top` / `bottom`: a visible, full-width (>= 70% of `innerWidth`), 28–160 pt tall `position: fixed|sticky`
+    ///   element within 8 px of the top / bottom edge: its opaque computed background, or `[]` when that is translucent
+    ///   (kept clear of the chrome, but a translucent header never gets a slab). Found by hit-testing three points just
     ///   inside each edge and walking up to the fixed ancestor (no full-DOM scan). Elements with `opacity: 0`,
-    ///   `visibility: hidden` or a background below 90% alpha are ignored, so translucent headers never get a slab.
-    /// - `fullApp`: the page doesn't scroll vertically (root overflow `hidden` / `clip`, or `scrollHeight` within
-    ///   16 px of `innerHeight`) and either a visible `<canvas>` or `<iframe>` covers >= 60% of the viewport or it
-    ///   has a fixed top bar without `viewport-fit=cover`.
+    ///   `visibility: hidden` or no background at all are ignored.
+    /// - `fullApp`: a visible `<canvas>` / `<iframe>` covers >= 60% of the viewport, or the page doesn't scroll
+    ///   vertically and either has a top bar or is built as one viewport-high box (`100vh` / `100dvh` / `inset: 0`)
+    ///   reaching the bottom edge. `innerHeight` leaves out our top `contentInset` but `100dvh` doesn't, so heights are
+    ///   compared with the web view's own height too.
     private func syncPageBackgroundColor(_ webView: WKWebView) {
         let sampleEdges = Self.samplesPageEdges && tabManager?.isSplitViewActive != true && !showsFavoritesPage
+        // Web view height, and the part of it below the top inset, as multiples of its width (so they hold at any page
+        // scale). Neither depends on the edges being obscured, so repeated samples agree with each other.
+        let size = webView.bounds.size
+        let fullRatio = size.width > 0 ? size.height / size.width : 0
+        let restRatio = size.width > 0 ? max(0, size.height - webView.scrollView.contentInset.top) / size.width : 0
         let js = """
-        (function(sampleEdges){
+        (function(sampleEdges, fullRatio, restRatio){
             function parseRGBA(str) {
                 if (!str || str === 'transparent') return null;
                 var m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
@@ -1579,13 +1757,12 @@ extension BrowserTab: WKNavigationDelegate {
                     var er = i === chain.length - 1 ? r : el.getBoundingClientRect();
                     if (er.width < W * 0.7) continue;
                     var c = parseRGBA(ecs.backgroundColor);
-                    if (c && c[3] >= 0.9) return [c[0], c[1], c[2]];
-                    if (c) return null;
+                    if (c) return c[3] >= 0.9 ? [c[0], c[1], c[2]] : [];
                 }
                 return null;
             }
             function edgeBar(y, atTop) {
-                var rejected = [];
+                var rejected = [], translucent = null;
                 var xs = [W * 0.25, W * 0.5, W * 0.75];
                 for (var i = 0; i < xs.length; i++) {
                     var stack = document.elementsFromPoint(xs[i], y);
@@ -1606,14 +1783,13 @@ extension BrowserTab: WKNavigationDelegate {
                         // Ordinary page content is painted on top here: no edge bar at this point.
                         if (!bar) break;
                         var color = barColor(bar, chain, atTop);
-                        if (color) return color;
+                        if (color && color.length) return color;
+                        if (color) translucent = color;
                         rejected.push(bar);
                     }
                 }
-                return null;
+                return translucent;
             }
-            var meta = document.querySelector('meta[name="viewport"]');
-            var cover = !!meta && /viewport-fit\\s*=\\s*cover/i.test(meta.getAttribute('content') || '');
             var top = edgeBar(2, true);
             var bottom = edgeBar(H - 2, false);
             var se = document.scrollingElement || document.documentElement;
@@ -1622,9 +1798,29 @@ extension BrowserTab: WKNavigationDelegate {
             var rootOverflow = getComputedStyle(document.documentElement).overflowY;
             if (rootOverflow === 'visible') rootOverflow = getComputedStyle(document.body).overflowY;
             var locked = rootOverflow === 'hidden' || rootOverflow === 'clip';
-            // 16 px of slack: a subpixel height or a border can push a full-height app a few px past `innerHeight`.
-            var scrolls = !locked && se.scrollHeight > H + 16;
-            var fullApp = !scrolls && top && !cover;
+            var fullH = Math.max(H, W * fullRatio), restH = Math.max(H, W * restRatio);
+            function viewportHigh(el) {
+                var r = el.getBoundingClientRect();
+                if (r.width < W * 0.9 || Math.min(Math.abs(r.top), Math.abs(r.top + window.scrollY)) > EDGE) return false;
+                return [H, restH, fullH].some(function(h) { return Math.abs(r.height - h) <= 2; });
+            }
+            // A viewport-high box under the bottom edge. <body> only counts while the page is locked:
+            // `min-height: 100vh` on it is common on ordinary short pages.
+            function appBox() {
+                if (locked && viewportHigh(document.body)) return true;
+                if (se.scrollHeight > fullH + 16) return false;
+                var xs = [W * 0.25, W * 0.5, W * 0.75];
+                for (var i = 0; i < xs.length; i++) {
+                    var n = document.elementFromPoint(xs[i], H - 2);
+                    for (; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+                        if (viewportHigh(n)) return true;
+                    }
+                }
+                return false;
+            }
+            // 16 px of slack: a subpixel height or a border can push a full-height app a few px past the viewport.
+            var scrolls = !locked && se.scrollHeight > restH + 16;
+            var fullApp = (!scrolls && !!top) || appBox();
             if (!fullApp) {
                 // A full-viewport <canvas> or <iframe> (e.g. a WebGL viewer hosted in a frame) is an app surface
                 // even when a hidden/side panel pushes `scrollHeight` past `innerHeight`.
@@ -1636,29 +1832,34 @@ extension BrowserTab: WKNavigationDelegate {
                     if (w * h >= W * H * 0.6 && !hiddenStyle(getComputedStyle(surfaces[c]))) { fullApp = true; break; }
                 }
             }
-            return { bg: bg, edge: { cover: cover, top: top, bottom: bottom, fullApp: fullApp } };
-        })(\(sampleEdges ? "true" : "false"))
+            return { bg: bg, edge: { top: top, bottom: bottom, fullApp: fullApp } };
+        })(\(sampleEdges ? "true" : "false"), \(fullRatio), \(restRatio))
         """
         let token = edgeSampleToken
         // Isolated client world: the page's own scripts can't override `getComputedStyle` / `elementsFromPoint`
         // there to forge the chrome's bar colours (the DOM and computed styles read are the same).
         webView.evaluateJavaScript(js, in: nil, in: .defaultClient) { [weak self, weak webView] evaluation in
             guard case .success(let result) = evaluation,
-                  let dict = result as? [String: Any], let color = Self.color(from: dict["bg"]) else { return }
+                  let dict = result as? [String: Any], let color = Self.color(from: dict["bg"]) else {
+                Task { @MainActor in
+                    // Nothing to sample (no body, scripts unavailable): don't keep the previous document's edges.
+                    guard let self, self.edgeSampleToken == token, self.edgeLayoutCarriedOver else { return }
+                    self.resetPageEdgeLayout()
+                }
+                return
+            }
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             color.getRed(&r, green: &g, blue: &b, alpha: &a)
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
             var edgeLayout = PageEdgeLayout.edgeToEdge
             if let edge = dict["edge"] as? [String: Any] {
-                let cover = (edge["cover"] as? Bool) ?? false
-                let topColor = Self.color(from: edge["top"])
-                let bottomColor = Self.color(from: edge["bottom"])
                 let fullApp = (edge["fullApp"] as? Bool) ?? false
-                // A `viewport-fit=cover` page lays its header out under the status bar itself (safe-area insets).
-                edgeLayout.obscuresTop = topColor != nil && !cover
-                edgeLayout.topBarColor = edgeLayout.obscuresTop ? topColor : nil
-                edgeLayout.obscuresBottom = bottomColor != nil || fullApp
-                edgeLayout.bottomBarColor = edgeLayout.obscuresBottom ? bottomColor : nil
+                // Bars are arrays, empty without a solid colour. `viewport-fit=cover` pages are no exception: WebKit
+                // takes the obscured area out of `env(safe-area-inset-*)`, so they don't pad for it a second time.
+                edgeLayout.obscuresBottom = edge["bottom"] is [Any] || fullApp
+                edgeLayout.obscuresTop = edge["top"] is [Any] || edgeLayout.obscuresBottom
+                edgeLayout.topBarColor = Self.color(from: edge["top"])
+                edgeLayout.bottomBarColor = Self.color(from: edge["bottom"])
             }
             Task { @MainActor in
                 guard let webView else { return }
@@ -1671,7 +1872,15 @@ extension BrowserTab: WKNavigationDelegate {
                 // A result from before the current document committed is stale; a Favorites tab stays edge-to-edge.
                 if let self, self.edgeSampleToken == token {
                     let layout = self.showsFavoritesPage ? .edgeToEdge : edgeLayout
-                    if self.pageEdgeLayout != layout { self.pageEdgeLayout = layout }
+                    if self.pageEdgeLayout == layout {
+                        self.edgeLayoutCarriedOver = false
+                    } else if !self.showsFavoritesPage, Self.isScrolling(webView) {
+                        // Scrolling started before the sample came back: take a fresh one once it stops.
+                        self.resamplePageEdgesAfterScrolling()
+                    } else {
+                        self.edgeLayoutCarriedOver = false
+                        self.pageEdgeLayout = layout
+                    }
                 }
             }
         }
@@ -1686,6 +1895,11 @@ extension BrowserTab: WKNavigationDelegate {
         let isMainFrame = navigationAction.prisimTargetsMainFrame
         if isMainFrame {
             preferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+            switch navigationAction.navigationType {
+            case .backForward: nextCommitStartsAtTop = false
+            case .reload: nextCommitStartsAtTop = webView.scrollView.contentOffset.y <= 1
+            default: nextCommitStartsAtTop = true
+            }
         }
         // Read through the ObjC getter: pop-up actions can carry a nil request that would trap if bridged directly.
         guard let request = navigationAction.prisimRequest else {
@@ -1713,6 +1927,29 @@ extension BrowserTab: WKNavigationDelegate {
             decisionHandler(.cancel, preferences)
             requestExternalOpen(url, isMainFrame: isMainFrame)
             return
+        }
+        if let url = request.url, let scheme = url.scheme?.lowercased() {
+            // Leaving an extension page for the web: WebKit would cancel it here, so load it in an ordinary web view
+            // (where it goes through every check below).
+            if isMainFrame, extensionPageHost != nil, scheme == "http" || scheme == "https" {
+                decisionHandler(.cancel, preferences)
+                let opensNewWindow = navigationAction.targetFrame == nil
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    // WebKit drops a new-window link here without ever calling `createWebViewWith`.
+                    if opensNewWindow {
+                        self.tabManager?.openTab(url: url, isPrivate: self.isPrivate, openedBy: self)
+                    } else {
+                        self.appLoad(url)
+                    }
+                }
+                return
+            }
+            // Extension pages are local files. WebKit itself refuses the ones a web page isn't allowed to open.
+            if scheme == Self.webExtensionScheme {
+                decisionHandler(.allow, preferences)
+                return
+            }
         }
         // App Links → Universal Links (Allow, or a site the user always allows): a tapped link to another site tries
         // its app first and loads here only when no installed app claims it.
@@ -1833,7 +2070,10 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     /// Schemes WebKit renders itself; anything else is handed to another app.
-    private static let inBrowserSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file", "javascript"]
+    private static let inBrowserSchemes: Set<String> = [
+        "http", "https", "about", "data", "blob", "file", "javascript", webExtensionScheme,
+    ]
+    static let webExtensionScheme = "webkit-extension"
 
     /// WebKit's "allow, but don't open a Universal Link in its app" policy (`_WKNavigationActionPolicyAllowWithoutTryingAppLink`,
     /// `.allow + 2`). Falls back to `.allow` if the raw value is ever rejected.
@@ -1953,8 +2193,16 @@ extension BrowserTab: WKNavigationDelegate {
         if isHidingDistractions { isHidingDistractions = false }
         if hiddenDistractionCount != 0 { hiddenDistractionCount = 0 }
         if showsFavoritesPage { showsFavoritesPage = false }
-        // A new document starts edge-to-edge until its own bars have been sampled.
-        resetPageEdgeLayout()
+        // Another site starts edge-to-edge until its own bars have been sampled; the same site keeps its edges until
+        // then. A PDF / media document has no page bars of its own.
+        if let host = webView.url?.host?.lowercased(), !host.isEmpty, pendingMediaOffer == nil,
+           host == lastCommittedURL?.host?.lowercased() {
+            carryOverPageEdgeLayout()
+        } else {
+            resetPageEdgeLayout()
+        }
+        noteInteractionStateChanged()
+        endWakePreview(after: 0.15)
         isReplayingSavedAddress = false
         if let url = webView.url {
             // A document committed, so this address is a page (even if it once served a download).
@@ -1977,6 +2225,65 @@ extension BrowserTab: WKNavigationDelegate {
         if pageError != nil { pageError = nil }
         // A new document starts at 100%: this lands before the page is painted.
         if abs(pageZoom - 1.0) > 0.001 { applyPageZoom() }
+        let startsAtTop = nextCommitStartsAtTop && !isRestoringScrollPosition
+        nextCommitStartsAtTop = true
+        isRestoringScrollPosition = false
+        if startsAtTop {
+            beginFreshPageTopAlignment(webView)
+        } else {
+            endFreshPageTopAlignment()
+        }
+    }
+
+    // MARK: Fresh pages start below the status bar
+
+    /// A page that scrolls itself to the top while it loads (`scrollTo(0, 0)`) ends up at `contentOffset.y == 0`: WebKit
+    /// allows for `obscuredContentInsets` (zero on normal pages), not for our top `contentInset`, so the page's first
+    /// ~62 pt sat under the status bar. That can happen any time after `didCommit`, also after `didFinish`, hence the
+    /// observation; correcting it right in the callback avoids a visible jump. Any other scroll (`#anchor`, script)
+    /// lands elsewhere and is left alone.
+    private func beginFreshPageTopAlignment(_ webView: WKWebView) {
+        endFreshPageTopAlignment()
+        freshPageCommittedAt = CACurrentMediaTime()
+        freshPageTopObservation = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self, weak webView] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, let webView else { return }
+                // Exactly 0, so a frame of an animated scroll passing by isn't mistaken for it.
+                self.alignFreshPageToTop(webView, tolerance: 0.01)
+            }
+        }
+        // Already at 0 (left there by the previous page): staying there wouldn't change the offset, so nothing would fire.
+        alignFreshPageToTop(webView, tolerance: 1)
+    }
+
+    private func alignFreshPageToTop(_ webView: WKWebView, tolerance: CGFloat) {
+        let scrollView = webView.scrollView
+        // The user took over: whatever position they leave the page at is theirs.
+        if scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+            || ((webView as? TouchTrackingWebView)?.lastTouchAt ?? 0) > freshPageCommittedAt {
+            endFreshPageTopAlignment()
+            return
+        }
+        let top = scrollView.contentInset.top
+        guard top > 0, abs(scrollView.contentOffset.y) <= tolerance else { return }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: -top), animated: false)
+    }
+
+    /// The page finished (or stopped) loading: checks once more, then stops watching a few seconds later (scripts that
+    /// set the page up often run after `didFinish`). A touch ends it sooner.
+    private func settleFreshPageTopAlignment(_ webView: WKWebView) {
+        guard freshPageTopObservation != nil else { return }
+        alignFreshPageToTop(webView, tolerance: 1)
+        let committedAt = freshPageCommittedAt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.freshPageCommittedAt == committedAt else { return }
+            self.endFreshPageTopAlignment()
+        }
+    }
+
+    private func endFreshPageTopAlignment() {
+        freshPageTopObservation?.invalidate()
+        freshPageTopObservation = nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -2102,7 +2409,9 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        endWakePreview()
         navigationInFlight = false
+        settleFreshPageTopAlignment(webView)
         let nsError = error as NSError
         DiagnosticsManager.shared.recordNavigationFailure(error, provisional: false, pageHost: diagnosticsHost(of: webView))
         if nsError.code != NSURLErrorCancelled {
@@ -2112,7 +2421,9 @@ extension BrowserTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        endWakePreview()
         navigationInFlight = false
+        isRestoringScrollPosition = false
         let nsError = error as NSError
         DiagnosticsManager.shared.recordNavigationFailure(error, provisional: true, pageHost: diagnosticsHost(of: webView))
         if nsError.code != NSURLErrorCancelled {
@@ -2280,7 +2591,7 @@ extension BrowserTab: WKUIDelegate {
             let openPrivate = UIAction(title: "Open in Private Tab", image: UIImage(systemName: "hand.raised")) { _ in
                 self?.tabManager?.openTab(url: url, isPrivate: true, openedBy: self)
             }
-            let openDisappearing = UIAction(title: "Open in Disappearing Tab", image: UIImage(systemName: "flame")) { _ in
+            let openDisappearing = UIAction(title: "Open in Disappearing Tab", image: UIImage(systemName: "hourglass")) { _ in
                 self?.tabManager?.openInDisappearingTab(url)
             }
             // Split View: the link opens in the other pane, next to this page (same browsing mode).
@@ -2373,6 +2684,7 @@ extension BrowserTab {
         lastSelectedAt = Date()
         lastActiveAt = Date()
         guard isSleeping else { return }
+        if pendingInitialURL != nil, !showsFavoritesPage { beginWakePreview() }
         isSleeping = false
         startInitialLoadIfNeeded()
     }
@@ -2410,8 +2722,7 @@ extension BrowserTab {
         wv.navigationDelegate = self
         wv.uiDelegate = self
         let ucc = wv.configuration.userContentController
-        ucc.removeScriptMessageHandler(forName: PageTranslationBridge.handlerName, contentWorld: PageTranslationBridge.world)
-        ucc.add(PageTranslationBridge.WeakScriptMessageHandler(target: self), contentWorld: PageTranslationBridge.world, name: PageTranslationBridge.handlerName)
+        PageTranslationMessageHandler.shared.install(on: ucc)
         // Spark cross-origin frame tracker (`.defaultClient` only; stateless shared handler, remove-then-add guards
         // duplicates on a shared controller). Skipped while AI is blocked for this Private tab.
         ucc.removeScriptMessageHandler(forName: AgentFrameBridge.handlerName, contentWorld: .defaultClient)
@@ -2433,9 +2744,7 @@ extension BrowserTab {
     /// alone while a popup that shares it is still open; the last tab using it wipes it.
     func releaseWebViewForDisappearance() {
         isFrontmost = false
-        if loadedWebView != nil {
-            releaseWebView()
-        }
+        teardownForClose()
         if let store = disappearingDataStore, !disappearingStoreIsShared {
             ProxyRelayManager.shared.unregisterDedicatedStore(store)
             GoogleDarkTheme.clearCache(for: store)
@@ -2450,25 +2759,53 @@ extension BrowserTab {
     private func releaseWebView() {
         // The tab may have been selected (or slept) while the preview was being taken.
         guard !isSleeping, !isFrontmost, tabManager?.isInSplitPair(id) != true, let old = loadedWebView else { return }
-        loadGeneration &+= 1
-        resetTranslationState()
-        old.configuration.userContentController.removeScriptMessageHandler(
-            forName: PageTranslationBridge.handlerName,
-            contentWorld: PageTranslationBridge.world
-        )
-        AgentFrameTracker.discard(for: old)
-        appLinkOffer = nil
         let savedURL = restorableURL
         // Back/forward history + scroll offset, so `wake()` restores the page without starting over.
         if old.url != nil { savedInteractionState = old.interactionState }
+        tearDownWebView(old)
+        pendingInitialURL = savedURL
+        replaysSavedAddress = savedURL != nil
+        isSleeping = true
+        // Views host `tab.webView` per tab without observing each tab; have them pick up the new instance.
+        tabManager?.objectWillChange.send()
+    }
+
+    /// The user closed this tab: sound and video stop right away (Keep Active in Background and Background Audio only
+    /// apply to open tabs) and the web view goes. Call it after `rememberClosedTab`, which reads the live back/forward
+    /// list for Recently Closed.
+    func teardownForClose() {
+        isClosed = true
+        isFrontmost = false
+        keepActiveInBackground = false
+        clearPageCallbacks()
+        dismissPendingDialog()
+        pendingInitialURL = nil
+        if let old = loadedWebView { tearDownWebView(old) }
+    }
+
+    /// Stops everything `old` is doing, detaches it from the tab and the screen, and resets the page state.
+    private func tearDownWebView(_ old: TouchTrackingWebView) {
+        // Suspending also keeps the page from starting again while its process winds down.
+        old.pauseAllMediaPlayback(completionHandler: nil)
+        old.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        old.closeAllMediaPresentations(completionHandler: nil)
         mediaSuspended = false
+
+        loadGeneration &+= 1
+        resetTranslationState()
+        AgentFrameTracker.discard(for: old)
+        appLinkOffer = nil
         dismissPendingDialog()
         old.stopLoading()
         observations.forEach { $0.invalidate() }
         observations = []
+        endFreshPageTopAlignment()
+        nextCommitStartsAtTop = true
+        isRestoringScrollPosition = false
         old.navigationDelegate = nil
         old.uiDelegate = nil
         old.removeFromSuperview()
+        endWakePreview()
         // No placeholder: the next use of `webView` creates a fresh one (see `makeWebView()`).
         loadedWebView = nil
 
@@ -2484,11 +2821,6 @@ extension BrowserTab {
         translateError = nil
         isHidingDistractions = false
         hiddenDistractionCount = 0
-        pendingInitialURL = savedURL
-        replaysSavedAddress = savedURL != nil
-        isSleeping = true
-        // Views host `tab.webView` per tab without observing each tab; have them pick up the new instance.
-        tabManager?.objectWillChange.send()
     }
 }
 
@@ -2600,17 +2932,16 @@ final class BrowserTabManager: ObservableObject {
     var onPrivateBrowsingEnded: (() -> Void)?
     @Published var activeTabID: UUID {
         didSet {
-            if !isDiscardingDisappearing, activeTabID != oldValue,
-               let leaving = tabs.first(where: { $0.id == oldValue }), leaving.isDisappearing {
-                discardDisappearingTab(leaving)
-                if !tabs.contains(where: { $0.id == activeTabID }) { return }
-            }
             guard activeTabID != oldValue else {
                 refreshFrontmost()
                 return
             }
+            // What was on screen: the tab being left and, in Split View, both panes (which stay when only the focus
+            // moves between them). Disappearing tabs among them go once they're really off screen.
+            let wasOnScreen = Set([oldValue, splitPrimaryTabID, splitSecondaryTabID].compactMap { $0 })
             syncSplitPairWithActiveTab(leaving: oldValue)
             refreshFrontmost()
+            discardDisappearingTabsOffScreen(among: wasOnScreen)
             // Preview of the tab being left, taken while its page is still in the window (only the active tab's
             // web view is mounted, so it's about to leave the view hierarchy). The other Split View pane stays
             // on screen, so it keeps playing and needs no preview.
@@ -2668,29 +2999,6 @@ final class BrowserTabManager: ObservableObject {
         }
         sessionStore.dropPersistedSnapshots(of: tabs.filter { !isOnScreen($0.id) }, manager: self)
         TabCardThumbnailCache.removeAll()
-    }
-
-    /// Before the Tab Switcher opens: decodes (off the main thread) the card thumbnails of the most recent tabs whose
-    /// preview is only on disk, so their cards are drawn complete on the switcher's first frame.
-    func prefetchCardThumbnails(limit: Int = 12, completion: @escaping () -> Void) {
-        let cold = tabs
-            .filter { !$0.isPrivate && !$0.isDisappearing && $0.snapshot == nil && $0.cachedCardThumbnail == nil }
-            .sorted { $0.lastSelectedAt > $1.lastSelectedAt }
-            .prefix(limit)
-        guard !cold.isEmpty else { completion(); return }
-        let versions = Dictionary(uniqueKeysWithValues: cold.map { ($0.id, $0.snapshotVersion) })
-        TabSessionStore.loadCardThumbnails(for: Array(versions.keys)) { [weak self] images in
-            // One lookup table instead of a linear `tabs` search per image.
-            let tabsByID = images.isEmpty ? [:]
-                : Dictionary((self?.tabs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for (id, image) in images {
-                guard let version = versions[id],
-                      let tab = tabsByID[id],
-                      !tab.isPrivate, !tab.isDisappearing else { continue }
-                TabCardThumbnailCache.store(image, for: id, version: version)
-            }
-            completion()
-        }
     }
 
     /// Downloads → Open on a saved `.webarchive`: shown offline in the visible tab.
@@ -2779,9 +3087,6 @@ final class BrowserTabManager: ObservableObject {
     var isSplitViewActive: Bool { splitPrimaryTabID != nil && splitSecondaryTabID != nil }
     var splitPrimaryTab: BrowserTab? { splitPrimaryTabID.flatMap { id in tabs.first { $0.id == id } } }
     var splitSecondaryTab: BrowserTab? { splitSecondaryTabID.flatMap { id in tabs.first { $0.id == id } } }
-    /// The tab the chrome controls: the focused pane in Split View, else the visible tab. Same as `activeTab`
-    /// (`activeTabID` always follows the focused pane), so every existing action targets the focused pane.
-    var focusedTab: BrowserTab? { tabs.first { $0.id == activeTabID } }
 
     /// Which pane shows `id`, if it's paired.
     func splitPane(of id: UUID) -> SplitPane? {
@@ -2830,6 +3135,7 @@ final class BrowserTabManager: ObservableObject {
         if !keepRatio { splitRatio = 0.5 }
         activateSplitPane(.secondary)
         leaving.forEach { $0.suspendMediaInBackground() }
+        discardDisappearingTabsOffScreen(among: Set(leaving.map(\.id)))
         return true
     }
 
@@ -2849,7 +3155,7 @@ final class BrowserTabManager: ObservableObject {
             activeTabID = source.id
         }
         let current = activeTab
-        let tab = makeTab(url: url, isPrivate: current.isPrivate)
+        let tab = makeTab(url: url, isPrivate: current.isPrivate, isDisappearing: current.isDisappearing)
         if url == nil { tab.showsFavoritesPage = true }
         // Same Tab Group as the tab it's paired with, so both stay together in the tab overview.
         if !current.isPrivate, let group = current.groupID { tab.groupID = group }
@@ -2861,7 +3167,7 @@ final class BrowserTabManager: ObservableObject {
         }
         tabs = updated
         if isSplitViewActive, let pane = splitPane(of: current.id) {
-            // Replace the other pane; the tab that was there stays open in the background.
+            // Replace the other pane; the tab that was there stays open in the background (a Disappearing one goes).
             let otherPane: SplitPane = pane == .primary ? .secondary : .primary
             let replaced = tabs.first { $0.id == tabID(for: otherPane) }
             replaced?.lastActiveAt = Date()
@@ -2869,6 +3175,7 @@ final class BrowserTabManager: ObservableObject {
             if otherPane == .primary { splitPrimaryTabID = tab.id } else { splitSecondaryTabID = tab.id }
             activateSplitPane(otherPane)
             replaced?.suspendMediaInBackground()
+            if let replaced { discardDisappearingTabsOffScreen(among: [replaced.id]) }
         } else {
             splitPrimaryTabID = current.id
             splitSecondaryTabID = tab.id
@@ -2904,8 +3211,9 @@ final class BrowserTabManager: ObservableObject {
         splitRatio = 0.5
     }
 
-    /// Leaves Split View. Without `pane`, both tabs stay open and the focused one stays visible. With `pane`, that
-    /// pane stays visible and the other pane's tab is closed.
+    /// Leaves Split View. Without `pane`, both tabs stay open and the focused one stays visible (a Disappearing tab in
+    /// the other pane goes, as whenever it leaves the screen). With `pane`, that pane stays visible and the other
+    /// pane's tab is closed.
     func closeSplitView(keep pane: SplitPane? = nil) {
         guard isSplitViewActive else { return }
         let keepPane = pane ?? focusedSplitPane
@@ -2926,6 +3234,7 @@ final class BrowserTabManager: ObservableObject {
             closeTab(leaving)
         } else {
             leaving.suspendMediaInBackground()
+            discardDisappearingTabsOffScreen(among: [leaving.id])
             sleepIdleTabs()
         }
         sessionStore.scheduleSave(for: self)
@@ -3074,10 +3383,13 @@ final class BrowserTabManager: ObservableObject {
         return tab
     }
 
-    func addTab(url: URL? = URL(string: "https://www.google.com"), isPrivate: Bool = false) {
-        let tab = makeTab(url: url, isPrivate: isPrivate)
+    @discardableResult
+    func addTab(url: URL? = URL(string: "https://www.google.com"), isPrivate: Bool = false,
+                isDisappearing: Bool = false) -> BrowserTab {
+        let tab = makeTab(url: url, isPrivate: isPrivate, isDisappearing: isDisappearing)
         tabs.append(tab)
         activeTabID = tab.id
+        return tab
     }
 
     /// Opens a blank tab on the Safari-style Start Page (Favorites, Frequently Visited, Privacy Report) and makes
@@ -3115,13 +3427,17 @@ final class BrowserTabManager: ObservableObject {
     }
 
     /// Opens `url` in a new tab next to the tab it came from (link context menu). With `inBackground` the new tab
-    /// loads without being shown (Open Links → In Background).
-    func openTab(url: URL, isPrivate: Bool, openedBy parent: BrowserTab?, inBackground: Bool = false) {
-        let tab = makeTab(url: url, isPrivate: isPrivate)
+    /// loads without being shown (Open Links → In Background). A tab opened by a Disappearing one is Disappearing too
+    /// (with its own non-persistent store), unless a Private tab was asked for.
+    @discardableResult
+    func openTab(url: URL, isPrivate: Bool, openedBy parent: BrowserTab?, isDisappearing: Bool = false,
+                 inBackground: Bool = false) -> BrowserTab {
+        let inheritsDisappearing = !isPrivate && (isDisappearing || parent?.isDisappearing == true)
+        let tab = makeTab(url: url, isPrivate: isPrivate, isDisappearing: inheritsDisappearing)
         tab.openerTabID = parent?.id
         guard inBackground else {
             insertAndActivate(tab, after: parent)
-            return
+            return tab
         }
         tab.lastActiveAt = Date()
         // Open in Background: same Tab Group as the page it came from, like a link opened in the foreground
@@ -3134,6 +3450,7 @@ final class BrowserTabManager: ObservableObject {
         }
         // Not shown: WebKit throttles it like any background tab, and the live-tab limit still applies.
         sleepIdleTabs()
+        return tab
     }
 
     /// Duplicate (tab overview context menu): opens a new copy of `tab` right after it, of the same kind (Private /
@@ -3168,7 +3485,8 @@ final class BrowserTabManager: ObservableObject {
     /// Adopts a pop-up / `target=_blank` window as a real tab of the same kind as its opener and returns
     /// its web view to WebKit, which then performs the navigation (keeping `window.opener` intact).
     func openPopupTab(configuration: WKWebViewConfiguration, request: URLRequest, openedBy parent: BrowserTab) -> WKWebView {
-        let tab = BrowserTab(initialURL: nil, isPrivate: parent.isPrivate, isDisappearing: parent.isDisappearing, popupConfiguration: configuration)
+        let tab = BrowserTab(initialURL: nil, isPrivate: parent.isPrivate, isDisappearing: parent.isDisappearing, popupConfiguration: configuration,
+                             popupExtensionHost: parent.extensionPageHost)
         tab.tabManager = self
         tab.openerTabID = parent.id
         tab.urlString = request.url?.absoluteString ?? ""
@@ -3181,8 +3499,7 @@ final class BrowserTabManager: ObservableObject {
 
     func selectTab(_ tab: BrowserTab) {
         guard tabs.contains(where: { $0.id == tab.id }) else { return }
-        if activeTab.isDisappearing && activeTab.id != tab.id { discardDisappearingTab(activeTab) }
-        guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        // A Disappearing tab being left goes in `activeTabID.didSet` (it stays while its Split View pane does).
         activeTabID = tab.id
     }
 
@@ -3204,7 +3521,9 @@ final class BrowserTabManager: ObservableObject {
         for t in tabs where t.openerTabID == tab.id { t.openerTabID = nil }
         isDiscardingDisappearing = true
         defer { isDiscardingDisappearing = false }
-        if isInSplitPair(tab.id) { clearSplitState() }
+        // A Split View pane: the other pane becomes the visible tab.
+        let otherPaneID = splitPane(of: tab.id).flatMap { tabID(for: $0 == .primary ? .secondary : .primary) }
+        if otherPaneID != nil { clearSplitState() }
         tab.releaseWebViewForDisappearance()
         DownloadManager.shared.purgeDisappearingDownloads()
         var remaining = tabs
@@ -3214,13 +3533,28 @@ final class BrowserTabManager: ObservableObject {
             activeTabID = replacement.id
             tabs = [replacement]
         } else {
-            if activeTabID == tab.id { activeTabID = remaining[min(idx, remaining.count - 1)].id }
+            if activeTabID == tab.id {
+                activeTabID = remaining.first(where: { $0.id == otherPaneID })?.id
+                    ?? remaining[min(idx, remaining.count - 1)].id
+            }
             tabs = remaining
         }
     }
 
-    func discardDisappearingTabs() {
-        tabs.filter(\.isDisappearing).forEach { discardDisappearingTab($0) }
+    /// Discards every Disappearing tab (app in the background). `keepingSplitPair`: those in the open Split View stay
+    /// (browsing other spaces in the tab overview doesn't end it).
+    func discardDisappearingTabs(keepingSplitPair: Bool = false) {
+        for tab in tabs where tab.isDisappearing && !(keepingSplitPair && isInSplitPair(tab.id)) {
+            discardDisappearingTab(tab)
+        }
+    }
+
+    /// Discards the Disappearing tabs among `ids` that are no longer on screen (visible, or in the Split View pair).
+    private func discardDisappearingTabsOffScreen(among ids: Set<UUID>) {
+        guard !isDiscardingDisappearing else { return }
+        for tab in tabs where tab.isDisappearing && ids.contains(tab.id) && !isOnScreen(tab.id) {
+            discardDisappearingTab(tab)
+        }
     }
 
     func closeTab(_ tab: BrowserTab) {
@@ -3234,9 +3568,8 @@ final class BrowserTabManager: ObservableObject {
             return
         }
         rememberClosedTab(tab, at: idx)
-        tab.resetTranslationState()
-        tab.dismissPendingDialog()
-        tab.liveWebView?.stopLoading()
+        // Stops its media and drops its web view once the selection has moved on.
+        defer { tab.teardownForClose() }
         guard tabs.count > 1 else {
             let replacement = makeStartPageTab(isPrivate: false)
             // Set the active ID before replacing the array so observers never see a dangling selection.
@@ -3281,7 +3614,9 @@ final class BrowserTabManager: ObservableObject {
 
     /// Shows a space: its most recently shown tab, or a new Start Page tab when it has none.
     func switchToSpace(_ space: TabSpace) {
-        if activeTab.isDisappearing && activeTab.space != space { discardDisappearingTab(activeTab) }
+        if activeTab.isDisappearing && activeTab.space != space && !isInSplitPair(activeTabID) {
+            discardDisappearingTab(activeTab)
+        }
         if let recent = tabs(in: space).max(by: { $0.lastSelectedAt < $1.lastSelectedAt }) {
             activeTabID = recent.id
             return
@@ -3375,11 +3710,7 @@ final class BrowserTabManager: ObservableObject {
         }
         let regularClosing = closing.filter { !$0.isDisappearing }
         guard !regularClosing.isEmpty else { return }
-        regularClosing.forEach {
-            $0.clearPageCallbacks()
-            $0.dismissPendingDialog()
-            $0.liveWebView?.stopLoading()
-        }
+        defer { regularClosing.forEach { $0.teardownForClose() } }
         let ids = Set(regularClosing.map(\.id))
         let remaining = tabs.filter { !ids.contains($0.id) }
         if remaining.isEmpty {
@@ -3426,11 +3757,8 @@ final class BrowserTabManager: ObservableObject {
         for tab in tabs where tab.isDisappearing {
             discardDisappearingTab(tab)
         }
-        for tab in tabs {
-            tab.clearPageCallbacks()
-            tab.dismissPendingDialog()
-            tab.liveWebView?.stopLoading()
-        }
+        let closing = tabs
+        defer { closing.forEach { $0.teardownForClose() } }
         let fresh = makeStartPageTab(isPrivate: false)
         activeTabID = fresh.id
         tabs = [fresh]
@@ -3443,26 +3771,6 @@ final class BrowserTabManager: ObservableObject {
         let allows = BrowserTab.allowsLinkPreview
         for tab in tabs {
             tab.liveWebView?.allowsLinkPreview = allows
-        }
-    }
-
-    func closeAllPrivateTabs() {
-        let privateTabs = tabs.filter(\.isPrivate)
-        privateTabs.forEach {
-            $0.clearPageCallbacks()
-            $0.dismissPendingDialog()
-            $0.liveWebView?.stopLoading()
-        }
-        let nonPrivate = tabs.filter { !$0.isPrivate }
-        if nonPrivate.isEmpty {
-            let fresh = makeStartPageTab(isPrivate: false)
-            activeTabID = fresh.id
-            tabs = [fresh]
-        } else {
-            if !nonPrivate.contains(where: { $0.id == activeTabID }) {
-                activeTabID = nonPrivate[nonPrivate.count - 1].id
-            }
-            tabs = nonPrivate
         }
     }
 }
@@ -3541,12 +3849,9 @@ extension BrowserTabManager {
                 && now.timeIntervalSince($0.lastActiveAt) >= maxAge
         }.map(\.id))
         guard !expired.isEmpty else { return }
-        for tab in tabs where expired.contains(tab.id) {
-            tab.clearPageCallbacks()
-            tab.dismissPendingDialog()
-            tab.liveWebView?.stopLoading()
-        }
+        let closing = tabs.filter { expired.contains($0.id) }
         tabs = tabs.filter { !expired.contains($0.id) }
+        closing.forEach { $0.teardownForClose() }
         DiagnosticsManager.shared.record("Auto-closed \(expired.count) tab(s) not visited recently", category: "Tabs")
     }
 
@@ -3725,7 +4030,13 @@ enum TabCardThumbnailCache {
     private final class Entry {
         let image: UIImage
         let version: Int
-        init(image: UIImage, version: Int) { self.image = image; self.version = version }
+        /// The size it was requested at (a small saved preview decodes to less).
+        let maxPixelSize: CGFloat
+        init(image: UIImage, version: Int, maxPixelSize: CGFloat) {
+            self.image = image
+            self.version = version
+            self.maxPixelSize = maxPixelSize
+        }
     }
 
     private static let cache: NSCache<NSUUID, Entry> = {
@@ -3735,19 +4046,20 @@ enum TabCardThumbnailCache {
         return cache
     }()
 
-    static func image(for id: UUID, version: Int) -> UIImage? {
+    static func image(for id: UUID, version: Int, maxPixelSize: CGFloat) -> UIImage? {
         guard let entry = cache.object(forKey: id as NSUUID) else { return nil }
         guard entry.version == version else {
             cache.removeObject(forKey: id as NSUUID)
             return nil
         }
-        return entry.image
+        return entry.maxPixelSize >= maxPixelSize ? entry.image : nil
     }
 
-    static func store(_ image: UIImage, for id: UUID, version: Int) {
+    static func store(_ image: UIImage, for id: UUID, version: Int, maxPixelSize: CGFloat) {
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
             ?? Int(image.size.width * image.scale * image.size.height * image.scale * 4)
-        cache.setObject(Entry(image: image, version: version), forKey: id as NSUUID, cost: cost)
+        cache.setObject(Entry(image: image, version: version, maxPixelSize: maxPixelSize),
+                        forKey: id as NSUUID, cost: cost)
     }
 
     static func evict(_ id: UUID) {

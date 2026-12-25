@@ -152,6 +152,18 @@ struct ExtensionsSettingsView: View {
                 }
             }
             Spacer()
+            if item.isEnabled, let optionsURL = manager.optionsPageURL(for: item.id) {
+                Button {
+                    if manager.openInNewTab(optionsURL) {
+                        NotificationCenter.default.post(name: .prisimExtensionPageDidOpen, object: nil)
+                    }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .imageScale(.large)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("Extension Settings"))
+            }
             if item.isEnabled {
                 Button {
                     manager.performAction(for: item.id)

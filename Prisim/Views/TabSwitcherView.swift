@@ -304,7 +304,7 @@ struct TabSwitcherView: View {
 
     /// `direction` overrides the computed one (the swipe gesture passes the finger's direction).
     private func showGroupsGrid(direction: CGFloat? = nil) {
-        if tabManager.activeTab.isDisappearing { tabManager.discardDisappearingTabs() }
+        if tabManager.activeTab.isDisappearing { tabManager.discardDisappearingTabs(keepingSplitPair: true) }
         finishDrag()
         selectedIDs = []
         isSearching = false
@@ -322,7 +322,7 @@ struct TabSwitcherView: View {
     private func switchSpace(_ newSpace: TabSpace, direction: CGFloat? = nil) {
         guard newSpace != space || isShowingGroupsGrid else { return }
         Haptics.selection()
-        if tabManager.activeTab.isDisappearing { tabManager.discardDisappearingTabs() }
+        if tabManager.activeTab.isDisappearing { tabManager.discardDisappearingTabs(keepingSplitPair: true) }
         finishDrag()
         selectedIDs = []
         if newSpace != .privateTabs { lastNonPrivateSpace = newSpace }
@@ -1184,7 +1184,7 @@ struct TabSwitcherView: View {
                         tabManager.addDisappearingTab()
                         dismiss()
                     } label: {
-                        Image(systemName: "flame.fill")
+                        Image(systemName: "hourglass")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.orange)
                             .frame(width: Self.circleSize, height: Self.circleSize)
@@ -1246,7 +1246,7 @@ struct TabSwitcherView: View {
                     tabManager.addDisappearingTab()
                     dismiss()
                 } label: {
-                    Label("New Disappearing Tab", systemImage: "flame.fill")
+                    Label("New Disappearing Tab", systemImage: "hourglass")
                 }
                 Button(action: { showGroupsGrid() }) {
                     Label("Tab Groups", systemImage: "square.stack.3d.up")
@@ -1474,7 +1474,7 @@ struct TabSwitcherView: View {
                             tabManager.addDisappearingTab()
                             dismiss()
                         } label: {
-                            Label("New Disappearing Tab", systemImage: "flame.fill")
+                            Label("New Disappearing Tab", systemImage: "hourglass")
                         }
                         recentlyClosedMenuItems
                     } label: {
@@ -1601,77 +1601,6 @@ struct TabSwitcherView: View {
                 }
         )
         .accessibilityIdentifier("TabGroupSwitcher")
-    }
-
-    /// The pill's hold menu: spaces first (checkmarked), then Tab Group management, then tab actions for the space
-    /// on screen.
-    @ViewBuilder
-    private var spaceMenuContent: some View {
-        Section {
-            groupMenuToggle(.privateTabs, icon: "hand.raised")
-            groupMenuToggle(.regular, icon: "square.on.square")
-            ForEach(tabManager.tabGroups) { group in
-                groupMenuToggle(.group(group.id), icon: "square.on.square.dashed")
-            }
-        }
-        Section {
-            Button {
-                newGroupMovesSelection = false
-                showNewGroup = true
-            } label: {
-                Label("New Empty Tab Group", systemImage: "plus.square.on.square")
-            }
-            if !tabManager.tabGroups.isEmpty {
-                Button(action: { showGroupsGrid() }) {
-                    Label("Tab Groups", systemImage: "square.stack.3d.up")
-                }
-            }
-        }
-        Section {
-            Button {
-                Haptics.light()
-                tabManager.addTabFromUser(isPrivate: false, groupID: isPrivateSpace ? nil : space.groupID)
-                dismiss()
-            } label: {
-                Label("New Tab", systemImage: "plus.square")
-            }
-            Button {
-                Haptics.light()
-                tabManager.addTabFromUser(isPrivate: true, groupID: nil)
-                dismiss()
-            } label: {
-                Label("New Private Tab", systemImage: "plus.square.fill.on.square.fill")
-            }
-            Button {
-                Haptics.light()
-                tabManager.addDisappearingTab()
-                dismiss()
-            } label: {
-                Label("New Disappearing Tab", systemImage: "flame")
-            }
-            if !visibleTabs.isEmpty {
-                Button {
-                    selectedIDs = []
-                    isSelecting = true
-                } label: {
-                    Label("Select Tabs", systemImage: "checkmark.circle")
-                }
-            }
-        }
-        if !visibleTabs.isEmpty {
-            Section {
-                Button(role: .destructive) { showCloseAllConfirmation = true } label: {
-                    Label(isPrivateSpace ? "Close All Private Tabs" : "Close All \(visibleTabs.count) Tabs",
-                          systemImage: "xmark")
-                }
-            }
-        }
-    }
-
-    private func groupMenuToggle(_ target: TabSpace, icon: String) -> some View {
-        Toggle(isOn: Binding(get: { space == target }, set: { _ in switchSpace(target) })) {
-            Label(tabManager.title(of: target), systemImage: icon)
-        }
     }
 
     private func segmentLabel<L: View>(_ index: Int, selected: Bool, @ViewBuilder label: () -> L) -> some View {
@@ -2003,7 +1932,7 @@ private struct TabCardView: View {
                 }
                 if let url = URL(string: tab.urlString), let onOpenInDisappearing {
                     Button { onOpenInDisappearing(url) } label: {
-                        Label("Open in Disappearing Tab", systemImage: "flame")
+                        Label("Open in Disappearing Tab", systemImage: "hourglass")
                     }
                 }
             }
@@ -2084,7 +2013,7 @@ private struct TabCardView: View {
     private var titleRow: some View {
         HStack(spacing: layout == .grid4 ? 4 : 7) {
             if hideContent || tab.urlString.isEmpty {
-                Image(systemName: tab.isDisappearing ? "flame.fill" : (tab.isPrivate ? "hand.raised.fill" : "safari"))
+                Image(systemName: tab.isDisappearing ? "hourglass" : (tab.isPrivate ? "hand.raised.fill" : "safari"))
                     .font(.system(size: layout == .grid4 ? 10 : 15, weight: .semibold))
                     .foregroundColor(tab.isDisappearing ? .orange : .secondary)
             } else {
@@ -2185,7 +2114,7 @@ private struct TabCardView: View {
     /// Prominent orange capsule badge for Disappearing Tabs (mirrors `duoBadge`).
     private var disappearingBadge: some View {
         HStack(spacing: 3) {
-            Image(systemName: "flame.fill")
+            Image(systemName: "hourglass")
                 .font(.system(size: layout == .grid4 ? 7 : 10, weight: .bold))
             if layout != .grid4 {
                 Text("Temp")
@@ -2228,9 +2157,10 @@ private struct TabCardView: View {
         Color(.systemBackground)
             .aspectRatio(previewAspectRatio, contentMode: .fit)
             .overlay { previewContent }
-            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)") {
-                diskImage = nil
-                let image = await tab.diskPreview()
+            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)-\(layout.rawValue)") {
+                let maxPixelSize = layout.thumbnailMaxPixelSize
+                diskImage = tab.snapshot == nil ? tab.cachedCardThumbnail(maxPixelSize: maxPixelSize) : nil
+                let image = await tab.cardThumbnail(maxPixelSize: maxPixelSize)
                 if !Task.isCancelled { diskImage = image }
             }
             .onDisappear { diskImage = nil }
@@ -2246,7 +2176,7 @@ private struct TabCardView: View {
         } else if tab.showsFavoritesPage && tab.urlString.isEmpty {
             // A Start Page tab: a miniature of the real Start Page (backdrop, Favorites, search pill).
             StartPageMiniPreview(isPrivate: tab.isPrivate, favorites: startPageFavorites)
-        } else if let snapshot = tab.snapshot ?? diskImage {
+        } else if let snapshot = tab.snapshot ?? diskImage ?? tab.cachedCardThumbnail() {
             // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
             // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
             // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on
@@ -2319,6 +2249,16 @@ enum TabLayout: String, CaseIterable, Identifiable {
 
     /// Width / height of the page preview: wide for full-width stacked cards, tall for grid cards.
     var previewAspectRatio: CGFloat { self == .stacked ? 1.7 : 0.72 }
+
+    /// Longest side of a card's downsampled thumbnail. Page previews are about twice as tall as wide, so this is
+    /// roughly twice the card's width in pixels. Full-width stacked cards need the whole saved preview.
+    var thumbnailMaxPixelSize: CGFloat {
+        switch self {
+        case .stacked: return 2000
+        case .grid2: return 1200
+        case .grid4: return 600
+        }
+    }
 }
 
 /// VoiceOver equivalent of the card's Pin / Unpin context-menu item.
@@ -2584,7 +2524,7 @@ private struct TabGroupMiniTile: View {
             .overlay {
                 if tab.showsFavoritesPage && tab.urlString.isEmpty {
                     StartPageMiniPreview(isPrivate: tab.isPrivate)
-                } else if let snapshot = tab.snapshot ?? diskImage {
+                } else if let snapshot = tab.snapshot ?? diskImage ?? tab.cachedCardThumbnail() {
                     Color.clear.overlay(alignment: .topLeading) {
                         Image(uiImage: snapshot)
                             .resizable()
@@ -2601,9 +2541,10 @@ private struct TabGroupMiniTile: View {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
             )
-            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)") {
-                diskImage = nil
-                let image = await tab.diskPreview()
+            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)-\(compact)") {
+                let maxPixelSize = (compact ? TabLayout.grid4 : .grid2).thumbnailMaxPixelSize
+                diskImage = tab.snapshot == nil ? tab.cachedCardThumbnail(maxPixelSize: maxPixelSize) : nil
+                let image = await tab.cardThumbnail(maxPixelSize: maxPixelSize)
                 if !Task.isCancelled { diskImage = image }
             }
             .onDisappear { diskImage = nil }

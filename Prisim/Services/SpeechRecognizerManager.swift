@@ -36,16 +36,6 @@ final class SpeechRecognizerManager: ObservableObject {
         }
     }
 
-    func toggleRecording(onTranscriptUpdate: @escaping (String) -> Void) {
-        if isRecording {
-            stopRecording()
-        } else {
-            Task {
-                await startRecording(onTranscriptUpdate: onTranscriptUpdate)
-            }
-        }
-    }
-
     func startRecording(onTranscriptUpdate: @escaping (String) -> Void) async {
         errorMessage = nil
         sessionGeneration &+= 1

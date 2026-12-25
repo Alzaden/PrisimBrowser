@@ -369,7 +369,7 @@ enum TimeMachine {
 
     static func open(for tab: BrowserTab) {
         guard let url = archiveURL(for: tab.liveWebView?.url ?? URL(string: tab.urlString)) else { return }
-        tab.tabManager?.addTab(url: url, isPrivate: tab.isPrivate)
+        tab.tabManager?.addTab(url: url, isPrivate: tab.isPrivate, isDisappearing: tab.isDisappearing)
     }
 }
 
@@ -466,8 +466,7 @@ extension BrowserTab {
     func openOfflineArchive(_ fileURL: URL) {
         guard OfflinePageSaver.isWebArchive(fileURL),
               let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else { return }
-        if showsFavoritesPage { showsFavoritesPage = false }
-        webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: fileURL)
+        loadOfflineArchive(data, fileURL: fileURL)
     }
 }
 

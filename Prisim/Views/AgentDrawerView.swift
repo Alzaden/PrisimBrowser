@@ -9,17 +9,6 @@ enum MayoStyle {
         endPoint: .bottomTrailing
     )
     static let tint = Color(red: 0.42, green: 0.42, blue: 0.98)
-
-    /// Siri / Apple Intelligence–style iridescent palette (loops back to the first color for a seamless ring).
-    static let siriColors: [Color] = [
-        Color(red: 1.00, green: 0.62, blue: 0.26),
-        Color(red: 1.00, green: 0.36, blue: 0.62),
-        Color(red: 0.70, green: 0.38, blue: 1.00),
-        Color(red: 0.30, green: 0.55, blue: 1.00),
-        Color(red: 0.28, green: 0.85, blue: 0.95),
-        Color(red: 1.00, green: 0.62, blue: 0.26)
-    ]
-    static let siriRing = AngularGradient(colors: siriColors, center: .center)
 }
 
 /// Gradient "Spark" badge used in the AI center header and status pill.
