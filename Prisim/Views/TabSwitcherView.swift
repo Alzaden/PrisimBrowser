@@ -2205,14 +2205,26 @@ private struct TabCardView: View {
             // A Start Page tab: a miniature of the real Start Page (backdrop, Favorites, search pill).
             StartPageMiniPreview(isPrivate: tab.isPrivate, favorites: startPageFavorites)
         } else if let snapshot = tab.snapshot ?? diskImage ?? tab.cachedCardThumbnail() {
-            // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and the
-            // fill overflows below (tall pages) or to the right (a wide Split View pane). A flexible
-            // `.frame(alignment: .top)` grows to the fill's size and ends up centred, cutting off the page's header on
-            // cards narrower than the screen (iPhone Duo's cover display) and the left edge of Split View panes.
-            Color.clear.overlay(alignment: .topLeading) {
-                Image(uiImage: snapshot)
-                    .resizable()
-                    .scaledToFill()
+            let snapshotAspect = snapshot.size.height > 0 ? snapshot.size.width / snapshot.size.height : 0
+            // Landscape snapshot in a narrower card (or wide Split View pane): fit the full width pinned to the top
+            // over the page's background color, like Safari, instead of cropping off the right half.
+            if snapshotAspect > previewAspectRatio + 0.05 {
+                let fill = tab.pageBackgroundColor.map(Color.init) ?? Color(.systemBackground)
+                fill.overlay(alignment: .top) {
+                    Image(uiImage: snapshot)
+                        .resizable()
+                        .scaledToFit()
+                }
+            } else {
+                // Pinned to the page's top-leading corner, like Safari: `Color.clear` takes the card's exact size and
+                // the fill overflows below (tall pages). A flexible `.frame(alignment: .top)` grows to the fill's size
+                // and ends up centred, cutting off the page's header on cards narrower than the screen (iPhone Duo's
+                // cover display).
+                Color.clear.overlay(alignment: .topLeading) {
+                    Image(uiImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                }
             }
         } else {
             VStack(spacing: layout == .grid4 ? 4 : 8) {
