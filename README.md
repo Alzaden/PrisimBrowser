@@ -13,7 +13,7 @@
 
 ## 🎬 Launch Video
 
-[![Prisim v1.0.5 Launch Video](docs/assets/brag-v105.jpg)](https://prisimbrowser.online/)
+[![Prisim v1.0.5 Launch Video](docs/assets/brag-v105.jpg)](docs/assets/brag-v105.mp4)
 
 ---
 
