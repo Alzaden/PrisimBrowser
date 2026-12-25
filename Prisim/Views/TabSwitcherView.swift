@@ -92,9 +92,14 @@ struct TabSwitcherView: View {
 
     private var isDuoInner: Bool { duoInnerAspect != nil }
 
-    /// "2 Columns" shows 3 on the wide Duo inner display (cards stay balanced instead of filling the whole height).
+    /// A regular iPhone held in landscape: the screen's width / height (quantized), else nil. Seeded and refreshed
+    /// like `duoInnerAspect`; always nil on iPhone Duo and iPad.
+    @State private var phoneLandscapeAspect: CGFloat?
+
+    /// "2 Columns" shows 3 on the wide Duo inner display and on an iPhone in landscape (cards stay balanced instead of
+    /// filling the whole height).
     private var columnCount: Int {
-        isDuoInner && tabLayout == .grid2 ? 3 : tabLayout.columnCount
+        (isDuoInner || phoneLandscapeAspect != nil) && tabLayout == .grid2 ? 3 : tabLayout.columnCount
     }
 
     private var columns: [GridItem] {
@@ -103,9 +108,20 @@ struct TabSwitcherView: View {
 
     /// Card preview width / height: the layout's own on iPhone; on the Duo inner display grid cards follow the
     /// screen's shape (wider, shorter cards that fit two rows between the floating bars). Stacked keeps its ratio.
+    /// iPhone in landscape: wide cards, so a full row and its titles fit between the bars. A full-width Stacked card
+    /// becomes a strip showing the top of the page (at 1.7 it would be taller than the screen).
     private var cardAspectRatio: CGFloat {
+        if let phoneLandscapeAspect {
+            return tabLayout == .stacked ? 3.2 : min(max(phoneLandscapeAspect, 1.25), 1.65)
+        }
         guard let duoInnerAspect, tabLayout != .stacked else { return tabLayout.previewAspectRatio }
         return min(max(duoInnerAspect, 0.8), 1.4)
+    }
+
+    /// "4 Columns" cards are about twice as wide on an iPhone in landscape: load the "2 Columns" size so they stay crisp.
+    private var cardThumbnailMaxPixelSize: CGFloat {
+        phoneLandscapeAspect != nil && tabLayout == .grid4
+            ? TabLayout.grid2.thumbnailMaxPixelSize : tabLayout.thumbnailMaxPixelSize
     }
 
     // Duo inner display: breathing room below the top bezel curve / above the bottom one, clear of the rounded
@@ -122,7 +138,14 @@ struct TabSwitcherView: View {
         return (size.width / size.height * 20).rounded() / 20
     }
 
-    /// Updates the Duo layout from the switcher's geometry; writes state only when the result changes.
+    /// Non-nil (the quantized width / height) on a regular iPhone in landscape.
+    private static func phoneLandscapeAspect(for size: CGSize) -> CGFloat? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, !BrowsingPrefs.isIPhoneDuo,
+              size.height > 0, size.width > size.height else { return nil }
+        return (size.width / size.height * 20).rounded() / 20
+    }
+
+    /// Updates the Duo / landscape layout from the switcher's geometry; writes state only when the result changes.
     private func updateDuoLayout(_ proxy: GeometryProxy) {
         let insets = proxy.safeAreaInsets
         let full = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
@@ -130,7 +153,9 @@ struct TabSwitcherView: View {
         let aspect = Self.duoInnerAspect(for: full)
         // Landscape inner display: the status bar is a ~40pt trailing column.
         let clearance: CGFloat = aspect.map { $0 > 1 ? max(0, 40 - insets.trailing) : 0 } ?? 0
+        let landscape = Self.phoneLandscapeAspect(for: full)
         if aspect != duoInnerAspect { duoInnerAspect = aspect }
+        if landscape != phoneLandscapeAspect { phoneLandscapeAspect = landscape }
         if clearance != duoStatusColumnClearance { duoStatusColumnClearance = clearance }
     }
 
@@ -153,6 +178,7 @@ struct TabSwitcherView: View {
         let screen = UIScreen.main.bounds.size
         let duoAspect = Self.duoInnerAspect(for: screen)
         _duoInnerAspect = State(initialValue: duoAspect)
+        _phoneLandscapeAspect = State(initialValue: Self.phoneLandscapeAspect(for: screen))
         _duoStatusColumnClearance = State(initialValue: (duoAspect ?? 0) > 1 ? 40 : 0)
     }
 
@@ -893,6 +919,7 @@ struct TabSwitcherView: View {
                     tab: tab,
                     layout: tabLayout,
                     previewAspectRatio: cardAspectRatio,
+                    thumbnailMaxPixelSize: cardThumbnailMaxPixelSize,
                     isActive: tab.id == tabManager.activeTabID,
                     hideContent: tab.isPrivate && hidePrivateContent,
                     selection: isSelecting ? selectedIDs.contains(tab.id) : nil,
@@ -1807,6 +1834,7 @@ private struct TabCardView: View {
     var layout: TabLayout = .defaultLayout
     /// Preview width / height (the layout's own, or wider cards on iPhone Duo's inner display).
     var previewAspectRatio: CGFloat = TabLayout.defaultLayout.previewAspectRatio
+    var thumbnailMaxPixelSize: CGFloat = TabLayout.defaultLayout.thumbnailMaxPixelSize
     let isActive: Bool
     let hideContent: Bool
     /// nil outside Select Tabs; otherwise whether this card is selected.
@@ -2157,8 +2185,8 @@ private struct TabCardView: View {
         Color(.systemBackground)
             .aspectRatio(previewAspectRatio, contentMode: .fit)
             .overlay { previewContent }
-            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)-\(layout.rawValue)") {
-                let maxPixelSize = layout.thumbnailMaxPixelSize
+            .task(id: "\(tab.id)-\(tab.snapshotVersion)-\(tab.snapshot == nil)-\(layout.rawValue)-\(thumbnailMaxPixelSize)") {
+                let maxPixelSize = thumbnailMaxPixelSize
                 diskImage = tab.snapshot == nil ? tab.cachedCardThumbnail(maxPixelSize: maxPixelSize) : nil
                 let image = await tab.cardThumbnail(maxPixelSize: maxPixelSize)
                 if !Task.isCancelled { diskImage = image }

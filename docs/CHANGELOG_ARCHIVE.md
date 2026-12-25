@@ -9,7 +9,7 @@
 
 **Branch:** `liquid-glass` (`/Users/fares/AGBrowser`).
 - `MARKETING_VERSION = 1.0.5.1`, `CURRENT_PROJECT_VERSION = 8`, `com.alzaden.prisim`, unsigned `Release-iphoneos`, `minOS 15.0+`.
-- Rebuilt stripped Desktop IPA: `~/Desktop/Prism Development (LiquidGlass).ipa` (**`5.33 MB`**, stripped binary **`7.14 MB` / `7,483,144 bytes`**, SHA-256 `3efbc01eeda60c907b61ba8557a9b53645f909a072e3901b41bbc31337bedb5a`, dSYM in `build/dsyms/20261224_201909/`).
+- Rebuilt stripped Desktop IPA: `~/Desktop/Prism Development (LiquidGlass).ipa` (**`5.33 MB`**, stripped binary **`7.14 MB` / `7,483,152 bytes`**, SHA-256 `0a8f85af4e571e4b86460e9b8e21ff46b214349f767b43533ea4e76949b35438`, dSYM in `build/dsyms/20261224_203134/`).
 
 ### 1. Bug Fixes
 - **Extension settings / options pages (`#2`, `BrowserTab.swift`, `WebExtensionManager.swift`, `ExtensionsSettingsView.swift`, `ContentBlockerManager.swift`):**
@@ -43,6 +43,8 @@
   - Updated Settings → Privacy → History footer to match `HistoryManager.maxEntries = 300` (`BrowserDataManagers.swift`, `BrowserSettingsView.swift`).
 
 ### 2. UX & Polish
+- **Landscape Tab Switcher (`TabSwitcherView.swift`):**
+  - Regular iPhone in landscape now switches 2-Column to 3 landscape columns (`~227 × 138 pt`), 4-Column to landscape cards (`~107 pt` tall), and Stacked to a `3.2` strip (`~223 pt` tall) instead of elongated portrait slabs. Portrait iPhone and both Duo layouts are unchanged.
 - **Chrome icons (`TopBarView.swift`, `TabSwitcherView.swift`, `BrowserTab.swift`, `PrisimApp.swift`):**
   - Page Menu icon changed from `gearshape` to `ellipsis` (still `desktopcomputer` in desktop mode); `gearshape` reserved for Browser Settings.
   - Added a 1-tap `gearshape` Browser Settings button at the top right of the Start Page (`FavoritesStartView.onOpenSettings`, wired at all 3 call sites in `BrowserView.swift`).
